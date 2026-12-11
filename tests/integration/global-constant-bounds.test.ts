@@ -80,13 +80,13 @@ TYPE R : ARRAY[1..K] OF INT; END_TYPE`);
     expect(h).toContain("using R = Array1D<IEC_INT, 1, 3>;");
   });
 
-  it("a build setting sizes an array type and keeps its name in a string length", () => {
+  it("a build setting sizes arrays and strings", () => {
     const h = header(
       "TYPE R : ARRAY[0..K] OF INT; END_TYPE PROGRAM P VAR r : R; t : STRING[K]; END_VAR END_PROGRAM",
       { globalConstants: { K: 5 } },
     );
     expect(h).toContain("using R = Array1D<IEC_INT, 0, 5>;");
-    expect(h).toContain("IECStringVar<K> T;");
+    expect(h).toContain("IECStringVar<5> T;");
   });
 
   it("reports a bound without a constant value", () => {

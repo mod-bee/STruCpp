@@ -411,17 +411,9 @@ export class ASTBuilder {
   /** Global constants that persist across POU scans (never cleared). */
   private globalConstantMap: Map<string, number> = new Map();
 
-  /**
-   * Constants whose value is a build setting (`-D`, a library's `globalConstants`): a STRING length keeps their name,
-   * so the generated C++ follows the value the consumer sets.
-   */
-  private configurableConstants: Set<string> = new Set();
-
   /** Seed a global constant for dimension resolution. */
-  setGlobalConstant(name: string, value: number, configurable = false): void {
-    const upper = name.toUpperCase();
-    this.globalConstantMap.set(upper, value);
-    if (configurable) this.configurableConstants.add(upper);
+  setGlobalConstant(name: string, value: number): void {
+    this.globalConstantMap.set(name.toUpperCase(), value);
   }
 
   /**
@@ -1366,13 +1358,9 @@ export class ASTBuilder {
     };
   }
 
-  /** A STRING length written as a constant's name: its value, or the name when the value is a build setting or unknown. */
+  /** A STRING length written as a constant's name: its value when it is known here. */
   private stringLength(name: string): number | string {
-    const upper = name.toUpperCase();
-    const value = this.currentConstantMap.get(upper);
-    return value === undefined || this.configurableConstants.has(upper)
-      ? name
-      : value;
+    return this.currentConstantMap.get(name.toUpperCase()) ?? name;
   }
 
   /**
@@ -4614,7 +4602,7 @@ export function buildAST(
   // so inline array dimensions like ARRAY[0..STRING_LENGTH] resolve correctly.
   if (globalConstants) {
     for (const [name, value] of Object.entries(globalConstants)) {
-      builder.setGlobalConstant(name, value, true);
+      builder.setGlobalConstant(name, value);
     }
   }
   const ast = builder.buildCompilationUnit(cst);
