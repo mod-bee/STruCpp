@@ -16,7 +16,7 @@ FUNCTION F_Arith : DINT
   VAR
     a : TIME := T#1500ms; b : TIME := T#500ms; t : TIME;
     d1 : DT := DT#2026-01-02-00:00:00; d2 : DT := DT#2026-01-01-00:00:00;
-    n : INT := 3; r : REAL := 0.5; eno : BOOL; fault : DINT;
+    day : DATE := D#2024-02-28; d : DATE; n : INT := 3; r : REAL := 0.5; eno : BOOL; fault : DINT;
   END_VAR
   t := ADD(a, b);
   IF t <> T#2s THEN fault := fault + 1; END_IF;
@@ -35,6 +35,15 @@ FUNCTION F_Arith : DINT
   IF t <> T#2500ms THEN fault := fault + 128; END_IF;
   t := ADD(EN := TRUE, IN1 := a, IN2 := b, ENO => eno);
   IF t <> T#2s OR NOT eno THEN fault := fault + 256; END_IF;
+  d := day + T#1d;
+  IF d <> D#2024-02-29 THEN fault := fault + 512; END_IF;
+  d := T#36h + day;
+  IF d <> D#2024-02-29 THEN fault := fault + 1024; END_IF;
+  d := day - T#1h;
+  IF d <> D#2024-02-27 THEN fault := fault + 2048; END_IF;
+  t := (day + T#2d) - day;
+  IF t <> T#48h THEN fault := fault + 4096; END_IF;
+  IF ADD(day, T#2d) <> D#2024-03-01 THEN fault := fault + 8192; END_IF;
   F_Arith := fault;
 END_FUNCTION`;
 

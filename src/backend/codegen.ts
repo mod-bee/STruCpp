@@ -7308,6 +7308,9 @@ export class CodeGenerator {
     const textCompare = this.stringComparison(expr, left, right, cppOp);
     if (textCompare !== undefined) return textCompare;
 
+    const dates = this.dateArithmetic(expr, left, right);
+    if (dates !== undefined) return dates;
+
     // IEC 61131-3 AND/OR/XOR are always bitwise. C++ bitwise & | ^ have
     // higher precedence than comparison operators (== != < >), unlike ST
     // where AND/OR have lower precedence. Parenthesize operands to preserve
@@ -7327,6 +7330,27 @@ export class CodeGenerator {
     }
 
     return `${left} ${cppOp} ${right}`;
+  }
+
+  /**
+   * C++ for DATE ± TIME and DATE - DATE, or undefined. A DATE counts days and
+   * a duration nanoseconds, unlike DT and TOD, which count nanoseconds too.
+   */
+  private dateArithmetic(
+    expr: BinaryExpression,
+    left: string,
+    right: string,
+  ): string | undefined {
+    if (expr.operator !== "+" && expr.operator !== "-") return undefined;
+    const isDate = (e: Expression): boolean =>
+      /^L?DATE$/i.test(this.inferExprType(e) ?? "");
+    const l = isDate(expr.left);
+    const r = isDate(expr.right);
+    if (!l && !r) return undefined;
+    const ns = (date: boolean, cpp: string): string =>
+      date ? `DATE_TO_NS(${cpp})` : `(${cpp})`;
+    const result = `${ns(l, left)} ${expr.operator} ${ns(r, right)}`;
+    return l && r ? `(${result})` : `iec_unwrap(DATE_FROM_NS(${result}))`;
   }
 
   /**
