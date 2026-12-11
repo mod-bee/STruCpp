@@ -57,3 +57,21 @@ TEST 'Greater or equal when greater: 5 >= 3'
   uut();
   ASSERT_TRUE(uut.ge_gt);
 END_TEST
+
+TEST 'A chain is evaluated from the left: 2 > 1 > 0 is TRUE > 0'
+  VAR uut : ComparisonTest; END_VAR
+  uut();
+  ASSERT_TRUE(uut.chain_bool);
+END_TEST
+
+TEST 'A chain is evaluated from the left: 2 = 1 = FALSE'
+  VAR uut : ComparisonTest; END_VAR
+  uut();
+  ASSERT_TRUE(uut.chain_left);
+END_TEST
+
+TEST 'Relations bind stronger than equality: TRUE = 1 < 2'
+  VAR uut : ComparisonTest; END_VAR
+  uut();
+  ASSERT_TRUE(uut.chain_eq);
+END_TEST

@@ -10,6 +10,12 @@ PROGRAM ComparisonTest
     le_lt : BOOL;
     ge_eq : BOOL;
     ge_gt : BOOL;
+    chain_bool : BOOL;
+    chain_left : BOOL;
+    chain_eq : BOOL;
+    a : INT := 1;
+    b : INT := 2;
+    t : BOOL := TRUE;
   END_VAR
 
   eq_true := 5 = 5;
@@ -22,4 +28,7 @@ PROGRAM ComparisonTest
   le_lt := 3 <= 5;
   ge_eq := 5 >= 5;
   ge_gt := 5 >= 3;
+  chain_bool := b > a > 0;
+  chain_left := b = a = FALSE;
+  chain_eq := t = a < b;
 END_PROGRAM

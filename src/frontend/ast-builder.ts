@@ -2663,6 +2663,19 @@ export class ASTBuilder {
     }
     opTokens.sort((a, b) => a.offset - b.offset);
 
+    const compare = (
+      operator: BinaryOperator,
+      l: Expression,
+      r: Expression,
+    ): Expression => ({
+      kind: "BinaryExpression",
+      sourceSpan: nodeToSourceSpan(node),
+      operator,
+      left: l,
+      right: r,
+    });
+    // `a < b = c < d` is `(a < b) = (c < d)`: `equality` waits for its right side.
+    let equality: { left: Expression; op: BinaryOperator } | undefined;
     for (let i = 1; i < addExprs.length; i++) {
       const addExpr = addExprs[i];
       if (!addExpr) continue;
@@ -2670,16 +2683,15 @@ export class ASTBuilder {
       if (!right) continue;
 
       const op = opTokens[i - 1]?.op ?? "=";
-      left = {
-        kind: "BinaryExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        operator: op,
-        left,
-        right,
-      };
+      if (op === "=" || op === "<>") {
+        if (equality) left = compare(equality.op, equality.left, left);
+        equality = { left, op };
+        left = right;
+      } else {
+        left = compare(op, left, right);
+      }
     }
-
-    return left;
+    return equality ? compare(equality.op, equality.left, left) : left;
   }
 
   /**

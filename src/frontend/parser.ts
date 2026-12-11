@@ -1904,11 +1904,12 @@ export class STParser extends CstParser {
   });
 
   /**
-   * Comparison expression
+   * Comparison expression. `=` and `<>` bind weaker than the other four (IEC 61131-3 Table 71);
+   * the AST builder takes care of that.
    */
   public comparisonExpression = this.RULE("comparisonExpression", () => {
     this.SUBRULE(this.addExpression);
-    this.OPTION(() => {
+    this.MANY(() => {
       this.OR([
         { ALT: () => this.CONSUME(tokens.Equal) },
         { ALT: () => this.CONSUME(tokens.NotEqual) },
