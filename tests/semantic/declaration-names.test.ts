@@ -42,6 +42,10 @@ const ACCEPTED: Array<[string, string]> = [
     "TYPE E1 : (red, green); END_TYPE TYPE E2 : (red, blue); END_TYPE",
   ],
   [
+    "OSCAT's SINGLE output, and INTERVAL and PRIORITY (TASK inputs)",
+    "FUNCTION_BLOCK F VAR_OUTPUT SINGLE : BOOL; END_VAR VAR interval : TIME; Priority : INT; END_VAR SINGLE := interval > T#1s AND Priority > 0; END_FUNCTION_BLOCK",
+  ],
+  [
     "OSCAT's STEP and r_edge variables (SFC keyword, edge qualifier)",
     "FUNCTION_BLOCK F VAR_INPUT STEP : BYTE; END_VAR VAR r_edge : BOOL; END_VAR r_edge := STEP > 0; END_FUNCTION_BLOCK",
   ],

@@ -94,13 +94,15 @@ const GENERIC_TYPE_KEYWORDS = [
 /**
  * The keywords of the textual language elements (the quoted terminals of
  * Annex A that are not standard function, function block or IL operator
- * names). Two groups are left out:
+ * names). Left out are:
  *
  * - the SFC keywords (6.7: STEP, INITIAL_STEP, TRANSITION, ACTION, FROM and
  *   their END_ forms): STruC++ has no textual SFC, and OSCAT, a bundled
  *   CODESYS library, names variables and inputs STEP (COUNT_BR, SEQUENCE_8);
  * - R_EDGE and F_EDGE, which the parser reads as qualifiers only after BOOL
  *   so that they stay usable as names, as OSCAT does (MANUAL_1);
+ * - SINGLE, INTERVAL and PRIORITY, which have a meaning only inside TASK(...);
+ *   OSCAT Building has an output and a variable SINGLE (CLICK, CLICK_MODE);
  * - ON, ABSTRACT, FINAL and OVERRIDE, which the parser's identifierOrKeyword
  *   rule admits as names for CODESYS compatibility (OSCAT has a function
  *   OVERRIDE).
@@ -145,7 +147,6 @@ const LANGUAGE_KEYWORDS = [
   "IMPLEMENTS",
   "INTERFACE",
   "INTERNAL",
-  "INTERVAL",
   "METHOD",
   "MOD",
   "NAMESPACE",
@@ -155,7 +156,6 @@ const LANGUAGE_KEYWORDS = [
   "OF",
   "OR",
   "OVERLAP",
-  "PRIORITY",
   "PRIVATE",
   "PROGRAM",
   "PROTECTED",
@@ -168,7 +168,6 @@ const LANGUAGE_KEYWORDS = [
   "RESOURCE",
   "RETAIN",
   "RETURN",
-  "SINGLE",
   "STRUCT",
   "SUPER",
   "TASK",

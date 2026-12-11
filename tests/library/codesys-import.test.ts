@@ -244,6 +244,65 @@ describe("parseV23Library", () => {
   });
 });
 
+/** A V2.3 library with these records: the length of the text, then the text. */
+function v23Library(
+  records: { declaration: string; implementation?: string }[],
+): Uint8Array {
+  const sized = (text: string): Buffer => {
+    const length = Buffer.alloc(4);
+    length.writeUInt32LE(text.length);
+    return Buffer.concat([length, Buffer.from(text, "latin1")]);
+  };
+  return Buffer.concat([
+    Buffer.from("CoDeSys+\0\0\0\0", "latin1"),
+    ...records.flatMap((r) => [
+      sized(r.declaration),
+      ...(r.implementation
+        ? [Buffer.from([0x12]), sized(r.implementation)]
+        : []),
+      Buffer.alloc(8),
+    ]),
+  ]);
+}
+
+describe("V2.3 records", () => {
+  it("reads an array type, whose name is on the line after TYPE", async () => {
+    const { sources } = await importCodesysLibraryFromBytes(
+      v23Library([
+        { declaration: "TYPE\r\n\tBUF : ARRAY[0..9] OF BYTE;\r\nEND_TYPE\r\n" },
+        {
+          declaration:
+            "TYPE P :\r\nSTRUCT\r\n\tx : INT;\r\nEND_STRUCT\r\nEND_TYPE",
+        },
+      ]),
+    );
+    expect(sources.map((s) => s.fileName)).toEqual(["BUF.st", "P.st"]);
+  });
+
+  it("changes names that became keywords, not comments and strings", async () => {
+    const { sources, warnings } = await importCodesysLibraryFromBytes(
+      v23Library([
+        {
+          declaration:
+            "FUNCTION_BLOCK F\r\nVAR_INPUT\r\n\tn, Char : BYTE; (* the char *)\r\n\tLDT AT %MW0 : DT;\r\nEND_VAR\r\n",
+          implementation: "IF char = 1 THEN s := 'char'; END_IF;",
+        },
+        {
+          declaration:
+            "PROGRAM P\r\nVAR\r\n\tf1 : F; char_ : INT;\r\nEND_VAR\r\n",
+          implementation: "f1(Char := 3, LDT := x);",
+        },
+      ]),
+    );
+    const text = sources.map((s) => s.source).join("\n");
+    expect(text).toContain("n, Char_1 : BYTE; (* the char *)");
+    expect(text).toContain("LDT_ AT %MW0 : DT;");
+    expect(text).toContain("IF char_1 = 1 THEN s := 'char'; END_IF;");
+    expect(text).toContain("f1(Char_1 := 3, LDT_ := x);");
+    expect(warnings).toHaveLength(1);
+  });
+});
+
 describe("importCodesysLibrary", () => {
   it("returns error for non-existent file", async () => {
     const result = await importCodesysLibrary("/tmp/nonexistent.lib");

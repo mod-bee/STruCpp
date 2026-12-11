@@ -19,6 +19,7 @@ import type {
   CodesysImportResult,
   ExtractedPOU,
 } from "./types.js";
+import { isIecKeyword } from "../../semantic/declaration-names.js";
 import { pouToSources } from "./pou-formatter.js";
 import { extractConstantGlobals, parseV3Library } from "./v3-parser.js";
 
@@ -83,6 +84,48 @@ export async function importCodesysLibraryFromBytes(
   return importV3(data);
 }
 
+/** A comment, a string literal or an identifier. */
+const WORD_RE = /\(\*[\s\S]*?\*\)|'(?:[^'$]|\$[\s\S])*'|[A-Za-z_]\w*/g;
+/** The names before the colon of a declaration. */
+const DECLARED_RE =
+  /(?:^|[;\s])([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*(?:AT\s+%[\w.*]+\s*)?:(?!=)/gi;
+
+/**
+ * IEC 61131-3 Ed.3 reserves words that were free for names in CODESYS V2.3
+ * (CHAR, LDT, REF, METHOD...). A variable or member with such a name gets an
+ * underscore at its end, in the whole library. Returns the new names.
+ */
+function renameKeywords(pous: ExtractedPOU[]): string[] {
+  const words = new Set<string>();
+  const declared = new Map<string, string>();
+  for (const pou of pous) {
+    const code = pou.declaration.replace(WORD_RE, (w) =>
+      w.startsWith("(*") || w.startsWith("'") ? " " : w,
+    );
+    for (const text of [code, pou.implementation]) {
+      for (const [w] of text.matchAll(WORD_RE)) words.add(w.toUpperCase());
+    }
+    for (const [, names] of code.matchAll(DECLARED_RE)) {
+      for (const name of names!.split(",").map((n) => n.trim().toUpperCase())) {
+        if (isIecKeyword(name)) declared.set(name, "_");
+      }
+    }
+  }
+  if (declared.size === 0) return [];
+  for (const name of declared.keys()) {
+    let suffix = "_";
+    while (words.has(name + suffix)) suffix = `_${suffix.length}`;
+    declared.set(name, suffix);
+  }
+  const rename = (text: string): string =>
+    text.replace(WORD_RE, (w) => w + (declared.get(w.toUpperCase()) ?? ""));
+  for (const pou of pous) {
+    pou.declaration = rename(pou.declaration);
+    pou.implementation = rename(pou.implementation);
+  }
+  return [...declared].map(([name, suffix]) => name + suffix);
+}
+
 /**
  * Import a CODESYS V2.3 library from pre-read binary data.
  */
@@ -115,6 +158,13 @@ function importV23(data: Uint8Array): CodesysImportResult {
       }
     }
     kept.push(pou);
+  }
+
+  const renamed = renameKeywords(kept);
+  if (renamed.length > 0) {
+    warnings.push(
+      `Names that IEC 61131-3 Ed.3 reserves were changed: ${renamed.join(", ")}`,
+    );
   }
 
   const sources = pouToSources(kept);
