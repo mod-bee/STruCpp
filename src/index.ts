@@ -16,7 +16,8 @@ import {
 } from "./types.js";
 import { parse as parseSource } from "./frontend/parser.js";
 import { suggestionForParseError } from "./frontend/parser-error-message-provider.js";
-import { buildAST } from "./frontend/ast-builder.js";
+import { checkArrayBounds } from "./frontend/array-bounds.js";
+import { buildAST, collectGlobalConstants } from "./frontend/ast-builder.js";
 import type { IToken } from "chevrotain";
 import { attachAttributes } from "./frontend/attributes.js";
 import { transpileILSource } from "./il/il-transpiler.js";
@@ -549,11 +550,26 @@ function runPipeline(
   }
 
   try {
-    const globalConstants = mergedOptions.globalConstants;
+    // A project's own setting wins over a library's.
+    let globalConstants = mergedOptions.globalConstants ?? {};
+    for (const archive of mergedOptions.libraries ?? []) {
+      globalConstants = { ...archive.globalConstants, ...globalConstants };
+    }
+    const constantCsts = [parseResult.cst];
+    for (const { source: text } of mergedOptions.additionalSources ?? []) {
+      if (!/\bVAR_GLOBAL\b/i.test(text)) continue;
+      const { cst } = parseSource(text);
+      if (cst) constantCsts.push(cst);
+    }
+    const sourceConstants = collectGlobalConstants(
+      constantCsts,
+      globalConstants,
+    );
     const primaryAst = buildAST(
       parseResult.cst,
       mergedOptions.fileName ?? "main.st",
       globalConstants,
+      sourceConstants,
     );
     warnUnreadablePragmas(
       attachAttributes(primaryAst, parseResult.pragmas, parseResult.tokens),
@@ -621,6 +637,7 @@ function runPipeline(
               addlParseResult.cst,
               addlSource.fileName,
               globalConstants,
+              sourceConstants,
             );
             warnUnreadablePragmas(
               attachAttributes(
@@ -667,6 +684,7 @@ function runPipeline(
           (mergedOptions.libraries ?? []).map((a) => a.manifest),
         ),
       ),
+      ...checkArrayBounds(ast),
     ];
     errors.push(...loweringErrors);
     if (!continueOnError && loweringErrors.length > 0) {

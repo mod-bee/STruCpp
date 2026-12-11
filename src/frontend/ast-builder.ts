@@ -411,21 +411,33 @@ export class ASTBuilder {
   /** Global constants that persist across POU scans (never cleared). */
   private globalConstantMap: Map<string, number> = new Map();
 
+  /**
+   * Constants whose value is a build setting (`-D`, a library's `globalConstants`): a STRING length keeps their name,
+   * so the generated C++ follows the value the consumer sets.
+   */
+  private configurableConstants: Set<string> = new Set();
+
   /** Seed a global constant for dimension resolution. */
-  setGlobalConstant(name: string, value: number): void {
-    this.globalConstantMap.set(name.toUpperCase(), value);
+  setGlobalConstant(name: string, value: number, configurable = false): void {
+    const upper = name.toUpperCase();
+    this.globalConstantMap.set(upper, value);
+    if (configurable) this.configurableConstants.add(upper);
   }
 
   /**
-   * Scan raw CST varBlock nodes for CONSTANT declarations and populate
-   * currentConstantMap with their integer values.
+   * Make the constants declared in raw CST varBlock nodes, and the global
+   * ones, available in currentConstantMap.
    */
   private scanVarBlocksForConstants(varBlockNodes: CstNode[]): void {
-    this.currentConstantMap.clear();
-    // Seed with global constants so they're always available
-    for (const [name, value] of this.globalConstantMap) {
+    this.currentConstantMap = new Map(this.globalConstantMap);
+    for (const [name, value] of this.integerConstants(varBlockNodes)) {
       this.currentConstantMap.set(name, value);
     }
+  }
+
+  /** Integer values of the VAR ... CONSTANT declarations; each may use the ones before it. */
+  private integerConstants(varBlockNodes: CstNode[]): Map<string, number> {
+    const found = new Map<string, number>();
     for (const vbNode of varBlockNodes) {
       const vbChildren = vbNode.children as CstChildren;
       if (!vbChildren.CONSTANT) continue;
@@ -449,29 +461,30 @@ export class ASTBuilder {
         if (!valueNode) continue;
         try {
           const expr = this.buildExpression(valueNode);
-          if (!expr) continue;
-          let val: number | undefined;
-          if (expr.kind === "LiteralExpression") {
-            const n = Number(expr.value);
-            if (!isNaN(n) && Number.isInteger(n)) val = n;
-          } else if (
-            expr.kind === "UnaryExpression" &&
-            expr.operator === "-" &&
-            expr.operand.kind === "LiteralExpression"
-          ) {
-            const n = -Number(expr.operand.value);
-            if (!isNaN(n) && Number.isInteger(n)) val = n;
-          }
-          if (val !== undefined) {
-            for (const name of names) {
-              this.currentConstantMap.set(name.toUpperCase(), val);
-            }
+          const val = expr && this.evaluateConstantExpr(expr);
+          if (val === undefined) continue;
+          for (const name of names) {
+            found.set(name.toUpperCase(), val);
+            this.currentConstantMap.set(name.toUpperCase(), val);
           }
         } catch {
           // Skip unparseable initializers
         }
       }
     }
+    return found;
+  }
+
+  /** The integer constants a source declares globally: top-level and CONFIGURATION VAR_GLOBAL CONSTANT. */
+  collectGlobalConstants(cst: CstNode): Map<string, number> {
+    const children = cst.children as CstChildren;
+    this.currentConstantMap = new Map(this.globalConstantMap);
+    return this.integerConstants([
+      ...getAllNodes(children.varBlock),
+      ...getAllNodes(children.configurationDeclaration).flatMap((c) =>
+        getAllNodes((c.children as CstChildren).varBlock),
+      ),
+    ]);
   }
 
   /**
@@ -505,6 +518,9 @@ export class ASTBuilder {
     for (const node of getAllNodes(children.interfaceDeclaration)) {
       interfaces.push(this.buildInterfaceDeclaration(node));
     }
+
+    // Outside a POU only the global constants are visible.
+    this.scanVarBlocksForConstants([]);
 
     // Process type declarations (TYPE...END_TYPE blocks can contain multiple types)
     for (const node of getAllNodes(children.typeDeclaration)) {
@@ -1264,10 +1280,8 @@ export class ASTBuilder {
       }
       // The element's own declared length — `STRING(23)` in
       // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
-      const elemLenToken = getFirstToken(elemChildren.IntegerLiteral);
-      if (elemLenToken) {
-        elementMaxLength = parseInt(elemLenToken.image, 10);
-      }
+      const length = this.buildTypeReference(elementTypeNode).maxLength;
+      if (typeof length === "number") elementMaxLength = length;
     }
 
     // Extract integer bounds from dimensions
@@ -1333,9 +1347,32 @@ export class ASTBuilder {
       kind: "ArrayDimension",
       sourceSpan: nodeToSourceSpan(node),
       isVariableLength: false,
-      start: startExpr ?? this.createDummyLiteral(node),
-      end: endExpr ?? this.createDummyLiteral(node),
+      start: this.foldBound(startExpr ?? this.createDummyLiteral(node)),
+      end: this.foldBound(endExpr ?? this.createDummyLiteral(node)),
     };
+  }
+
+  /** A bound that names constants becomes its value; any other is returned as it is. */
+  private foldBound(bound: Expression): Expression {
+    if (bound.kind === "LiteralExpression") return bound;
+    const value = this.evaluateConstantExpr(bound);
+    if (value === undefined) return bound;
+    return {
+      kind: "LiteralExpression",
+      sourceSpan: bound.sourceSpan,
+      literalType: "INT",
+      value,
+      rawValue: String(value),
+    };
+  }
+
+  /** A STRING length written as a constant's name: its value, or the name when the value is a build setting or unknown. */
+  private stringLength(name: string): number | string {
+    const upper = name.toUpperCase();
+    const value = this.currentConstantMap.get(upper);
+    return value === undefined || this.configurableConstants.has(upper)
+      ? name
+      : value;
   }
 
   /**
@@ -1911,7 +1948,7 @@ export class ASTBuilder {
       // Note: children.Identifier[0] is the type name itself; [1] would be the length constant
       const allIdents = children.Dot ? [] : getAllTokens(children.Identifier);
       if (allIdents.length > 1) {
-        maxLength = allIdents[1]!.image;
+        maxLength = this.stringLength(allIdents[1]!.image);
       }
     }
 
@@ -1962,10 +1999,8 @@ export class ASTBuilder {
       }
       // The element's own declared length — `STRING(23)` in
       // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
-      const elemLenToken = getFirstToken(elemChildren.IntegerLiteral);
-      if (elemLenToken) {
-        elementMaxLength = parseInt(elemLenToken.image, 10);
-      }
+      const length = this.buildTypeReference(elementTypeNode).maxLength;
+      if (typeof length === "number") elementMaxLength = length;
     }
 
     // Create synthetic name based on whether it's VLA or fixed
@@ -1989,7 +2024,8 @@ export class ASTBuilder {
           }
         }
       }
-      if (arrayDimensions.length === 0) {
+      // A bound without a constant value: reported by checkArrayBounds.
+      if (arrayDimensions.length < ndims) {
         arrayDimensions = undefined;
       }
     }
@@ -4561,18 +4597,24 @@ export class ASTBuilder {
  * Convenience function that creates a builder and builds the AST.
  * @param cst - The Chevrotain CST root node
  * @param fileName - Optional source file name to set on all sourceSpan.file fields
+ * @param globalConstants - Constants set by the build (`-D`, library settings)
+ * @param sourceConstants - Global constants of all sources, from collectGlobalConstants
  */
 export function buildAST(
   cst: CstNode,
   fileName?: string,
   globalConstants?: Record<string, number>,
+  sourceConstants?: ReadonlyMap<string, number>,
 ): CompilationUnit {
   const builder = new ASTBuilder();
+  for (const [name, value] of sourceConstants ?? []) {
+    builder.setGlobalConstant(name, value);
+  }
   // Seed the constant map with global constants (e.g., STRING_LENGTH, LIST_LENGTH)
   // so inline array dimensions like ARRAY[0..STRING_LENGTH] resolve correctly.
   if (globalConstants) {
     for (const [name, value] of Object.entries(globalConstants)) {
-      builder.setGlobalConstant(name, value);
+      builder.setGlobalConstant(name, value, true);
     }
   }
   const ast = builder.buildCompilationUnit(cst);
@@ -4580,6 +4622,30 @@ export function buildAST(
     setFileOnSpans(ast, fileName);
   }
   return ast;
+}
+
+/**
+ * Integer VAR_GLOBAL CONSTANTs of all sources, upper-case name to value, for array bounds and string lengths. A
+ * constant may use one of another source, whatever their order.
+ */
+export function collectGlobalConstants(
+  csts: CstNode[],
+  seed: Record<string, number> = {},
+): Map<string, number> {
+  const found = new Map<string, number>();
+  for (let before = -1; before !== found.size; ) {
+    before = found.size;
+    for (const cst of csts) {
+      const builder = new ASTBuilder();
+      for (const [name, value] of [...Object.entries(seed), ...found]) {
+        builder.setGlobalConstant(name, value);
+      }
+      for (const [name, value] of builder.collectGlobalConstants(cst)) {
+        found.set(name, value);
+      }
+    }
+  }
+  return found;
 }
 
 /**
