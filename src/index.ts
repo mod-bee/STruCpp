@@ -41,6 +41,8 @@ import type {
 } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
+import { isElementaryType } from "./semantic/type-registry.js";
+import { lowerScalarAliases } from "./frontend/lower-scalar-aliases.js";
 import { lowerStructExtends } from "./frontend/lower-struct-extends.js";
 import { applyTypeDefaults } from "./frontend/type-defaults.js";
 import { walkAST } from "./ast-utils.js";
@@ -1078,6 +1080,20 @@ export function compile(
       warnings: pipeline.warnings,
     };
   }
+
+  lowerScalarAliases(
+    pipeline.ast,
+    pipeline.allArchives.flatMap((a) =>
+      a.manifest.types.flatMap((t) =>
+        t.kind === "alias" &&
+        t.baseType !== undefined &&
+        isElementaryType(t.baseType)
+          ? [{ name: t.name, baseType: t.baseType }]
+          : [],
+      ),
+    ),
+    pipeline.projectModel,
+  );
 
   // Phase 6: Generate C++ code
   // Function-level tree-shake: figure out which library chunks the
