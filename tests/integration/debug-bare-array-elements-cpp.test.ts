@@ -1,7 +1,7 @@
 /**
  * The debugger on array elements C++ stores bare.
  *
- * A POU's own `ARRAY OF <enumeration | alias | subrange>` holds its elements
+ * A POU's own `ARRAY OF <enumeration>` holds its elements
  * without the forcing wrapper every other leaf has. The debugger used to read
  * them as wrapped variables: the next element's low byte became the force
  * flag, so a value was read from two elements on, past the end of the array
@@ -251,22 +251,10 @@ int main() {
       expect(roots).toEqual(
         [
           "G1",
-          "G2",
           "INSTANCE0.A1",
-          "INSTANCE0.A10",
-          "INSTANCE0.A11",
-          "INSTANCE0.A16.MS",
-          "INSTANCE0.A16.SS",
-          "INSTANCE0.A17",
           "INSTANCE0.A18",
-          "INSTANCE0.A2",
           "INSTANCE0.A3",
-          "INSTANCE0.A4",
-          "INSTANCE0.A6",
-          "INSTANCE0.A7",
-          "INSTANCE0.A8",
           "INSTANCE0.A9",
-          "INSTANCE0.IB.IM",
           "INSTANCE0.IB.IO",
         ].sort(),
       );

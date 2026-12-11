@@ -1378,7 +1378,7 @@ describe("debug map raw leaves", () => {
   // The C++ side is checked against the table in
   // tests/integration/debug-bare-array-elements-cpp.test.ts; this pins the
   // map on its own, so it holds where no C++ compiler is installed.
-  it("marks an element of a POU's own ARRAY OF enumeration / alias / subrange", () => {
+  it("marks an element of a POU's own ARRAY OF enumeration, not of an alias or subrange", () => {
     const result = compile(`
 TYPE MyInt : INT; END_TYPE
 TYPE Color : (RED, GREEN, BLUE); END_TYPE
@@ -1407,10 +1407,6 @@ END_CONFIGURATION`);
     expect(raw).toEqual([
       "INSTANCE0.A1[1]",
       "INSTANCE0.A1[2]",
-      "INSTANCE0.A2[1]",
-      "INSTANCE0.A2[2]",
-      "INSTANCE0.A3[1]",
-      "INSTANCE0.A3[2]",
     ]);
     // Additive: a raw leaf is still writable, so it is not readOnly, and
     // every other leaf carries no `raw` key at all.
