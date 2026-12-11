@@ -139,7 +139,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | Structure | Status | Notes |
 |-----------|--------|-------|
 | IF / ELSIF / ELSE / END_IF | Supported | |
-| FOR / TO / BY / DO / END_FOR | Supported | With optional BY (step) |
+| FOR / TO / BY / DO / END_FOR | Supported | With optional BY (step). The sign of the step's value sets the direction; a step that is not a literal is evaluated once, before the first iteration |
 | WHILE / DO / END_WHILE | Supported | |
 | REPEAT / UNTIL / END_REPEAT | Supported | |
 | CASE / OF / END_CASE | Supported | Integer, bit, and enum selectors |

@@ -1138,6 +1138,10 @@ template<size_t N> inline IEC_DATE TO_DATE(const IECString<N>& s) noexcept { ret
 template<size_t N> inline IEC_DATE TO_DATE(const IECStringVar<N>& s) noexcept { return IEC_DATE(iec_strparse::parse_date_days(s.get().c_str())); }
 template<size_t N> inline IEC_DT TO_DT(const IECString<N>& s) noexcept { return IEC_DT(iec_strparse::parse_dt_ns(s.c_str())); }
 template<size_t N> inline IEC_DT TO_DT(const IECStringVar<N>& s) noexcept { return IEC_DT(iec_strparse::parse_dt_ns(s.get().c_str())); }
+inline IEC_TIME TO_TIME(const char* s) noexcept { return IEC_TIME(iec_strparse::parse_time_ns(s)); }
+inline IEC_TOD TO_TOD(const char* s) noexcept { return IEC_TOD(iec_strparse::parse_tod_ns(s)); }
+inline IEC_DATE TO_DATE(const char* s) noexcept { return IEC_DATE(iec_strparse::parse_date_days(s)); }
+inline IEC_DT TO_DT(const char* s) noexcept { return IEC_DT(iec_strparse::parse_dt_ns(s)); }
 
 // =============================================================================
 // String / Wide String Conversion
