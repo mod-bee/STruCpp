@@ -1699,6 +1699,23 @@ inline IEC_BOOL TO_BOOL(const IECStringVar<N>& s) noexcept {
     return TO_BOOL(s.get());
 }
 
+// A string literal argument, STRING_TO_INT('42'): without these the numeric template takes the pointer.
+inline IEC_INT TO_INT(const char* s) noexcept { return TO_INT(IECString<254>(s)); }
+inline IEC_REAL TO_REAL(const char* s) noexcept { return TO_REAL(IECString<254>(s)); }
+inline IEC_LREAL TO_LREAL(const char* s) noexcept { return TO_LREAL(IECString<254>(s)); }
+inline IEC_DINT TO_DINT(const char* s) noexcept { return TO_DINT(IECString<254>(s)); }
+inline IEC_SINT TO_SINT(const char* s) noexcept { return TO_SINT(IECString<254>(s)); }
+inline IEC_LINT TO_LINT(const char* s) noexcept { return TO_LINT(IECString<254>(s)); }
+inline IEC_USINT TO_USINT(const char* s) noexcept { return TO_USINT(IECString<254>(s)); }
+inline IEC_UINT TO_UINT(const char* s) noexcept { return TO_UINT(IECString<254>(s)); }
+inline IEC_UDINT TO_UDINT(const char* s) noexcept { return TO_UDINT(IECString<254>(s)); }
+inline IEC_ULINT TO_ULINT(const char* s) noexcept { return TO_ULINT(IECString<254>(s)); }
+inline IEC_BYTE TO_BYTE(const char* s) noexcept { return TO_BYTE(IECString<254>(s)); }
+inline IEC_WORD TO_WORD(const char* s) noexcept { return TO_WORD(IECString<254>(s)); }
+inline IEC_DWORD TO_DWORD(const char* s) noexcept { return TO_DWORD(IECString<254>(s)); }
+inline IEC_LWORD TO_LWORD(const char* s) noexcept { return TO_LWORD(IECString<254>(s)); }
+inline IEC_BOOL TO_BOOL(const char* s) noexcept { return TO_BOOL(IECString<254>(s)); }
+
 // ---------------------------------------------------------------------------
 // Ordering of strings (IEC 61131-3 Table 29: <, <=, >, >= on character
 // strings), whatever form each side has: a variable, a value or a literal.

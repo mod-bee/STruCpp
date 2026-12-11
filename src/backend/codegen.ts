@@ -6455,20 +6455,29 @@ export class CodeGenerator {
     const start = this.generateExpression(stmt.start);
     const end = this.generateExpression(stmt.end);
 
+    const stepVal = stmt.step && this.evaluateLiteralInt(stmt.step);
+    // A step that is not a literal may be negative: its sign picks the limit test at run time (IEC 61131-3 7.3.3.4.2).
+    const stepName =
+      stmt.step && stepVal === undefined
+        ? `__strucpp_step_${this.loopExitLabelCounter}`
+        : undefined;
+    if (stmt.step && stepName) {
+      this.emit(
+        `${indent}{ const auto ${stepName} = iec_unwrap(${this.generateExpression(stmt.step)});`,
+      );
+    }
+
     const forLine = this.currentLine;
-    if (stmt.step) {
+    if (stepName) {
+      this.emit(
+        `${indent}for (${varName} = ${start}; ${stepName} < 0 ? ${varName} >= ${end} : ${varName} <= ${end}; ${varName} += ${stepName}) {`,
+      );
+    } else if (stmt.step) {
       const stepExpr = this.generateExpression(stmt.step);
-      // Determine direction from step when it's a literal
-      const stepVal = this.evaluateLiteralInt(stmt.step);
-      if (stepVal !== undefined && stepVal < 0) {
-        this.emit(
-          `${indent}for (${varName} = ${start}; ${varName} >= ${end}; ${varName} += ${stepExpr}) {`,
-        );
-      } else {
-        this.emit(
-          `${indent}for (${varName} = ${start}; ${varName} <= ${end}; ${varName} += ${stepExpr}) {`,
-        );
-      }
+      const test = stepVal !== undefined && stepVal < 0 ? ">=" : "<=";
+      this.emit(
+        `${indent}for (${varName} = ${start}; ${varName} ${test} ${end}; ${varName} += ${stepExpr}) {`,
+      );
     } else {
       // Default step is 1, ascending
       this.emit(
@@ -6488,6 +6497,7 @@ export class CodeGenerator {
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
+    if (stepName) this.emit(`${indent}}`);
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
   }
 
@@ -11685,7 +11695,7 @@ export class CodeGenerator {
     if (stTypeName === undefined || value.kind !== "VariableExpression") {
       return undefined;
     }
-    const v = value as VariableExpression;
+    const v = value;
     if (
       v.fieldAccess.length > 0 ||
       (v.accessChain?.length ?? 0) > 0 ||
