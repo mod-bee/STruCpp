@@ -8272,6 +8272,10 @@ export class CodeGenerator {
       );
     }
 
+    if (expr.operation !== undefined) {
+      return `(${this.generateExpression(expr.operation)})`;
+    }
+
     // Handle dotted method calls: THIS.method, SUPER.method, instance.method
     if (expr.functionName.includes(".")) {
       const dotIdx = expr.functionName.indexOf(".");

@@ -904,6 +904,12 @@ export interface UnaryExpression extends TypedNode {
  */
 export interface FunctionCallExpression extends TypedNode {
   kind: "FunctionCallExpression";
+  /**
+   * ADD, SUB, MUL or DIV with a duration or a date among its arguments, as the
+   * operators it stands for (IEC 61131-3 Tables 28 and 30). Set by the type
+   * checker; the code generator emits it in place of the call.
+   */
+  operation?: Expression;
   functionName: string;
   arguments: Argument[];
   /**
