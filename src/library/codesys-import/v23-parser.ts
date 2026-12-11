@@ -59,7 +59,8 @@ const RECORD_KEYWORDS: Array<{
   { bytes: utf8ToBytes("FUNCTION "), type: "FUNCTION", hasImpl: true },
   { bytes: utf8ToBytes("PROGRAM "), type: "PROGRAM", hasImpl: true },
   { bytes: utf8ToBytes("VAR_GLOBAL"), type: "GVL", hasImpl: false },
-  { bytes: utf8ToBytes("TYPE "), type: "TYPE", hasImpl: false },
+  // `TYPE Name :` for structures and enumerations, `TYPE` on its own line for the others
+  { bytes: utf8ToBytes("TYPE"), type: "TYPE", hasImpl: false },
 ];
 
 /** Regex for extracting POU names from declaration text. */
