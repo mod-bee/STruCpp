@@ -13,6 +13,7 @@
 import type {
   Expression,
   BinaryExpression,
+  BinaryOperator,
   AssignmentAttemptStatement,
   UnaryExpression,
   LiteralExpression,
@@ -103,6 +104,14 @@ function isDurationType(t: IECType): boolean {
   if (t.typeKind !== "elementary") return false;
   return (t as ElementaryType).name === "TIME";
 }
+
+/** Standard functions that are overloaded for durations and dates, and their operators. */
+const TEMPORAL_OPERATORS: ReadonlyMap<string, BinaryOperator> = new Map([
+  ["ADD", "+"],
+  ["SUB", "-"],
+  ["MUL", "*"],
+  ["DIV", "/"],
+]);
 
 /** True when the operand pair maps to a recognised date/time arithmetic
  *  rule from IEC 61131-3 §6.6.2.2 — instant minus instant, or instant
@@ -1533,6 +1542,9 @@ export class TypeChecker {
     }
 
     // Validate standard function argument types (after resolving args)
+    const operation = this.temporalOperation(expr, scope);
+    if (operation !== undefined) return operation;
+
     this.validateFunctionCallArgs(expr, scope);
 
     // Check standard function registry for return type
@@ -3138,6 +3150,41 @@ export class TypeChecker {
         selectorExpr.sourceSpan.file,
       );
     }
+  }
+
+  /**
+   * ADD, SUB, MUL and DIV are overloaded for durations and dates (IEC 61131-3
+   * Table 30) and mean what the operators mean. The call is typed and checked
+   * as the operation it stands for.
+   */
+  private temporalOperation(
+    expr: FunctionCallExpression,
+    scope: Scope,
+  ): IECType | undefined {
+    const operator = TEMPORAL_OPERATORS.get(expr.functionName.toUpperCase());
+    const args = stripEnEno(expr.arguments).map((arg) => arg.value);
+    if (
+      operator === undefined ||
+      args.length < 2 ||
+      !args.some(
+        ({ resolvedType: type }) =>
+          type !== undefined && (isDurationType(type) || isInstantType(type)),
+      )
+    ) {
+      return undefined;
+    }
+    expr.operation = args.reduce(
+      (left, right): Expression => ({
+        kind: "BinaryExpression",
+        operator,
+        left,
+        right,
+        sourceSpan: expr.sourceSpan,
+      }),
+    );
+    const type = this.inferType(expr.operation, scope);
+    if (type) expr.resolvedType = type;
+    return type;
   }
 
   private validateFunctionCallArgs(
