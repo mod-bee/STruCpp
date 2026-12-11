@@ -772,13 +772,10 @@ export function isNarrowingConversion(target: string, source: string): boolean {
   if (sCat === "REAL" && (tCat === "SINT" || tCat === "UINT" || tCat === "BIT"))
     return true;
 
-  // Signed ↔ Unsigned of same width is narrowing (different value range)
-  if (
-    ((sCat === "SINT" && tCat === "UINT") ||
-      (sCat === "UINT" && tCat === "SINT")) &&
-    tBits <= sBits
-  )
-    return true;
+  // Signed → unsigned loses the negative values, unsigned → signed the large
+  // ones unless the target is wider
+  if (sCat === "SINT" && tCat === "UINT") return true;
+  if (sCat === "UINT" && tCat === "SINT" && tBits <= sBits) return true;
 
   // INT → BIT is narrowing when target is smaller
   if ((sCat === "SINT" || sCat === "UINT") && tCat === "BIT" && tBits <= sBits)

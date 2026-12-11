@@ -281,6 +281,12 @@ describe("type-utils", () => {
   });
 
   describe("isNarrowingConversion", () => {
+    it("should detect a signed value in an unsigned target of any size", () => {
+      expect(isNarrowingConversion("UINT", "INT")).toBe(true);
+      expect(isNarrowingConversion("UDINT", "INT")).toBe(true);
+      expect(isNarrowingConversion("DINT", "UINT")).toBe(false);
+    });
+
     it("should detect same-category narrowing", () => {
       expect(isNarrowingConversion("INT", "DINT")).toBe(true);
       expect(isNarrowingConversion("REAL", "LREAL")).toBe(true);
