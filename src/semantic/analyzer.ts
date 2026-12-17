@@ -44,7 +44,7 @@ import type {
   FunctionSymbol,
   VariableSymbol,
 } from "./symbol-table.js";
-import { TypeChecker } from "./type-checker.js";
+import { TypeChecker, type AnalyzerRules } from "./type-checker.js";
 import { constantScopes } from "./string-lengths.js";
 import {
   interfaceClosure,
@@ -431,9 +431,16 @@ export class SemanticAnalyzer {
   /** Track all located variables for duplicate detection */
   private locatedVars: LocatedVarInfo[] = [];
 
-  constructor() {
+  private readonly rules: AnalyzerRules;
+
+  constructor(rules: AnalyzerRules = {}) {
+    this.rules = rules;
     this.symbolTables = new SymbolTables();
-    this.typeChecker = new TypeChecker(this.symbolTables, this.stdRegistry);
+    this.typeChecker = new TypeChecker(
+      this.symbolTables,
+      this.stdRegistry,
+      rules,
+    );
   }
 
   /**
@@ -452,7 +459,11 @@ export class SemanticAnalyzer {
     // Use provided symbol tables (with library symbols pre-registered) or create new ones
     if (existingSymbolTables) {
       this.symbolTables = existingSymbolTables;
-      this.typeChecker = new TypeChecker(this.symbolTables, this.stdRegistry);
+      this.typeChecker = new TypeChecker(
+        this.symbolTables,
+        this.stdRegistry,
+        this.rules,
+      );
     }
 
     // Pass 1: Build symbol tables
@@ -1902,6 +1913,7 @@ export class SemanticAnalyzer {
    * reported here rather than as a C++ error in a board build.
    */
   private checkGlobalNamesAgainstStdFunctions(ast: CompilationUnit): void {
+    if (this.rules.externalCodegen) return;
     const taken = new Map<string, string>();
     for (const desc of this.stdRegistry.getAll()) {
       taken.set(desc.cppName.toUpperCase(), desc.name.toUpperCase());
@@ -2941,8 +2953,8 @@ export class SemanticAnalyzer {
     for (const locVar of allLocatedVars) {
       const decl = locVar.declaration;
 
-      // Rule 1: Located variables not allowed in function blocks
-      if (locVar.scopeType === "functionBlock") {
+      // Rule 1: Located variables not allowed in function blocks (CODESYS: allowed, shared by the instances)
+      if (locVar.scopeType === "functionBlock" && !this.rules.codesys) {
         this.addError(
           `Located variable '${locVar.name}' at ${locVar.address} not allowed in FUNCTION_BLOCK '${locVar.scopeName}'. Located variables can only be declared in PROGRAM or VAR_GLOBAL scope.`,
           decl.sourceSpan.startLine,

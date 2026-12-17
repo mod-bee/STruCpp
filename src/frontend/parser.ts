@@ -786,6 +786,7 @@ export class STParser extends CstParser {
 
   /**
    * Simple enumeration type definition: (RED, YELLOW, GREEN)
+   * Optionally with CODESYS's base type after the list: (RED, GREEN) DINT
    * Optionally with default value: (RED, YELLOW, GREEN) := RED
    */
   public simpleEnumType = this.RULE("simpleEnumType", () => {
@@ -795,6 +796,7 @@ export class STParser extends CstParser {
       DEF: () => this.SUBRULE(this.enumMember),
     });
     this.CONSUME(tokens.RParen);
+    this.OPTION2(() => this.SUBRULE(this.dataType));
     this.OPTION(() => {
       this.CONSUME(tokens.Assign);
       this.CONSUME(tokens.Identifier);

@@ -1183,9 +1183,11 @@ export class ASTBuilder {
       defaultValue = identifiers[0]?.image;
     }
 
+    const baseNode = getFirstNode(children.dataType);
     return {
       kind: "EnumDefinition",
       sourceSpan: nodeToSourceSpan(node),
+      ...(baseNode ? { baseType: this.buildTypeReference(baseNode) } : {}),
       members,
       ...(defaultValue !== undefined ? { defaultValue } : {}),
     };

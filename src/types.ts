@@ -58,6 +58,19 @@ export interface CompileOptions {
    */
   namespace?: string;
 
+  /**
+   * Accept CODESYS's forms where IEC 61131-3 is stricter (analysis; the C++ output does not take them): an
+   * enumeration without a base type has the base INT, so its value reads as an INT; a FUNCTION_BLOCK's local
+   * variable may be located (`AT %QX0.1`), its instances sharing the address.
+   */
+  codesys?: boolean;
+
+  /**
+   * The checked AST goes to another code generator: rules that exist only for the C++ output are not applied
+   * (a global named as a standard function's C++ name).
+   */
+  externalCodegen?: boolean;
+
   /** Primary source file name for error reporting (default: "main.st") */
   fileName?: string;
 

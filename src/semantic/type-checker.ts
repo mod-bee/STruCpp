@@ -266,6 +266,12 @@ function referenceShapeOf(
   return { chain, base: type.name };
 }
 
+/** Rules of the analysis beyond IEC 61131-3's (CompileOptions `codesys`, `externalCodegen`). */
+export interface AnalyzerRules {
+  codesys?: boolean;
+  externalCodegen?: boolean;
+}
+
 export class TypeChecker {
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
@@ -283,6 +289,7 @@ export class TypeChecker {
   constructor(
     private symbolTables: SymbolTables,
     private stdRegistry?: StdFunctionRegistry,
+    private rules: AnalyzerRules = {},
   ) {}
 
   /**
@@ -2492,7 +2499,12 @@ export class TypeChecker {
     // `{attribute 'strict'}` (CODESYS): only the enumeration's own values
     // are assigned to it; its value still reads as its base type.
     const targetBase = checkedNamedValuesBase(targetType);
-    const valueBase = namedValuesBase(valueType);
+    // CODESYS: an enumeration without a base type has the base INT, and its value reads as one
+    const valueBase =
+      namedValuesBase(valueType) ??
+      (this.rules.codesys && valueType.typeKind === "enum"
+        ? ELEMENTARY_TYPES["INT"]
+        : undefined);
     if (
       (targetBase || valueBase) &&
       !(targetType.typeKind === "enum" && valueType.typeKind === "enum")
