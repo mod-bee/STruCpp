@@ -53,3 +53,44 @@ describe("externalCodegen option", () => {
     expect(messages(src, { externalCodegen: true })).toEqual([]);
   });
 });
+
+describe("IEC 61131-3 6.4.4.3: named values as array bounds", () => {
+  it("T#A and T.A of a data type with named values", () => {
+    const src = `TYPE TL : INT (Red := 1, Amber, Green := 5); END_TYPE
+PROGRAM Main VAR a : ARRAY[TL#Red..TL#Green] OF INT; b : ARRAY[TL.Amber..TL.Green] OF INT; END_VAR END_PROGRAM`;
+    expect(messages(src)).toEqual([]);
+  });
+  it("not the values of an enumeration without a base type", () => {
+    const src = `TYPE E : (A, B, C); END_TYPE PROGRAM Main VAR a : ARRAY[E.A..E.C] OF INT; END_VAR END_PROGRAM`;
+    expect(messages(src)).toEqual([
+      "An array bound must be an integer constant",
+    ]);
+  });
+  it("a type declared in another source", () => {
+    const r = analyze(
+      `PROGRAM Main VAR a : ARRAY[TL#Red..TL#Green] OF INT; END_VAR END_PROGRAM`,
+      {
+        additionalSources: [
+          {
+            fileName: "t.st",
+            source: "TYPE TL : INT (Red := 1, Green := 3); END_TYPE",
+          },
+        ],
+      },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+  });
+});
+
+describe("incompleteCalls option (IEC 61131-3 6.6.1.4.2)", () => {
+  const fn = `FUNCTION F : INT VAR_INPUT a : INT; b : INT; END_VAR F := a + b; END_FUNCTION`;
+  it("a formal call may leave inputs out", () => {
+    const src = `${fn} PROGRAM Main VAR x : INT; END_VAR x := F(b := 2); x := F(); END_PROGRAM`;
+    expect(messages(src).length).toBe(2);
+    expect(messages(src, { incompleteCalls: true })).toEqual([]);
+  });
+  it("a non-formal call still gives every input without an initial value", () => {
+    const src = `${fn} PROGRAM Main VAR x : INT; END_VAR x := F(1); END_PROGRAM`;
+    expect(messages(src, { incompleteCalls: true }).length).toBe(1);
+  });
+});

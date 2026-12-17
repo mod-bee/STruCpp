@@ -560,7 +560,7 @@ function runPipeline(
     }
     const constantCsts = [parseResult.cst];
     for (const { source: text } of mergedOptions.additionalSources ?? []) {
-      if (!/\bVAR_GLOBAL\b/i.test(text)) continue;
+      if (!/\b(VAR_GLOBAL|TYPE)\b/i.test(text)) continue;
       const { cst } = parseSource(text);
       if (cst) constantCsts.push(cst);
     }
@@ -994,6 +994,7 @@ function runPipeline(
     const analyzer = new SemanticAnalyzer({
       codesys: options.codesys === true,
       externalCodegen: options.externalCodegen === true,
+      incompleteCalls: options.incompleteCalls === true,
     });
     const semanticResult = analyzer.analyze(ast, semanticSymbolTables);
     symbolTables = semanticResult.symbolTables;
