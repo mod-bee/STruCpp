@@ -312,8 +312,21 @@ export class StdFunctionRegistry {
       category: "numeric",
     });
 
-    // Real-only functions: SQRT, LN, LOG, EXP, TRUNC, ROUND
-    for (const fn of ["SQRT", "LN", "LOG", "EXP", "TRUNC", "ROUND"]) {
+    // TRUNC(ANY_REAL) -> DINT: the integer part, toward zero
+    this.register({
+      name: "TRUNC",
+      cppName: "TRUNC",
+      returnConstraint: "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: "DINT",
+      params: [{ name: "IN", constraint: "ANY_REAL", isByRef: false }],
+      isVariadic: false,
+      isConversion: false,
+      category: "numeric",
+    });
+
+    // Real-only functions: SQRT, LN, LOG, EXP, ROUND
+    for (const fn of ["SQRT", "LN", "LOG", "EXP", "ROUND"]) {
       this.register({
         name: fn,
         cppName: fn,
