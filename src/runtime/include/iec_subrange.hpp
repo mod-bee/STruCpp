@@ -274,17 +274,17 @@ public:
     
     // Get current value (returns forced value if forced)
     constexpr value_type get() const noexcept {
-        return forced_ ? forced_value_ : value_;
+        return STRUCPP_FORCED(forced_) ? forced_value_ : value_;
     }
     
     // Ignored while forced, so a force stays authoritative against the
     // program's own writes — the same guard IECVar::set carries.
     constexpr void set(value_type v) noexcept {
-        if (!forced_) { value_ = v; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = v; }
     }
     
     constexpr void set(BaseType v) noexcept {
-        if (!forced_) { value_ = v; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = v; }
     }
     
     // Get underlying value (ignoring forcing)

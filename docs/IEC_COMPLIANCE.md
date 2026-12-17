@@ -13,7 +13,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | REAL, LREAL | Supported | REAL arithmetic and REAL functions (SQRT, SIN, COS, ...) compute in single precision; an untyped real literal (`1.5`) takes the type of its context, so it is a float next to a REAL and a double next to an LREAL |
 | TIME | Supported | Nanosecond precision, int64_t storage |
 | DATE | Supported | |
-| TIME_OF_DAY | Supported | |
+| TIME_OF_DAY | Supported | `TOD - TOD`, `DT - DT` and `DATE - DATE` give a TIME |
 | DATE_AND_TIME | Supported | |
 | LTIME, LTOD, LDT | Supported | 64-bit nanoseconds, sharing TIME/TOD/DT storage. Literals `LT#`, `LTIME#`, `LTOD#`, `LDT#`; implicit TIME→LTIME, TOD→LTOD, DT→LDT |
 | LDATE | Not implemented | Needs nanoseconds; DATE stores whole days, so it cannot share DATE's representation |
@@ -27,7 +27,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 |------|--------|-------|
 | TYPE ... END_TYPE | Supported | Type aliases |
 | STRUCT ... END_STRUCT | Supported | With nested structs. An access path naming an element its type does not declare (`s.nosuch`, `arr[1].inner.nosuch`, `fb.nosuch`) is an error at the ST line (§6.4.4.6.1; Table 41 features 6a, 7) — for structures, local or from a library manifest, and user function blocks. A library block's members are not judged: its manifest omits what it inherits, its methods and its properties |
-| Enumerations | Supported | §6.4.4.2, Table 11 feature 1: stored as INT. Compared only with a value of its own type; Table 38 admits SEL, MUX, EQ and NE, and a value of one is not converted to or from an integer in an assignment or a parameter (§6.6.1.6, Figure 11). `TO_*` yields its number. `<`, `>`, `<=` and `>=` between two values of one enumeration also compile, outside Table 38 CODESYS conversions `TO_<E>(x)` / `<T>_TO_<E>(x)` give the member of integer value x, `<E>_TO_<T>(e)` / `TO_<T>(e)` its value |
+| Enumerations | Supported | §6.4.4.2, Table 11 feature 1: stored as INT. Compared only with a value of its own type; Table 38 admits SEL, MUX, EQ and NE, and a value of one is not converted to or from an integer in an assignment or a parameter (§6.6.1.6, Figure 11). `TO_*` yields its number. `<`, `>`, `<=` and `>=` between two values of one enumeration also compile, outside Table 38 CODESYS conversions `TO_<E>(x)` / `<T>_TO_<E>(x)` give the member of integer value x, `<E>_TO_<T>(e)` / `TO_<T>(e)` its value. An enumeration from a library is used as a local one: typed literals (`E#M`), unqualified members, CASE labels, comparisons and debugging; an unqualified name that is also a member of a project enumeration is the project's. Under `{attribute 'qualified_only'}`, members must be written `E#M`, as in CODESYS |
 | Data types with named values | Supported | §6.4.4.3, Table 11 feature 2: `T : USINT (A := 0, B := 1) := B`. The base is an integer or bit-string type, and stored at its width; every value must fit it. Its values are values of the base type: a constant or calculation may be assigned (`x := 27`, `x := A + 1`), they compare and compute as the base, and convert implicitly as the base does (Figure 12) in assignments and input/output parameters, not in-outs. Standard functions other than SEL, MUX, EQ and NE (`ADD`, `MAX`, `LIMIT`, …) do not take one |
 | One declaration per type name | Supported | A `TYPE` name declared twice in one compilation (one file or several) is an error at the second declaration (§6.4.4.1.1, §6.9.1: one name, one element of the global namespace). A project type of the same name as a library type replaces the library's |
 | Initialized type declarations | Supported | A type may carry its own default (`Setpoint : REAL := 25.0;`, `Origin : Point := (x := 0.0);`), inherited by every declaration of the type that has no initializer |
@@ -35,8 +35,8 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | ARRAY (2D) | Supported | ARRAY[1..3, 1..4] OF REAL |
 | ARRAY (3D) | Supported | ARRAY[1..3, 1..4, 1..5] OF INT |
 | ARRAY OF function block | Supported | Declaration, member access, element invocation (`units[i](step := 1.0)`) and method calls on elements (`units[0].M()`) |
-| ARRAY[*] (VLA) | Supported | Variable-length array parameters |
-| Subranges | Supported | Runtime validation |
+| ARRAY[*] (VLA) | Supported | Variable-length VAR_IN_OUT arrays (1D and 2D) of functions and function blocks; a function block's view is bound to the caller's array on each call |
+| Subranges | Supported | Runtime validation. A variable without an initial value starts at the lower limit |
 | REF_TO | Supported | IEC reference type (explicit dereference) |
 | REFERENCE_TO | Supported | CODESYS reference type (implicit dereference), to an elementary type, a STRING / WSTRING, a structure, an array or a block instance (`r.n`, `r()`); `REF_TO` likewise (`p^.n`). A `REFERENCE TO` input of a block or method is bound by the call (`fb(refData := d)`, CODESYS "Data Type: REFERENCE TO"): the argument is a variable of the referenced type or a REFERENCE TO one. `r REF= other` with `other` a REFERENCE TO binds to what it refers to |
 | POINTER TO | Supported | CODESYS pointer type with dereference via ^; initialised in its declaration with `ADR(v)` of a global or a variable of the same POU (a REF_TO with `REF(v)`, 6.4.4.10.2) |
@@ -72,7 +72,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | CONSTANT | Supported | Compile-time constants |
 | VAR_INPUT CONSTANT (CODESYS) | Supported | A constant input: its value comes from its declaration or the instance's initial assignment (`f : FB := (k := 9)`); written neither in the block's body or methods nor through the instance (`f.k := v`). Passing it in a call is accepted |
 | VAR_STAT (CODESYS) | Supported | In a program, function, function block or method: initialized once, kept between calls, one storage for the POU shared by every instance (a C++ static). Not in the debug table; `VAR_STAT RETAIN` / `PERSISTENT` is refused |
-| RETAIN | Supported | Allowed on `VAR`, `VAR_INPUT`, `VAR_OUTPUT` and `VAR_GLOBAL`, per IEC 61131-3. Rejected on `VAR_IN_OUT` / `VAR_TEMP` / `VAR_EXTERNAL`, and inside a `FUNCTION` or `METHOD` (no instance, nothing to retain) |
+| RETAIN | Supported | Allowed on `VAR`, `VAR_INPUT`, `VAR_OUTPUT` and `VAR_GLOBAL`, per IEC 61131-3. Rejected on `VAR_IN_OUT` / `VAR_TEMP` / `VAR_EXTERNAL`, and inside a `FUNCTION` or `METHOD` (no instance, nothing to retain). `VAR_TEMP` starts at its initial value on every call |
 | PERSISTENT | Partial | Accepted and treated as `RETAIN`. CODESYS also keeps a PERSISTENT value across a program download; that is not implemented, so the weaker shared guarantee is what is claimed |
 | NON_RETAIN | Supported | Accepted and treated as the default (a plain `VAR` is already non-retained). Rejected when combined with `RETAIN` or `CONSTANT`. A `VAR` / `VAR_INPUT` / `VAR_OUTPUT NON_RETAIN` member of a function block stays out of an instance declared `RETAIN` (§6.5.6.2), for a library block too (its manifest marks the member `nonRetain`) |
 | Retained values across an upload | Supported | An upload is a warm restart (§6.5.6.1 rule 1): every retained variable that still exists, by name, gets its value back. An element of an array of structures or blocks is named by its own subscript and member, so a resized array (`ARRAY [1..4] OF ZONE` -> `[1..5]` or `[1..3]`) keeps every element whose subscript still exists; new elements start from their initial values (§6.5.6.2), removed ones are dropped. A retained value of an enumerated or named-value type (§6.4.4.2, §6.4.4.3) is kept when the type's old member list is the START of the new one (same names, order and values; members only appended — decision 26); any other change of the type (reorder, rename, removal, a changed value or base) drops it and the variable starts from its initial value. A changed subrange drops it too |
@@ -116,19 +116,19 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | Arithmetic | `+`, `-`, `*`, `/`, `MOD`, `**` | Supported; REAL `**` computes like `EXPT`, in single precision |
 | Comparison | `=`, `<>`, `<`, `>`, `<=`, `>=` | Supported |
 | Logical | `AND`, `OR`, `XOR`, `NOT` | Supported |
-| Bitwise | `AND`, `OR`, `XOR`, `NOT` (on bit types) | Supported |
+| Bitwise | `AND`, `OR`, `XOR`, `NOT` (on bit types) | Supported; on BOOL both operands are evaluated (no short-circuit). `AND_THEN` / `OR_ELSE` are not supported |
 | Bit shift | `SHL`, `SHR`, `ROL`, `ROR` | Supported |
 | Assignment | `:=` | Supported |
 | Reference assign | `REF=` | Supported |
 | Dereference | `^`, `DREF()` | Supported |
 | Reference | `REF()` | Supported |
 | Parentheses | `( )` | Supported |
-| Function call | `name(args)` | Supported (positional + named). A formal call maps its arguments by name in any order, and an omitted input takes its declared initial value (§6.6.1.4.2), for a library function too; a `VAR_OUTPUT` is written back with `=>` (§6.6.2.2) |
+| Function call | `name(args)` | Supported (positional + named). A formal call maps its arguments by name in any order, and an omitted input takes its declared initial value (§6.6.1.4.2), for a library function too, as does a trailing input a positional call omits; a positional argument after a named one, or a parameter named twice, is an error; a `VAR_OUTPUT` is written back with `=>` (§6.6.2.2) |
 | Method call | `obj.method(args)` | Supported. Calls with side effects that are operands of one operator, or arguments of one call, are evaluated left to right (7.3.2) |
 | Array access | `arr[i]`, `arr[i, j]` | Supported — the index count is validated against the declared rank |
 | Field access | `struct.field` | Supported |
 | Partial access | `var.0`, `var.%X0`, `var.%B1`, `var.%W0`, `var.%D1` | Supported — read and write. Also accepted on the integer types, which warns, as CODESYS's SA0148 does |
-| Typed literals | `INT#5`, `DINT#42`, `REAL#3.14` | Supported |
+| Typed literals | `INT#5`, `DINT#42`, `REAL#3.14`, `INT#-5` | Supported; a negative value on an unsigned type is an error |
 | Integer literals | `9223372036854775807`, `16#FF`, `1_000` | Supported — the full 64-bit LINT/ULINT range is preserved exactly; a value wider than ULINT is rejected |
 | Duration literals | `T#14ms`, `TIME#1h_2m`, `LT#14.7s`, `T#-14ms`, `TIME#+2s` | Supported — a sign after the prefix applies to the whole duration (Table 8); `-T#14ms` is the same value |
 | NEW | `__NEW(type)`, `__NEW(type, size)` | Supported |
@@ -144,6 +144,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | REPEAT / UNTIL / END_REPEAT | Supported | |
 | CASE / OF / END_CASE | Supported | Integer, bit, and enum selectors |
 | EXIT | Supported | Break from loop |
+| CONTINUE | Supported | Next iteration of the innermost FOR, WHILE or REPEAT; an error outside a loop |
 | RETURN | Supported | Early return from POU |
 
 ## OOP Extensions
@@ -203,12 +204,12 @@ All IEC 61131-3 standard functions are implemented in the C++ runtime:
 |----------|-----------|
 | Numeric | ABS, SQRT, LN, LOG, EXP, EXPT |
 | Trigonometric | SIN, COS, TAN, ASIN, ACOS, ATAN, ATAN2 |
-| Selection | SEL, MIN, MAX, LIMIT, MUX |
+| Selection | SEL, MIN, MAX, LIMIT, MUX (MIN, MAX and LIMIT also on STRING; LIMIT is `MIN(MAX(IN, MN), MX)`, also when MN > MX; inputs may be any expressions) |
 | Comparison | GT, GE, EQ, LE, LT, NE |
 | Bitwise | AND, OR, XOR, NOT, MOVE |
 | Bit Shift | SHL, SHR, ROL, ROR |
 | Type Conversion | *_TO_* (INT_TO_REAL, DINT_TO_STRING, etc.) |
-| String | LEN, LEFT, RIGHT, MID, CONCAT, FIND, REPLACE, INSERT, DELETE, UPPER, LOWER, TRIM |
+| String | LEN, LEFT, RIGHT, MID, CONCAT, FIND, REPLACE, INSERT, DELETE, UPPER, LOWER, TRIM (LEN and FIND return a signed INT; INSERT(IN1, IN2, P) inserts after the first P characters, as in CODESYS; string literals may be arguments and comparison operands; `<`, `>`, `<=`, `>=` compare strings) |
 | System | ADR, SIZEOF |
 
 ## Standard Function Blocks
@@ -271,6 +272,49 @@ edges on `CU` and `CD` leave `CV` unchanged. CODESYS does not document that case
 | `__QUERYINTERFACE`, `__QUERYPOINTER` | Supported | CODESYS: from an interface variable or an instance of a block implementing an interface, set an interface variable (as `?=`) or a `POINTER` variable to the instance; TRUE on success. Every interface is queryable; `EXTENDS __SYSTEM.IQueryInterface` is accepted and adds nothing |
 | `__VARINFO` | Supported | CODESYS variable information; yields `__SYSTEM.VAR_INFO`. `Area` is always -1 and `BitAddress` 0 — OpenPLC has no device memory-area numbering |
 | Generic parameters | Supported | `ANY`, `ANY_INT`, … on `VAR_INPUT` of a FUNCTION, FUNCTION_BLOCK or METHOD. Takes an elementary type, an array, an enumeration or a structure: the class names the composite (`TYPE_ARRAY`, `TYPE_ENUM`, `TYPE_USERDEF`). A structure also arrives with `TYPEDESC`, its member layout. Descriptor type `__SYSTEM.AnyType`, usable as an array element to carry arguments of mixed type |
+| Instance paths | Supported | Vendor extension, not IEC 61131-3 (which has VAR_ACCESS, not implemented). See below |
+
+### Instance paths (vendor extension)
+
+A POU (or a method) marked `{attribute 'instance_paths'}` may read and write the variables of the program instances
+declared in the compilation's CONFIGURATIONs, and the globals, without VAR_ACCESS or VAR_EXTERNAL:
+
+| Form | Example |
+|------|---------|
+| Short | `instance0.Main.Run`, `instance0.Main.Pos.y`, `instance0.Main.Levels[2]` |
+| Long | `Config0.Res0.instance0.Main.Run` |
+| Configuration global | `gCount` or `Config0.gCount` |
+| Top-level global | `GVL.Output1` (as in any POU) |
+
+- Names are case-insensitive. A local variable, a member (own or inherited) or a result variable of the same name
+  takes precedence over an instance or a configuration name.
+- An instance path reaches the program's VAR, VAR_INPUT and VAR_OUTPUT variables. Program types come from the
+  PROGRAM declarations; a PROGRAM with variable blocks and no body is enough.
+- Errors: an unknown instance, resource or configuration global; a program type that is not the instance's
+  (`INSTANCE0 is an instance of 'MIXER', not 'MAIN'.`); a short form whose instance is declared in more than one
+  resource, or a bare configuration global declared in more than one configuration (use the long form); an unknown
+  variable or field; a variable in another block type; a write to a CONSTANT; a bit index beyond the value's width; a
+  call through an instance path (`instance0.Main.t(...)`); a call of a function block instance that is a
+  configuration global.
+- Library types along a path (structure fields, aliases, arrays of constant bounds) resolve through the library's
+  archive, as do the members of library function blocks (`instance0.Main.T1.Q`).
+- In a POU without the attribute, nothing changes: `inst.Prog.Var` is an undeclared variable and `Prog.Var` reports
+  that program members cannot be accessed directly.
+- Default mode: a path compiles to the program instance's member of the runtime's configuration object `g_config`
+  (the object the debug table names), so only the first configuration is reachable and the instance must be
+  assigned to a task; a configuration global is accessed under its lock as through a VAR_EXTERNAL (`GCOUNT.read()`,
+  `GCOUNT.write(v)`, `with_lock` for a bit, a field or a composite), except by address or reference
+  (ADR, REF, a function's VAR_IN_OUT), which binds its canonical value (`GCOUNT.value`).
+- `externalInstancePaths` (compile option): every read becomes `strucpp::external_read<T>(id)` and every write
+  `strucpp::external_write<T>(id, value)` (`iec_external.hpp`, over the host's `external_variable(id)` and
+  `external_store(id, value)`, since the unit and its host share an address space); a bit write reads, merges and
+  writes the whole value. `id` is dense per distinct canonical path, listed in the compile result's
+  `instancePaths` (`id`, `kind`, `path`, `type`, `maxLength`, `read`, `written`). The programs, the configuration and
+  the non-CONSTANT globals are not emitted, nor is library code that only they reach, and no debug table is
+  generated. A path must end at an elementary, STRING or WSTRING value, with constant indices only, must resolve to a
+  known type at every step, and may not be used by address or reference (ADR, REF, REF=, VAR_IN_OUT of a function or
+  function block, REFERENCE TO) or bound to an output (`=>`). Unmarked POUs may not use the non-CONSTANT top-level
+  globals, no POU may call a function block instance the host owns, and only programs may declare VAR_EXTERNAL.
 
 ## Not Yet Implemented
 

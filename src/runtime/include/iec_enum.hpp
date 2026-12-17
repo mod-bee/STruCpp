@@ -14,7 +14,7 @@
 
 #include <cstdint>
 #ifndef __AVR__
-#include <ostream>
+#include <iosfwd>
 #endif
 #include <type_traits>
 #include "iec_var.hpp"
@@ -173,17 +173,17 @@ public:
     
     // Get current value (returns forced value if forced)
     STRUCPP_ACCESSOR constexpr value_type get() const noexcept {
-        return forced_ ? forced_value_ : value_;
+        return STRUCPP_FORCED(forced_) ? forced_value_ : value_;
     }
     
     // Ignored while forced, so a force stays authoritative against the
     // program's own writes — the same guard IECVar::set carries.
     STRUCPP_ACCESSOR constexpr void set(value_type v) noexcept {
-        if (!forced_) { value_ = v; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = v; }
     }
     
     STRUCPP_ACCESSOR constexpr void set(EnumType v) noexcept {
-        if (!forced_) { value_ = v; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = v; }
     }
     
     /**
