@@ -1854,7 +1854,10 @@ export class SemanticAnalyzer {
   /**
    * `inst.k := v` where `k` is in a CONSTANT section of the block (`VAR_INPUT
    * CONSTANT`, `VAR CONSTANT`): read-only through the instance path too
-   * (CODESYS "Variable: CONSTANT").
+   * (CODESYS "Variable: CONSTANT"). Where `k` is an output of the block: an
+   * output is read-only outside it, a part of it too (IEC 61131-3 6.6.7.2.6,
+   * "Output variables are implicitly read-only"); the block writes it by its
+   * own name, a call takes it with `=>`.
    */
   private checkConstantMemberWrite(
     target: VariableExpression,
@@ -1892,6 +1895,15 @@ export class SemanticAnalyzer {
       if (member?.block.isConstant === true) {
         this.addError(
           `Cannot assign to '${path}': it is declared ${member.block.blockType} CONSTANT, read-only through the instance too`,
+          target.sourceSpan.startLine,
+          target.sourceSpan.startCol,
+          target.sourceSpan.file,
+        );
+        return;
+      }
+      if (member?.block.blockType === "VAR_OUTPUT") {
+        this.addError(
+          `Cannot assign to '${path}': '${step.name}' is an output of '${typeName}', read-only outside the block (IEC 61131-3 6.6.7.2.6)`,
           target.sourceSpan.startLine,
           target.sourceSpan.startCol,
           target.sourceSpan.file,
