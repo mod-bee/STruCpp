@@ -92,10 +92,22 @@ export type { TypeCategory } from "./type-utils.js";
 // IEC 61131-3 date/time arithmetic helpers
 // =============================================================================
 
+/** Typed-literal prefixes that cannot carry a negative value. */
+const UNSIGNED_LITERAL_TYPES: ReadonlySet<string> = new Set([
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+]);
+
 /** True when the operand type is one of the absolute-time types. */
 function isInstantType(t: IECType): boolean {
   if (t.typeKind !== "elementary") return false;
-  const name = (t as ElementaryType).name;
+  const name = canonicalElementaryName((t as ElementaryType).name);
   return name === "DT" || name === "DATE" || name === "TOD";
 }
 
@@ -131,7 +143,10 @@ function isDateTimeArithmetic(
   // instant - instant → TIME (duration). Both must be the same instant
   // type per the standard (DT - TOD is meaningless).
   if (op === "-" && leftIsInstant && rightIsInstant) {
-    return (left as ElementaryType).name === (right as ElementaryType).name;
+    return (
+      canonicalElementaryName((left as ElementaryType).name) ===
+      canonicalElementaryName((right as ElementaryType).name)
+    );
   }
   // instant ± duration → instant (offset)
   if (leftIsInstant && rightIsTime) return true;
@@ -1034,6 +1049,18 @@ export class TypeChecker {
   private inferLiteralType(expr: LiteralExpression): IECType | undefined {
     if (expr.typePrefix) {
       const prefixType = ELEMENTARY_TYPES[expr.typePrefix.toUpperCase()];
+      const payload = expr.rawValue.substring(expr.rawValue.indexOf("#") + 1);
+      if (
+        payload.startsWith("-") &&
+        UNSIGNED_LITERAL_TYPES.has(expr.typePrefix.toUpperCase())
+      ) {
+        this.addError(
+          `Constant '${expr.rawValue}' is out of range for type ${expr.typePrefix.toUpperCase()}`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
       if (prefixType) {
         expr.resolvedType = prefixType;
         return prefixType;
@@ -1078,60 +1105,70 @@ export class TypeChecker {
   }
 
   /**
-   * Infer type of a variable expression, including access chain resolution.
+   * Infer type of a variable expression, including access chain resolution. An instance path or a global of an
+   * `instance_paths` POU starts at its root variable's declared type.
    */
   private inferVariableType(
     expr: VariableExpression,
     scope: Scope,
   ): IECType | undefined {
-    const found = scope.lookup(expr.name);
-    // A variable the block inherits (IEC 61131-3 6.6.5.5.2 rule 2) is in
-    // scope too, and wins over an enumeration value of its name (6.4.4.2:
-    // an enumerated literal is qualified, `E#v`, to be unique).
-    const symbol =
-      found === undefined || found.kind === "enumValue"
-        ? (this.inheritedVariable(expr.name) ?? found)
-        : found;
-    if (symbol === undefined) {
-      // Don't report error here — Pass 3 undeclared-variable check handles this
-      return undefined;
-    }
-
-    if (symbol.kind === "enumValue") {
-      return this.enumMemberType(expr, symbol.enumType);
-    }
-
-    // `Light#RED` (and `Light.RED`): a value of that enumerated type.
-    if (
-      symbol.kind === "type" &&
-      symbol.resolvedType?.typeKind === "enum" &&
-      expr.fieldAccess.length === 1 &&
-      expr.subscripts.length === 0 &&
-      (symbol.resolvedType as EnumType).values.some(
-        (v) => v.toUpperCase() === expr.fieldAccess[0]?.toUpperCase(),
-      )
-    ) {
-      expr.resolvedType = symbol.resolvedType;
-      return symbol.resolvedType;
-    }
-
-    if (symbol.kind !== "variable" && symbol.kind !== "constant") {
-      return undefined;
-    }
-
-    let currentType: IECType | undefined = symbol.type;
+    let currentType: IECType | undefined;
     let currentTypeName: string | undefined;
+    let steps = expr.accessChain;
+    const path = expr.instancePath;
+    if (path !== undefined) {
+      currentTypeName = path.rootType.name;
+      currentType = this.resolveNamedType(path.rootType.name);
+      steps = (expr.accessChain ?? []).slice(path.consumed);
+    } else {
+      const found = scope.lookup(expr.name);
+      // A variable the block inherits (IEC 61131-3 6.6.5.5.2 rule 2) is in
+      // scope too, and wins over an enumeration value of its name (6.4.4.2:
+      // an enumerated literal is qualified, `E#v`, to be unique).
+      const symbol =
+        found === undefined || found.kind === "enumValue"
+          ? (this.inheritedVariable(expr.name) ?? found)
+          : found;
+      if (symbol === undefined) {
+        // Don't report error here — Pass 3 undeclared-variable check handles this
+        return undefined;
+      }
 
-    if (currentType?.typeKind === "elementary") {
-      currentTypeName = (currentType as ElementaryType).name;
-    } else if (currentType) {
-      // For non-elementary types, use the declaration type name
-      currentTypeName = symbol.declaration?.type?.name;
+      if (symbol.kind === "enumValue") {
+        return this.enumMemberType(expr, symbol.enumType);
+      }
+
+      // `Light#RED` (and `Light.RED`): a value of that enumerated type.
+      if (
+        symbol.kind === "type" &&
+        symbol.resolvedType?.typeKind === "enum" &&
+        expr.fieldAccess.length === 1 &&
+        expr.subscripts.length === 0 &&
+        (symbol.resolvedType as EnumType).values.some(
+          (v) => v.toUpperCase() === expr.fieldAccess[0]?.toUpperCase(),
+        )
+      ) {
+        expr.resolvedType = symbol.resolvedType;
+        return symbol.resolvedType;
+      }
+
+      if (symbol.kind !== "variable" && symbol.kind !== "constant") {
+        return undefined;
+      }
+
+      currentType = symbol.type;
+
+      if (currentType?.typeKind === "elementary") {
+        currentTypeName = (currentType as ElementaryType).name;
+      } else if (currentType) {
+        // For non-elementary types, use the declaration type name
+        currentTypeName = symbol.declaration?.type?.name;
+      }
     }
 
     // Resolve access chain (accessChain is the preferred path)
-    if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
-      for (const step of expr.accessChain) {
+    if (steps && (steps.length > 0 || path !== undefined) && this.ast) {
+      for (const step of steps) {
         if (!currentTypeName) break;
 
         if (step.kind === "field") {
@@ -2262,6 +2299,17 @@ export class TypeChecker {
   /**
    * Walk statements, resolve all sub-expressions, and validate type rules.
    */
+  /** Number of FOR, WHILE and REPEAT bodies enclosing the statement being checked. */
+  private loopDepth = 0;
+
+  private checkLoopBody(stmts: Statement[], scope: Scope): void {
+    this.loopDepth++;
+    try {
+      this.checkStatements(stmts, scope);
+    } finally {
+      this.loopDepth--;
+    }
+  }
 
   private checkStatements(stmts: Statement[], scope: Scope): void {
     for (const stmt of stmts) {
@@ -2416,19 +2464,19 @@ export class TypeChecker {
             }
           }
         }
-        this.checkStatements(stmt.body, scope);
+        this.checkLoopBody(stmt.body, scope);
         break;
       }
 
       case "WhileStatement": {
         const condType = this.resolveExprType(stmt.condition, scope);
         this.validateCondition(condType, stmt.condition);
-        this.checkStatements(stmt.body, scope);
+        this.checkLoopBody(stmt.body, scope);
         break;
       }
 
       case "RepeatStatement": {
-        this.checkStatements(stmt.body, scope);
+        this.checkLoopBody(stmt.body, scope);
         const condType = this.resolveExprType(stmt.condition, scope);
         this.validateCondition(condType, stmt.condition);
         break;
@@ -2444,9 +2492,19 @@ export class TypeChecker {
         break;
       }
 
+      case "ContinueStatement":
+        if (this.loopDepth === 0) {
+          this.addError(
+            "CONTINUE is only allowed inside a FOR, WHILE or REPEAT loop",
+            stmt.sourceSpan.startLine,
+            stmt.sourceSpan.startCol,
+            stmt.sourceSpan.file,
+          );
+        }
+        break;
+
       case "ReturnStatement":
       case "ExitStatement":
-      case "ContinueStatement":
       case "ExternalCodePragma":
         // No expressions to validate
         break;

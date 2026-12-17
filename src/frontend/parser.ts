@@ -1822,7 +1822,7 @@ export class STParser extends CstParser {
   });
 
   /**
-   * CONTINUE statement.
+   * CONTINUE statement
    */
   public continueStatement = this.RULE("continueStatement", () => {
     this.CONSUME(tokens.CONTINUE);

@@ -316,8 +316,8 @@ jobs:
           name: strucpp-win32-x64
 
       - name: Unpack binary
-        shell: bash
-        run: unzip -o strucpp-win32-x64.zip -d unpacked
+        shell: pwsh
+        run: Expand-Archive -Path strucpp-win32-x64.zip -DestinationPath unpacked -Force
 
       - name: Smoke-test binary
         shell: bash
@@ -466,7 +466,7 @@ jobs:
             release/*
 
       - name: Publish extension to VSCode Marketplace
-        if: env.VSCE_PAT != ''
+        if: env.VSCE_PAT != '' && steps.prerelease.outputs.flag == ''
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: npx @vscode/vsce publish --packagePath release/*.vsix --pat "$VSCE_PAT"
