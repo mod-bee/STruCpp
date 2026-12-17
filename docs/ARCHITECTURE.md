@@ -251,6 +251,16 @@ without the field counts as 1. An archive with no chunks (symbol entries
 only) is not checked. `libraryAbiErrors(archives)` checks every archive given,
 for a tool that installs libraries.
 
+An archive of another convention that carries its ST `sources` is not refused:
+it is rebuilt from them with its own name, version, namespace, headers (with
+their versions), global constants and dependencies, keeping its `displayName`,
+`description` and declared `dependencies` (`library/archive-upgrade.ts`). The
+loader (`loadStlibArchive` and its string, buffer and file wrappers) rebuilds an
+archive with no dependencies; a compile and `libraryAbiErrors` rebuild every
+archive given, each after the archives it depends on (found by name among
+them). A rebuild is cached per process by the archive's content, and one that
+fails leaves the archive as it was, refused with the first compile error.
+
 Bump `STRUCPP_ABI_VERSION` by one, and add a line to the list beside it, in
 the same commit as any change after which code built by this compiler can no
 longer call, or be called by, a chunk built by the previous one: a C++

@@ -1597,7 +1597,25 @@ export function loadStlibArchive(json: unknown): StlibArchive {
     archive.globalConstants = gc;
   }
 
-  return archive;
+  // C++ built for another calling convention is rebuilt from the archive's
+  // sources here when it needs no other archive; with dependencies, the
+  // compile does it (see library/archive-upgrade.ts).
+  return archive.dependencies.length === 0 && upgradeOnLoad !== undefined
+    ? upgradeOnLoad(archive)
+    : archive;
+}
+
+let upgradeOnLoad: ((archive: StlibArchive) => StlibArchive) | undefined;
+
+/**
+ * Sets how `loadStlibArchive` rebuilds an archive of another calling
+ * convention. The package entry sets it; a hook rather than an import keeps
+ * the compiler out of this module's import graph.
+ */
+export function setArchiveUpgradeOnLoad(
+  upgrade: ((archive: StlibArchive) => StlibArchive) | undefined,
+): void {
+  upgradeOnLoad = upgrade;
 }
 
 /**
