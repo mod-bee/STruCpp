@@ -185,6 +185,16 @@ const ELEMENTARY_TYPE_NAMES = new Set([
   "DT",
 ]);
 
+/** 64-bit time types: converted from (LTIME_TO_LINT...) by the generic TO_<type>, as their values are int64. */
+const LONG_TIME_TYPE_NAMES = new Set([
+  "LTIME",
+  "LDATE",
+  "LTOD",
+  "LDT",
+  "LTIME_OF_DAY",
+  "LDATE_AND_TIME",
+]);
+
 // =============================================================================
 // Registry Class
 // =============================================================================
@@ -230,7 +240,10 @@ export class StdFunctionRegistry {
     const toType = match[2]!;
 
     if (
-      !ELEMENTARY_TYPE_NAMES.has(fromType) ||
+      !(
+        ELEMENTARY_TYPE_NAMES.has(fromType) ||
+        LONG_TIME_TYPE_NAMES.has(fromType)
+      ) ||
       !ELEMENTARY_TYPE_NAMES.has(toType)
     ) {
       return undefined;
