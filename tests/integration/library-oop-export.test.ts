@@ -360,6 +360,7 @@ END_PROGRAM`,
     // rebuild error (see abi-version.test.ts) rather than half-checked.
     const old = JSON.parse(JSON.stringify(archive)) as StlibArchive;
     old.abiVersion = (old.abiVersion ?? 2) - 1;
+    delete old.sources;
     expect(
       compile(
         "PROGRAM P VAR e : Elem; x : DINT; END_VAR x := e.Nope(); END_PROGRAM",

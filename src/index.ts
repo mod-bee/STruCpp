@@ -58,8 +58,16 @@ import {
   libraryStructLookup,
   libraryTypeDefaults,
   registerLibrarySymbols,
+  setArchiveUpgradeOnLoad,
 } from "./library/library-loader.js";
 import { STRUCPP_ABI_VERSION } from "./library/library-manifest.js";
+import {
+  needsArchiveUpgrade,
+  upgradeStlibArchive,
+  upgradeStlibArchives,
+} from "./library/archive-upgrade.js";
+
+setArchiveUpgradeOnLoad((archive) => upgradeStlibArchive(archive).archive);
 import type {
   HeaderRequirement,
   LibraryChunk,
@@ -268,20 +276,36 @@ export function libraryAbiErrors(
   archives: readonly StlibArchive[],
 ): CompileError[] {
   const out: CompileError[] = [];
-  for (const archive of archives) {
+  const usable = upgradeStlibArchives(archives);
+  for (const [i, archive] of usable.entries()) {
     if ((archive.chunks ?? []).length === 0) continue;
     const abi = archive.abiVersion ?? 1;
     if (abi === STRUCPP_ABI_VERSION) continue;
     const lib = `library ${archive.manifest.name} ${archive.manifest.version}`;
+    const original = archives[i]!;
+    const rebuild = needsArchiveUpgrade(original)
+      ? upgradeStlibArchive(
+          original,
+          usable.filter((a) =>
+            (original.dependencies ?? []).some(
+              (d) => d.name.toLowerCase() === a.manifest.name.toLowerCase(),
+            ),
+          ),
+        ).errors[0]?.message
+      : undefined;
     out.push({
       message:
-        abi < STRUCPP_ABI_VERSION
-          ? `${lib} was built for an older compiler (calling convention ${abi}; ` +
-            `this one needs ${STRUCPP_ABI_VERSION}): reinstall it from a release ` +
-            `built with STruC++ ${STRUCPP_VERSION_BUILD} or later, or rebuild it`
-          : `${lib} was built for a newer compiler (calling convention ${abi}; ` +
-            `this one has ${STRUCPP_ABI_VERSION}): update the toolchain, or ` +
-            `install a release of the library built for this one`,
+        rebuild !== undefined
+          ? `${lib} was built for another compiler (calling convention ${abi}; ` +
+            `this one needs ${STRUCPP_ABI_VERSION}) and does not compile from its ` +
+            `sources with this one: ${rebuild}`
+          : abi < STRUCPP_ABI_VERSION
+            ? `${lib} was built for an older compiler (calling convention ${abi}; ` +
+              `this one needs ${STRUCPP_ABI_VERSION}): reinstall it from a release ` +
+              `built with STruC++ ${STRUCPP_VERSION_BUILD} or later, or rebuild it`
+            : `${lib} was built for a newer compiler (calling convention ${abi}; ` +
+              `this one has ${STRUCPP_ABI_VERSION}): update the toolchain, or ` +
+              `install a release of the library built for this one`,
       line: 0,
       column: 0,
       severity: "error",
@@ -1078,7 +1102,9 @@ function runPipeline(
 
   // Phase 4: Library loading.  Archives arrive pre-loaded;
   // fs-based discovery lives in `strucpp/node`.
-  allArchives.push(...(mergedOptions.libraries ?? []));
+  // An archive built for another calling convention is rebuilt from its
+  // sources when it carries them (see library/archive-upgrade.ts).
+  allArchives.push(...upgradeStlibArchives(mergedOptions.libraries ?? []));
 
   // A library whose C++ was written for another calling convention cannot be
   // called from this compiler's code: say so here, not as a C++ error later.
@@ -1842,6 +1868,12 @@ export type { EnclosingScope } from "./ast-utils.js";
 
 // Re-export library system
 export { compileLibrary, compileStlib } from "./library/library-compiler.js";
+export {
+  needsArchiveUpgrade,
+  upgradeStlibArchive,
+  upgradeStlibArchives,
+  type ArchiveUpgradeResult,
+} from "./library/archive-upgrade.js";
 export {
   loadLibraryManifest,
   loadStlibArchive,
