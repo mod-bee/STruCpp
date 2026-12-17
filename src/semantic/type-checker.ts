@@ -270,6 +270,7 @@ function referenceShapeOf(
 export interface AnalyzerRules {
   codesys?: boolean;
   externalCodegen?: boolean;
+  incompleteCalls?: boolean;
 }
 
 export class TypeChecker {

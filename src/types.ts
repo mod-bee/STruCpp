@@ -66,6 +66,13 @@ export interface CompileOptions {
   codesys?: boolean;
 
   /**
+   * IEC 61131-3 6.6.1.4.2: a formal call (every argument named, or none) may leave inputs out; each gets its initial
+   * value or its type's default. Without it every input without an initial value must be given (the C++ output needs
+   * that).
+   */
+  incompleteCalls?: boolean;
+
+  /**
    * The checked AST goes to another code generator: rules that exist only for the C++ output are not applied
    * (a global named as a standard function's C++ name).
    */

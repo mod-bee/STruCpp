@@ -471,12 +471,54 @@ export class ASTBuilder {
   collectGlobalConstants(cst: CstNode): Map<string, number> {
     const children = cst.children as CstChildren;
     this.currentConstantMap = new Map(this.globalConstantMap);
-    return this.integerConstants([
+    const found = this.integerConstants([
       ...getAllNodes(children.varBlock),
       ...getAllNodes(children.configurationDeclaration).flatMap((c) =>
         getAllNodes((c.children as CstChildren).varBlock),
       ),
     ]);
+    for (const [name, value] of this.namedValueConstants(
+      getAllNodes(children.typeDeclaration),
+    )) {
+      found.set(name, value);
+    }
+    return found;
+  }
+
+  /**
+   * The values of the data types with named values (IEC 61131-3 6.4.4.3: `T : INT (A := 1, B)`), as `T.A`: they
+   * are constants of their base type, so an array bound may be one. An enumeration without a base type has no
+   * numeric value (6.4.4.2) and gives none.
+   */
+  private namedValueConstants(typeNodes: CstNode[]): Map<string, number> {
+    const found = new Map<string, number>();
+    for (const node of typeNodes) {
+      let decls: TypeDeclaration[];
+      try {
+        decls = this.buildTypeDeclarationBlock(node);
+      } catch {
+        continue;
+      }
+      for (const decl of decls) {
+        const def = decl.definition;
+        if (def.kind !== "EnumDefinition" || def.baseType === undefined)
+          continue;
+        let next = 0;
+        for (const member of def.members) {
+          const value =
+            member.value !== undefined
+              ? this.evaluateConstantExpr(member.value)
+              : next;
+          if (value === undefined) break;
+          found.set(
+            `${decl.name.toUpperCase()}.${member.name.toUpperCase()}`,
+            value,
+          );
+          next = value + 1;
+        }
+      }
+    }
+    return found;
   }
 
   /**
@@ -4221,11 +4263,9 @@ export class ASTBuilder {
         const constVal = this.currentConstantMap.get(expr.name.toUpperCase());
         if (constVal !== undefined) return constVal;
       }
-      // Handle expressions like "constant - 1" (e.g., ARRAY[0..n-1])
-      if (expr.kind === "BinaryExpression") {
-        const leftVal = this.evaluateConstantExpr(expr);
-        if (leftVal !== undefined) return leftVal;
-      }
+      // "constant - 1" (ARRAY[0..n-1]), a named value (ARRAY[T#A..T#B])
+      const value = this.evaluateConstantExpr(expr);
+      if (value !== undefined) return value;
     } catch {
       // Fall through
     }
@@ -4248,6 +4288,16 @@ export class ASTBuilder {
       expr.subscripts.length === 0
     ) {
       return this.currentConstantMap.get(expr.name.toUpperCase());
+    }
+    // a named value, T.A or T#A
+    if (
+      expr.kind === "VariableExpression" &&
+      expr.fieldAccess.length === 1 &&
+      expr.subscripts.length === 0
+    ) {
+      return this.currentConstantMap.get(
+        `${expr.name.toUpperCase()}.${expr.fieldAccess[0]!.toUpperCase()}`,
+      );
     }
     if (expr.kind === "UnaryExpression" && expr.operator === "-") {
       const val = this.evaluateConstantExpr(expr.operand);

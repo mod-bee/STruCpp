@@ -4570,6 +4570,13 @@ export class SemanticAnalyzer {
     const inputParams = this.functionInputParams(sym);
     const required = inputParams.filter((p) => !p.optional);
     if (required.length === 0) return;
+    // IEC 61131-3 6.6.1.4.2: a formal call may be incomplete
+    if (
+      this.rules.incompleteCalls &&
+      userArgs.every((a) => a.isOutput || a.name !== undefined)
+    ) {
+      return;
+    }
 
     // Slots claimed by name; remaining positional args fill the rest in order.
     const satisfied = new Set<string>();
