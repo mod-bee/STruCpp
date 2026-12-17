@@ -51,7 +51,7 @@ FUNCTION_BLOCK FB_Y
 END_FUNCTION_BLOCK
 `);
     expect(r.errors).toEqual([]);
-    expect(r.cppCode).toContain("PROD_result = K * PROD(K - 1);");
+    expect(r.cppCode).toContain("PROD_result = K * this->PROD(K - 1);");
   });
 
   it("locates a second property of the same name", () => {

@@ -9004,7 +9004,8 @@ export class CodeGenerator {
     if (byRefCall !== undefined) return byRefCall;
 
     // 2b. A method of the own block called by its bare name (`ProtOk(...)`):
-    // its arguments as for any method call, REFERENCE TO inputs bound.
+    // its arguments as for any method call, REFERENCE TO inputs bound. Through
+    // `this->`, so a local of the same name (`cy := Cy();`) does not hide it.
     if (
       this.currentFBName !== undefined &&
       !expr.functionName.includes(".") &&
@@ -9019,7 +9020,7 @@ export class CodeGenerator {
         expr.functionName,
         expr.arguments,
       );
-      return `${this.resolveMethodName(this.currentFBName, expr.functionName)}(${args.join(", ")})`;
+      return `this->${this.resolveMethodName(this.currentFBName, expr.functionName)}(${args.join(", ")})`;
     }
 
     // 3. Check for named arguments that may need reordering. A call with no
