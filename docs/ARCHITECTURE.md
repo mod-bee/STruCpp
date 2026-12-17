@@ -241,11 +241,15 @@ Backward compatibility: an archive with `dependencies: []` and no chunk `headers
 
 An archive carries `abiVersion`, the calling convention of the C++ in its
 chunks (`STRUCPP_ABI_VERSION` in `src/library/library-manifest.ts`). A
-consumer refuses an archive with chunks whose `abiVersion` differs from its
-own, with a plain error naming the library and its version ("built for an
+compile refuses an archive whose `abiVersion` differs from its own when it
+emits any of that archive's chunks (the unit reaches one, directly or through
+another chunk's dependencies, or a test build or `wholeLibraries` takes it
+whole), with a plain error naming the library and its version ("built for an
 older compiler ... reinstall it ... or rebuild it"), before any C++ is
-generated; an archive without the field counts as 1. An archive with no
-chunks (symbol entries only) is not checked.
+generated; an archive passed but not used does not fail the build. An archive
+without the field counts as 1. An archive with no chunks (symbol entries
+only) is not checked. `libraryAbiErrors(archives)` checks every archive given,
+for a tool that installs libraries.
 
 Bump `STRUCPP_ABI_VERSION` by one, and add a line to the list beside it, in
 the same commit as any change after which code built by this compiler can no
@@ -276,7 +280,7 @@ The manifest describes every exported declaration for tools such as a widget cat
 ### Embedding several units
 
 - `namespace` (compile option) puts everything a unit declares in its own C++ namespace, so two units, such as a PLC program and an HMI unit, link into one binary. Only one unit of a binary links its debug table, whose arrays live in `strucpp::debug`.
-- `separateLibraryFiles` (compile option) emits linked libraries apart from the unit's own code: `<header>_libraries.hpp` for their declarations and `lib_<library>.cpp` per library, which includes only that header. File names are unique per library (`lib_<library>_2.cpp` on a collision). A build can keep a library's object while the unit's code changes; the library files change when the unit starts or stops using a library symbol, or when the namespace, the global constants or the header name change. With this option the global constants are declared only in the libraries header, guarded so that two unit headers can be included in one translation unit.
+- `separateLibraryFiles` (compile option) emits linked libraries apart from the unit's own code: `<header>_libraries.hpp` for their declarations and `lib_<library>.cpp` per library, which includes only that header. File names are unique per library (`lib_<library>_2.cpp` on a collision). A build can keep a library's object while the unit's code changes; the library files change when the unit starts or stops using a library symbol, or when the namespace, the global constants or the header name change. With this option the global constants are declared only in the libraries header, guarded so that two unit headers can be included in one translation unit. The libraries header saves and removes every macro named like an identifier its declarations use (`push_macro`/`#undef`) and restores them at its end outside STruC++'s own translation units; a tool that keeps in a copy of it only some of the declarations (one part of a split library) passes the copy to `reguardLibraryHeader`, which narrows that guard to the names the copy still uses.
 - `externalInstancePaths` (compile option) compiles the instance paths and globals of POUs marked `{attribute 'instance_paths'}` as calls to host functions declared in `iec_external.hpp`, for a unit (an HMI, say) that runs in the PLC's process but is compiled apart from it. The programs, the configuration and the non-CONSTANT globals then only supply types and are not emitted, nor is library code only they reach; `instancePaths` in the result maps each id to its canonical path. See `docs/IEC_COMPLIANCE.md` (Instance paths) and `src/semantic/instance-paths.ts`.
 - `parse(source, { recover: true })` returns the AST the parser recovered alongside syntax errors, for editors working on code mid-edit.
 

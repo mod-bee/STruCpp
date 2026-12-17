@@ -572,6 +572,59 @@ export function guardedIdentifiers(lines: readonly string[]): string[] {
 }
 
 /**
+ * A libraries header (`separateLibraryFiles`) with its macro guard, the
+ * `push_macro`/`#undef` pairs and the `pop_macro` lines, recomputed from the
+ * declarations its namespace still holds. For a tool that splits a library
+ * into parts and keeps in each part's copy of the header only the
+ * declarations that part reaches: the copy then guards only those names, so
+ * it does not change when a declaration it does not hold does. The guard of
+ * an unchanged header is the one it has. A text without that guard, or
+ * without one namespace, is returned unchanged.
+ */
+export function reguardLibraryHeader(header: string): string {
+  const eol = header.includes("\r\n") ? "\r\n" : "\n";
+  const lines = header.split(eol);
+  const pushOf = (line: string | undefined): string | undefined =>
+    /^#pragma push_macro\("(\w+)"\)$/.exec(line ?? "")?.[1];
+  const first = lines.findIndex(
+    (line, i) =>
+      pushOf(line) !== undefined && lines[i + 1] === `#undef ${pushOf(line)}`,
+  );
+  if (first < 0) return header;
+  let pushEnd = first;
+  while (
+    pushOf(lines[pushEnd]) !== undefined &&
+    lines[pushEnd + 1] === `#undef ${pushOf(lines[pushEnd])}`
+  ) {
+    pushEnd += 2;
+  }
+  const open = lines.findIndex(
+    (line, i) => i >= pushEnd && /^namespace \w+ \{$/.test(line),
+  );
+  const last = (match: (line: string) => boolean): number => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (line !== undefined && match(line)) return i;
+    }
+    return -1;
+  };
+  const close = last((line) => line.startsWith("}  // namespace "));
+  const popStart = last((line) => line === `#ifndef ${GENERATED_TU_MACRO}`);
+  if (open < 0 || close < open || popStart < close) return header;
+  let popEnd = popStart + 1;
+  while (/^#pragma pop_macro\("\w+"\)$/.test(lines[popEnd] ?? "")) popEnd++;
+  if (lines[popEnd] !== "#endif") return header;
+  const guarded = guardedIdentifiers(lines.slice(open + 1, close));
+  return [
+    ...lines.slice(0, first),
+    ...guarded.flatMap((m) => [`#pragma push_macro("${m}")`, `#undef ${m}`]),
+    ...lines.slice(pushEnd, popStart + 1),
+    ...guarded.map((m) => `#pragma pop_macro("${m}")`),
+    ...lines.slice(popEnd),
+  ].join(eol);
+}
+
+/**
  * True when a global of this declared type is accessed whole through `read()` / `write()`; struct, array and
  * function-block globals go through `with_lock`, as for VAR_EXTERNAL.
  */
