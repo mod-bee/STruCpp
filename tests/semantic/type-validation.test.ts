@@ -107,6 +107,23 @@ describe("Type Validation", () => {
   });
 
   describe("Narrowing Warnings", () => {
+    it("types TRUNC of a REAL or LREAL as DINT", () => {
+      const { errors, warnings } = analyzeSource(`
+        PROGRAM Main
+          VAR r : REAL; l : LREAL; d : DINT; li : LINT; i : INT; END_VAR
+          d := TRUNC(r);
+          d := TRUNC(l);
+          li := TRUNC(r);
+          i := TRUNC(r);
+        END_PROGRAM
+      `);
+      expect(errors).toEqual([]);
+      const narrowing = warnings.filter((w) => w.includes("narrowing"));
+      expect(narrowing).toHaveLength(1);
+      expect(narrowing[0]).toContain("DINT");
+      expect(narrowing[0]).not.toContain("REAL");
+    });
+
     it("should warn on narrowing DINT to INT variable assignment", () => {
       const { warnings } = analyzeSource(`
         PROGRAM Main

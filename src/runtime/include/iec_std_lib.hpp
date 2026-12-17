@@ -379,11 +379,11 @@ inline T ATAN2(T y, T x) noexcept {
 
 /**
  * TRUNC - Truncate toward zero
- * Input: ANY_REAL, Output: ANY_REAL (integer part)
+ * Input: ANY_REAL, Output: DINT (integer part)
  */
 template<typename T, enable_if_any_real<T> = 0>
-inline T TRUNC(T value) noexcept {
-    return T(std::trunc(static_cast<iec_real_math_t<T>>(iec_unwrap(value))));
+inline IEC_DINT TRUNC(T value) noexcept {
+    return IEC_DINT(static_cast<DINT_t>(std::trunc(static_cast<double>(iec_unwrap(value)))));
 }
 
 /**
