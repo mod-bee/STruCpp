@@ -260,7 +260,9 @@ function libraryReadsOf(
  * One error per library whose chunks were built for another calling
  * convention than this compiler's (STRUCPP_ABI_VERSION; an unstamped archive
  * is 1). An archive with no chunks (symbol entries only) carries no C++ and
- * is not checked.
+ * is not checked. This checks every archive given (an install-time check);
+ * a compile refuses only the archives whose chunks it emits, see
+ * `usedLibraryAbiErrors`.
  */
 export function libraryAbiErrors(
   archives: readonly StlibArchive[],
@@ -286,6 +288,41 @@ export function libraryAbiErrors(
     });
   }
   return out;
+}
+
+/** `collectUsedSymbols` with the reach options of a compile. */
+function usedSymbolsOf(
+  ast: CompilationUnit,
+  archives: StlibArchive[],
+  options: CompileOptions,
+): UsedSymbols {
+  return collectUsedSymbols(
+    ast,
+    archives,
+    options.isTestBuild ?? false,
+    new Set(options.wholeLibraries ?? []),
+    {
+      external: options.externalInstancePaths === true,
+      ...(options.externalSources !== undefined
+        ? { externalSources: options.externalSources }
+        : {}),
+    },
+    options.providedHeaders,
+  );
+}
+
+/**
+ * `libraryAbiErrors` over the archives with chunks the build reaches: an
+ * archive only offered for name resolution, none of whose code is emitted,
+ * is not refused.
+ */
+function usedLibraryAbiErrors(
+  archives: readonly StlibArchive[],
+  reached: ReadonlyMap<string, ReadonlySet<string>>,
+): CompileError[] {
+  return libraryAbiErrors(
+    archives.filter((a) => (reached.get(a.manifest.name)?.size ?? 0) > 0),
+  );
 }
 
 function collectUsedSymbols(
@@ -1045,7 +1082,14 @@ function runPipeline(
 
   // A library whose C++ was written for another calling convention cannot be
   // called from this compiler's code: say so here, not as a C++ error later.
-  const abiErrors = libraryAbiErrors(allArchives);
+  // Only archives whose chunks the unit reaches are checked.
+  const abiErrors =
+    ast !== undefined && allArchives.length > 0
+      ? usedLibraryAbiErrors(
+          allArchives,
+          usedSymbolsOf(ast, allArchives, mergedOptions).byLibrary,
+        )
+      : [];
   errors.push(...abiErrors);
   if (abiErrors.length > 0 && !continueOnError) {
     return {
@@ -1342,19 +1386,10 @@ export function compile(
   // edges), then hand the reachable subset of each archive to the
   // codegen for emission. Test builds bypass the shake — the test
   // harness may reference symbols not present in the source AST.
-  const isTestBuild = pipeline.mergedOptions.isTestBuild ?? false;
-  const used = collectUsedSymbols(
+  const used = usedSymbolsOf(
     pipeline.ast,
     pipeline.allArchives,
-    isTestBuild,
-    new Set(pipeline.mergedOptions.wholeLibraries ?? []),
-    {
-      external: pipeline.mergedOptions.externalInstancePaths === true,
-      ...(pipeline.mergedOptions.externalSources !== undefined
-        ? { externalSources: pipeline.mergedOptions.externalSources }
-        : {}),
-    },
-    pipeline.mergedOptions.providedHeaders,
+    pipeline.mergedOptions,
   );
   if (used.errors.length > 0) {
     annotateErrorsWithPouContext(used.errors, pipeline.ast);
@@ -1366,6 +1401,20 @@ export function compile(
       lineMap: new Map(),
       headerLineMap: new Map(),
       errors: used.errors,
+      warnings: pipeline.warnings,
+    };
+  }
+  // The analysed unit may reach chunks the early check did not see.
+  const abiErrors = usedLibraryAbiErrors(pipeline.allArchives, used.byLibrary);
+  if (abiErrors.length > 0) {
+    return {
+      success: false,
+      cppFiles: [],
+      cppCode: "",
+      headerCode: "",
+      lineMap: new Map(),
+      headerLineMap: new Map(),
+      errors: abiErrors,
       warnings: pipeline.warnings,
     };
   }
@@ -1845,6 +1894,9 @@ export type {
   CodesysFormat,
   CodesysImportResult,
 } from "./library/codesys-import/index.js";
+
+// Macro guard of a cut libraries header (`separateLibraryFiles`)
+export { reguardLibraryHeader } from "./backend/codegen.js";
 
 // REPL main generator (for build command)
 export { generateReplMain } from "./backend/repl-main-gen.js";
