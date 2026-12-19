@@ -227,16 +227,20 @@ export class STParser extends CstParser {
       });
       this.SUBRULE(this.identifierOrKeyword);
       // Optional EXTENDS clause
+      // (qualified names: a block or interface of a namespace, IEC 61131-3 6.9)
       this.OPTION2(() => {
         this.CONSUME(tokens.EXTENDS);
-        this.CONSUME2(tokens.Identifier);
+        this.SUBRULE(this.qualifiedIdentifier, { LABEL: "extendsName" });
       });
       // Optional IMPLEMENTS clause
       this.OPTION3(() => {
         this.CONSUME(tokens.IMPLEMENTS);
         this.AT_LEAST_ONE_SEP({
           SEP: tokens.Comma,
-          DEF: () => this.CONSUME3(tokens.Identifier),
+          DEF: () =>
+            this.SUBRULE2(this.qualifiedIdentifier, {
+              LABEL: "implementsName",
+            }),
         });
       });
       this.MANY2(() => this.SUBRULE(this.usingDirective));
@@ -283,21 +287,11 @@ export class STParser extends CstParser {
       this.CONSUME(tokens.EXTENDS);
       this.AT_LEAST_ONE_SEP({
         SEP: tokens.Comma,
-        DEF: () => {
-          const base = this.CONSUME2(tokens.Identifier);
-          // CODESYS `EXTENDS __SYSTEM.IQueryInterface` (online help,
-          // "Operator: __QUERYINTERFACE"): every interface is queryable here.
-          this.OPTION2({
-            GATE: () =>
-              base.image.toUpperCase() === "__SYSTEM" &&
-              this.LA(1).tokenType === tokens.Dot &&
-              this.LA(2).image.toUpperCase() === "IQUERYINTERFACE",
-            DEF: () => {
-              this.CONSUME(tokens.Dot);
-              this.CONSUME3(tokens.Identifier, { LABEL: "systemInterface" });
-            },
-          });
-        },
+        // a qualified name: an interface of a namespace (IEC 61131-3 6.9),
+        // or CODESYS `__SYSTEM.IQueryInterface` (online help, "Operator:
+        // __QUERYINTERFACE"), which adds nothing: every interface is queryable
+        DEF: () =>
+          this.SUBRULE(this.qualifiedIdentifier, { LABEL: "interfaceBase" }),
       });
     });
 
@@ -811,7 +805,7 @@ export class STParser extends CstParser {
     // `TYPE S_PENTAGON EXTENDS S_POLYGONLINE : STRUCT ... END_STRUCT`.
     this.OPTION5(() => {
       this.CONSUME(tokens.EXTENDS);
-      this.CONSUME2(tokens.Identifier, { LABEL: "structBase" });
+      this.SUBRULE(this.qualifiedIdentifier, { LABEL: "structBase" });
     });
     this.CONSUME(tokens.Colon);
     // IGNORE_AMBIGUITIES: ARRAY keyword has LONGER_ALT=Identifier which causes

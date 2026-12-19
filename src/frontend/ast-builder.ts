@@ -789,22 +789,16 @@ export class ASTBuilder {
     const isAbstract = !!children.ABSTRACT;
     const isFinal = !!children.FINAL;
 
-    // Remaining Identifier tokens are for EXTENDS and IMPLEMENTS clauses
-    const allIdentifiers = getAllTokens(children.Identifier);
-
-    // Check for EXTENDS clause
+    // EXTENDS and IMPLEMENTS name blocks and interfaces, qualified or not
+    const dotted = (n: CstNode): string =>
+      qualifiedIdentifierNames(n).join(".");
     let extendsName: string | undefined;
-    if (children.EXTENDS) {
-      // The identifier after EXTENDS is the first Identifier token
-      extendsName = allIdentifiers[0]?.image;
-    }
+    const extendsNode = getAllNodes(children.extendsName)[0];
+    if (extendsNode) extendsName = dotted(extendsNode);
 
-    // Check for IMPLEMENTS clause (identifiers after IMPLEMENTS keyword)
     let implementsList: string[] | undefined;
     if (children.IMPLEMENTS) {
-      // Skip the EXTENDS identifier if present
-      const startIdx = extendsName ? 1 : 0;
-      const implNames = allIdentifiers.slice(startIdx).map((t) => t.image);
+      const implNames = getAllNodes(children.implementsName).map(dotted);
       if (implNames.length > 0) {
         implementsList = implNames;
       }
@@ -874,14 +868,9 @@ export class ASTBuilder {
     let extendsList: string[] | undefined;
     if (children.EXTENDS) {
       // `__SYSTEM.IQueryInterface` adds nothing: every interface is queryable.
-      const extNames = allIdentifiers
-        .slice(1)
-        .map((t) => t.image)
-        .filter(
-          (n) =>
-            children.systemInterface === undefined ||
-            n.toUpperCase() !== "__SYSTEM",
-        );
+      const extNames = getAllNodes(children.interfaceBase)
+        .map((n) => qualifiedIdentifierNames(n).join("."))
+        .filter((n) => n.toUpperCase() !== "__SYSTEM.IQUERYINTERFACE");
 
       if (extNames.length > 0) {
         extendsList = extNames;
@@ -1162,7 +1151,10 @@ export class ASTBuilder {
 
     const definition = this.buildTypeDefinition(node);
     // `TYPE D EXTENDS B : STRUCT` (checked in lower-struct-extends.ts)
-    const baseToken = getFirstToken(children.structBase);
+    const baseNode = getAllNodes(children.structBase)[0];
+    const baseName = baseNode
+      ? qualifiedIdentifierNames(baseNode).join(".")
+      : undefined;
 
     // Default value carried by the type itself (IEC 61131-3 Annex B.1.3.3
     // `initialized_*_type_declaration`). Simple enums keep their `:= MEMBER`
@@ -1179,7 +1171,7 @@ export class ASTBuilder {
       declaredName,
       definition,
       ...(defaultValue !== undefined ? { defaultValue } : {}),
-      ...(baseToken !== undefined ? { extends: baseToken.image } : {}),
+      ...(baseName !== undefined ? { extends: baseName } : {}),
     };
   }
 

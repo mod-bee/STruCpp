@@ -38,11 +38,12 @@ function parseAST(source: string) {
 
 describe("type-utils", () => {
   describe("ELEMENTARY_TYPES", () => {
-    it("should define all 29 types (25 canonical + 4 aliases)", () => {
-      // 25 canonical = 21 standard elementary types, __XWORD, and LTIME/LTOD/
-      // LDT. LDATE is absent: it needs nanoseconds where DATE_t holds days.
+    it("should define all 31 types (27 canonical + 4 aliases)", () => {
+      // 27 canonical = 21 standard elementary types, CODESYS's __XWORD,
+      // __UXINT and __XINT, and LTIME/LTOD/LDT. LDATE is absent: it needs
+      // nanoseconds where DATE_t holds days.
       // 4 aliases = TOD, DT and the long forms LTOD and LDT.
-      expect(Object.keys(ELEMENTARY_TYPES)).toHaveLength(29);
+      expect(Object.keys(ELEMENTARY_TYPES)).toHaveLength(31);
     });
 
     it.each(["LTIME", "LTOD", "LDT", "LTIME_OF_DAY", "LDATE_AND_TIME"])(

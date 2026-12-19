@@ -273,6 +273,8 @@ export const TYPE_CATEGORIES: Record<string, TypeCategory[]> = {
   DWORD: ["ANY", "ANY_ELEMENTARY", "ANY_BIT"],
   LWORD: ["ANY", "ANY_ELEMENTARY", "ANY_BIT"],
   __XWORD: ["ANY", "ANY_ELEMENTARY", "ANY_BIT"],
+  __UXINT: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_NUM", "ANY_INT"],
+  __XINT: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_NUM", "ANY_INT"],
   SINT: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_NUM", "ANY_INT"],
   INT: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_NUM", "ANY_INT"],
   DINT: ["ANY", "ANY_ELEMENTARY", "ANY_MAGNITUDE", "ANY_NUM", "ANY_INT"],
@@ -325,6 +327,8 @@ const WIDENING_CATEGORY: Record<string, string> = {
   // free-conversion rule in isImplicitlyConvertible keeps address round-trips
   // (ADR()/REF_LINK() into integers/pointers) warning-free.
   __XWORD: "BIT",
+  __UXINT: "UINT",
+  __XINT: "SINT",
   SINT: "SINT",
   INT: "SINT",
   DINT: "SINT",
@@ -698,8 +702,11 @@ export function isImplicitlyConvertible(
   // warning — with any bit-string or integer type, since ADR()/REF_LINK()
   // produce __XWORD and that address is routinely stored into BYTE/DWORD/...
   // and back. POINTER/REF assignments are handled separately by the caller.
-  if (s === "__XWORD" || t === "__XWORD") {
-    const other = s === "__XWORD" ? t : s;
+  // __UXINT and __XINT, as wide as a pointer, likewise with the integers.
+  const platform = (n: string): boolean =>
+    n === "__XWORD" || n === "__UXINT" || n === "__XINT";
+  if (platform(s) || platform(t)) {
+    const other = platform(s) ? t : s;
     const otherCat = WIDENING_CATEGORY[other];
     if (otherCat === "BIT" || otherCat === "SINT" || otherCat === "UINT")
       return true;

@@ -2141,7 +2141,7 @@ export class TypeChecker {
 
   /**
    * Whether `target` is a POINTER TO variable (or member) and `valueType` an
-   * address (__XWORD, what ADR gives). The checker types a pointer variable as
+   * address (__XWORD, what ADR gives) or an integer (an address and an offset). The checker types a pointer variable as
    * its target type, so the address was checked against the target type and
    * passed only where that is an integer.
    */
@@ -2150,9 +2150,30 @@ export class TypeChecker {
     valueType: IECType | undefined,
     scope: Scope,
   ): boolean {
+    // an address, or an address with an offset added (CODESYS pointer
+    // arithmetic: `p := ADR(a) + i * SIZEOF(T)`), which types as an integer
+    if (valueType?.typeKind !== "elementary") return false;
+    // through aliases (`TYPE HANDLE : __XWORD; END_TYPE`, as CAA.HANDLE)
+    // (an alias's resolved type is itself: its base is the name it is declared as)
+    let shown: IECType = valueType;
+    for (let i = 0; i < 8; i++) {
+      const def = this.symbolTables.lookupType((shown as ElementaryType).name)
+        ?.declaration?.definition;
+      if (def?.kind !== "TypeReference" || def.referenceKind !== "none") break;
+      const base: IECType | undefined =
+        ELEMENTARY_TYPES[def.name.toUpperCase()] ??
+        this.symbolTables.lookupType(def.name)?.resolvedType;
+      if (base?.typeKind !== "elementary") break;
+      shown = base;
+    }
+    const valueName = (shown as ElementaryType).name.toUpperCase();
     if (
-      valueType?.typeKind !== "elementary" ||
-      (valueType as ElementaryType).name.toUpperCase() !== "__XWORD"
+      valueName !== "__XWORD" &&
+      (valueName === "BOOL" ||
+        !(
+          _isTypeInCategory(shown, "ANY_INT") ||
+          _isTypeInCategory(shown, "ANY_BIT")
+        ))
     ) {
       return false;
     }

@@ -177,6 +177,29 @@ export const IEC_BASE_TYPES: readonly IECTypeMetadata[] = [
     wireFormat: "uint64",
     xml: { elementName: "__XWORD", plcopenStandard: false },
   },
+  {
+    // CODESYS __UXINT and __XINT: unsigned and signed integers as wide as a
+    // pointer of the target (CODESYS online help, "Pseudo Data Types";
+    // CAA.SIZE is __UXINT). Nominal 64 bits, like __XWORD.
+    name: "__UXINT",
+    aliases: [],
+    byteSize: 8,
+    bits: 64,
+    signed: false,
+    cppType: "ULINT_t",
+    wireFormat: "uint64",
+    xml: { elementName: "__UXINT", plcopenStandard: false },
+  },
+  {
+    name: "__XINT",
+    aliases: [],
+    byteSize: 8,
+    bits: 64,
+    signed: true,
+    cppType: "LINT_t",
+    wireFormat: "int64",
+    xml: { elementName: "__XINT", plcopenStandard: false },
+  },
 
   // ── Signed integers ──────────────────────────────────────────────
   {
