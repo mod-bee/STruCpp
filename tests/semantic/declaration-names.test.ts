@@ -106,8 +106,8 @@ const REFUSED: Array<[string, string, RegExp]> = [
   ],
   [
     "a non-tokenised IEC keyword as a variable",
-    "PROGRAM P VAR namespace : INT; END_VAR namespace := 1; END_PROGRAM",
-    /'namespace' is a keyword/i,
+    "PROGRAM P VAR class : INT; END_VAR class := 1; END_PROGRAM",
+    /'class' is a keyword/i,
   ],
   [
     "a variable named like a method of its block",

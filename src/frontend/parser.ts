@@ -88,10 +88,88 @@ export class STParser extends CstParser {
             ALT: () => this.SUBRULE(this.varBlock),
             GATE: () => this.LA(1).tokenType === tokens.VAR_GLOBAL,
           },
+          {
+            ALT: () => this.SUBRULE(this.namespaceDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.NAMESPACE,
+          },
+          {
+            // USING in the global namespace (IEC 61131-3 Table 66, 1)
+            ALT: () => this.SUBRULE(this.usingDirective),
+            GATE: () => this.LA(1).tokenType === tokens.USING,
+          },
         ],
         IGNORE_AMBIGUITIES: true,
       });
     });
+  });
+
+  /**
+   * NAMESPACE [INTERNAL] name ... END_NAMESPACE (IEC 61131-3 6.9.2, Tables 64
+   * and 65). The name may be qualified (`Standard.Timers`). Its members are
+   * what a compilation unit holds, nested namespaces and USING directives.
+   * A namespace's VAR_GLOBAL is an extension: it gives CODESYS's library
+   * global variable lists their qualified names (`COM.CAA_Parameter_Constants.udiPort`).
+   */
+  public namespaceDeclaration = this.RULE("namespaceDeclaration", () => {
+    this.CONSUME(tokens.NAMESPACE);
+    this.OPTION({
+      GATE: () =>
+        this.LA(1).tokenType === tokens.Identifier &&
+        this.LA(1).image.toUpperCase() === "INTERNAL" &&
+        this.LA(2).tokenType === tokens.Identifier,
+      DEF: () => this.CONSUME(tokens.Identifier, { LABEL: "INTERNAL" }),
+    });
+    this.SUBRULE(this.qualifiedIdentifier);
+    this.MANY(() => {
+      this.OR({
+        DEF: [
+          {
+            ALT: () => this.SUBRULE(this.programDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.PROGRAM,
+          },
+          {
+            ALT: () => this.SUBRULE(this.functionDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.FUNCTION,
+          },
+          {
+            ALT: () => this.SUBRULE(this.functionBlockDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.FUNCTION_BLOCK,
+          },
+          {
+            ALT: () => this.SUBRULE(this.interfaceDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.INTERFACE,
+          },
+          {
+            ALT: () => this.SUBRULE(this.typeDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.TYPE,
+          },
+          {
+            ALT: () => this.SUBRULE(this.varBlock),
+            GATE: () => this.LA(1).tokenType === tokens.VAR_GLOBAL,
+          },
+          {
+            ALT: () => this.SUBRULE2(this.namespaceDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.NAMESPACE,
+          },
+          {
+            ALT: () => this.SUBRULE(this.usingDirective),
+            GATE: () => this.LA(1).tokenType === tokens.USING,
+          },
+        ],
+        IGNORE_AMBIGUITIES: true,
+      });
+    });
+    this.CONSUME(tokens.END_NAMESPACE);
+  });
+
+  /** USING name {, name}; (IEC 61131-3 6.9.4, Table 66). */
+  public usingDirective = this.RULE("usingDirective", () => {
+    this.CONSUME(tokens.USING);
+    this.AT_LEAST_ONE_SEP({
+      SEP: tokens.Comma,
+      DEF: () => this.SUBRULE(this.qualifiedIdentifier),
+    });
+    this.CONSUME(tokens.Semicolon);
   });
 
   // ==========================================================================
@@ -104,6 +182,7 @@ export class STParser extends CstParser {
   public programDeclaration = this.RULE("programDeclaration", () => {
     this.CONSUME(tokens.PROGRAM);
     this.CONSUME(tokens.Identifier);
+    this.MANY2(() => this.SUBRULE(this.usingDirective));
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });
@@ -121,6 +200,7 @@ export class STParser extends CstParser {
     this.SUBRULE(this.identifierOrKeyword);
     this.CONSUME(tokens.Colon);
     this.SUBRULE(this.dataType);
+    this.MANY2(() => this.SUBRULE(this.usingDirective));
     this.MANY(() => {
       this.SUBRULE(this.varBlock);
     });
@@ -159,6 +239,7 @@ export class STParser extends CstParser {
           DEF: () => this.CONSUME3(tokens.Identifier),
         });
       });
+      this.MANY2(() => this.SUBRULE(this.usingDirective));
       // VAR blocks, methods, properties interleaved (before body)
       this.MANY(() => {
         this.OR2({
@@ -220,6 +301,7 @@ export class STParser extends CstParser {
       });
     });
 
+    this.MANY2(() => this.SUBRULE(this.usingDirective));
     // Interface methods (abstract, no body) and property prototypes
     this.MANY(() => {
       this.OR({
@@ -313,6 +395,7 @@ export class STParser extends CstParser {
       this.CONSUME(tokens.Colon);
       this.SUBRULE(this.dataType);
     });
+    this.MANY3(() => this.SUBRULE(this.usingDirective));
     // VAR blocks inside method
     this.MANY(() => {
       this.SUBRULE(this.methodVarBlock);
@@ -952,13 +1035,12 @@ export class STParser extends CstParser {
       ]);
     });
     const typeNameTok = this.CONSUME(tokens.Identifier);
-    // CODESYS spells its descriptor type `__SYSTEM.AnyType`, so a type name
-    // may carry that one qualifier. Gated on the namespace rather than opened
-    // to dotted names: elsewhere a dot after a type is a mistake.
-    this.OPTION3({
+    // A qualified type name: a namespace member (IEC 61131-3 6.9.3,
+    // `Standard.Timers.TON`), or CODESYS's descriptor type `__SYSTEM.AnyType`.
+    this.MANY2({
       GATE: () =>
-        typeNameTok.image.toUpperCase() === "__SYSTEM" &&
-        this.LA(1).tokenType === tokens.Dot,
+        this.LA(1).tokenType === tokens.Dot &&
+        this.LA(2).tokenType === tokens.Identifier,
       DEF: () => {
         this.CONSUME(tokens.Dot);
         this.CONSUME3(tokens.Identifier);

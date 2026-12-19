@@ -42,6 +42,7 @@ import type {
 } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
+import { lowerNamespaces } from "./frontend/lower-namespaces.js";
 import { isElementaryType } from "./semantic/type-registry.js";
 import { lowerScalarAliases } from "./frontend/lower-scalar-aliases.js";
 import { lowerStructExtends } from "./frontend/lower-struct-extends.js";
@@ -680,6 +681,7 @@ function runPipeline(
 
     ast = mergeCompilationUnits(units);
     const loweringErrors = [
+      ...lowerNamespaces(ast),
       ...lowerInlineTypes(ast),
       ...lowerStructExtends(
         ast,

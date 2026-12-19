@@ -535,6 +535,16 @@ export const END_INTERFACE = createToken({
   name: "END_INTERFACE",
   pattern: /END_INTERFACE/i,
 });
+// Namespaces (IEC 61131-3 6.9).
+export const NAMESPACE = createToken({
+  name: "NAMESPACE",
+  pattern: /NAMESPACE/i,
+});
+export const END_NAMESPACE = createToken({
+  name: "END_NAMESPACE",
+  pattern: /END_NAMESPACE/i,
+});
+export const USING = createToken({ name: "USING", pattern: /USING/i });
 export const EXTENDS = createToken({ name: "EXTENDS", pattern: /EXTENDS/i });
 export const IMPLEMENTS = createToken({
   name: "IMPLEMENTS",
@@ -862,6 +872,9 @@ const keywordTokens = [
   PROTECTED,
   VAR_INST,
   VAR_STAT,
+  NAMESPACE,
+  END_NAMESPACE,
+  USING,
 ];
 
 // Set longer_alt for all keywords
@@ -981,11 +994,14 @@ export const allTokens = [
   __DELETE,
   END_METHOD,
   END_INTERFACE,
+  END_NAMESPACE,
   END_PROPERTY,
   END_GET,
   END_SET,
   METHOD,
   INTERFACE,
+  NAMESPACE,
+  USING,
   EXTENDS,
   IMPLEMENTS,
   THIS,

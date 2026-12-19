@@ -147,6 +147,19 @@ export interface Attribute {
 /**
  * Root node representing a complete compilation unit.
  */
+/**
+ * Where a declaration stands among namespaces (IEC 61131-3 6.9). Set by the
+ * AST builder; `lowerNamespaces` resolves the names and clears it.
+ */
+export interface NamespaceScoped {
+  /** The namespace it is declared in, outermost first, as written; absent in the global namespace. */
+  namespace?: string[];
+  /** The namespaces its USING directives name (its own, its namespaces' and its file's), each split at its dots. */
+  usings?: string[][];
+  /** In a namespace declared INTERNAL: the path of the innermost such namespace. */
+  internalTo?: string[];
+}
+
 export interface CompilationUnit extends ASTNode {
   kind: "CompilationUnit";
   programs: ProgramDeclaration[];
@@ -177,7 +190,7 @@ export interface CompilationUnit extends ASTNode {
 /**
  * PROGRAM declaration
  */
-export interface ProgramDeclaration extends ASTNode {
+export interface ProgramDeclaration extends ASTNode, NamespaceScoped {
   kind: "ProgramDeclaration";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
@@ -191,7 +204,7 @@ export interface ProgramDeclaration extends ASTNode {
 /**
  * FUNCTION declaration
  */
-export interface FunctionDeclaration extends ASTNode {
+export interface FunctionDeclaration extends ASTNode, NamespaceScoped {
   kind: "FunctionDeclaration";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
@@ -206,7 +219,7 @@ export interface FunctionDeclaration extends ASTNode {
 /**
  * FUNCTION_BLOCK declaration
  */
-export interface FunctionBlockDeclaration extends ASTNode {
+export interface FunctionBlockDeclaration extends ASTNode, NamespaceScoped {
   kind: "FunctionBlockDeclaration";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
@@ -248,7 +261,7 @@ export type Visibility = "PUBLIC" | "PRIVATE" | "PROTECTED" | "INTERNAL";
 /**
  * METHOD declaration within a Function Block
  */
-export interface MethodDeclaration extends ASTNode {
+export interface MethodDeclaration extends ASTNode, NamespaceScoped {
   kind: "MethodDeclaration";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
@@ -267,7 +280,7 @@ export interface MethodDeclaration extends ASTNode {
 /**
  * INTERFACE declaration (top-level POU)
  */
-export interface InterfaceDeclaration extends ASTNode {
+export interface InterfaceDeclaration extends ASTNode, NamespaceScoped {
   kind: "InterfaceDeclaration";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
@@ -325,7 +338,7 @@ export type VarBlockType =
 /**
  * Variable block (VAR, VAR_INPUT, etc.)
  */
-export interface VarBlock extends ASTNode {
+export interface VarBlock extends ASTNode, NamespaceScoped {
   kind: "VarBlock";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
@@ -441,7 +454,7 @@ export interface VarDeclaration extends ASTNode {
 /**
  * TYPE declaration block
  */
-export interface TypeDeclaration extends ASTNode {
+export interface TypeDeclaration extends ASTNode, NamespaceScoped {
   kind: "TypeDeclaration";
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];

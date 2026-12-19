@@ -9,6 +9,7 @@
 
 import type { CstNode, IToken } from "chevrotain";
 import type {
+  NamespaceScoped,
   CompilationUnit,
   ProgramDeclaration,
   FunctionDeclaration,
@@ -236,14 +237,40 @@ function getAllTokens(items: (CstNode | IToken)[] | undefined): IToken[] {
  * admits — `__SYSTEM.AnyType`. Gated on `__SYSTEM` so a second Identifier from
  * anywhere else, like the length in `STRING(MAX_LEN)`, is left alone.
  */
+/** The identifiers of a `qualifiedIdentifier` node, in order (`Standard.Timers` is ["Standard", "Timers"]). */
+function qualifiedIdentifierNames(node: CstNode): string[] {
+  return getAllTokens((node.children as CstChildren).Identifier)
+    .sort((a, b) => a.startOffset - b.startOffset)
+    .map((t) => t.image);
+}
+
+/** The namespaces a USING directive names, each split at its dots. */
+function usingDirectiveNames(node: CstNode): string[][] {
+  return getAllNodes((node.children as CstChildren).qualifiedIdentifier).map(
+    qualifiedIdentifierNames,
+  );
+}
+
 function getDataTypeName(children: CstChildren): string | undefined {
-  const names = getAllTokens(children.Identifier);
-  const first = names[0];
-  if (!first) return undefined;
-  const qualifier = names[1];
-  return qualifier && first.image.toUpperCase() === "__SYSTEM"
-    ? `${first.image}.${qualifier.image}`
-    : first.image;
+  return qualifiedTypeName(children);
+}
+
+/**
+ * The written name of a `dataType` node with its qualifiers: one more
+ * identifier for each Dot (`Standard.Timers.TON`, `__SYSTEM.AnyType`). The
+ * identifiers after them, like the length in `STRING(MAX_LEN)`, are not part
+ * of it.
+ */
+function qualifiedTypeName(children: CstChildren): string | undefined {
+  const names = getAllTokens(children.Identifier).sort(
+    (a, b) => a.startOffset - b.startOffset,
+  );
+  if (!names[0]) return undefined;
+  const dots = getAllTokens(children.Dot).length;
+  return names
+    .slice(0, dots + 1)
+    .map((t) => t.image)
+    .join(".");
 }
 
 /**
@@ -532,44 +559,88 @@ export class ASTBuilder {
     const interfaces: InterfaceDeclaration[] = [];
     const types: TypeDeclaration[] = [];
     const configurations: ConfigurationDeclaration[] = [];
+    const globalVarBlocks: VarBlock[] = [];
 
-    // Process program declarations
-    for (const node of getAllNodes(children.programDeclaration)) {
-      programs.push(this.buildProgramDeclaration(node));
-    }
+    // The file, then each NAMESPACE in it (IEC 61131-3 6.9): a namespace's
+    // members are tagged with its path and the USING directives in scope.
+    const visit = (
+      scope: CstChildren,
+      ns: string[] | undefined,
+      outerUsings: string[][],
+      internalTo: string[] | undefined,
+    ): void => {
+      const usings = [
+        ...outerUsings,
+        ...getAllNodes(scope.usingDirective).flatMap(usingDirectiveNames),
+      ];
+      const tag = <T extends NamespaceScoped>(decl: T, node?: CstNode): T => {
+        const all = [
+          ...usings,
+          ...(node
+            ? getAllNodes(
+                (node.children as CstChildren).usingDirective,
+              ).flatMap(usingDirectiveNames)
+            : []),
+        ];
+        if (ns) decl.namespace = ns;
+        if (all.length > 0) decl.usings = all;
+        if (internalTo) decl.internalTo = internalTo;
+        return decl;
+      };
 
-    // Process function declarations
-    for (const node of getAllNodes(children.functionDeclaration)) {
-      functions.push(this.buildFunctionDeclaration(node));
-    }
+      for (const node of getAllNodes(scope.programDeclaration)) {
+        programs.push(tag(this.buildProgramDeclaration(node), node));
+      }
+      for (const node of getAllNodes(scope.functionDeclaration)) {
+        functions.push(tag(this.buildFunctionDeclaration(node), node));
+      }
+      for (const node of getAllNodes(scope.functionBlockDeclaration)) {
+        functionBlocks.push(
+          tag(this.buildFunctionBlockDeclaration(node), node),
+        );
+      }
+      for (const node of getAllNodes(scope.interfaceDeclaration)) {
+        interfaces.push(tag(this.buildInterfaceDeclaration(node), node));
+      }
 
-    // Process function block declarations
-    for (const node of getAllNodes(children.functionBlockDeclaration)) {
-      functionBlocks.push(this.buildFunctionBlockDeclaration(node));
-    }
+      // Outside a POU only the global constants are visible.
+      this.scanVarBlocksForConstants([]);
 
-    // Process interface declarations
-    for (const node of getAllNodes(children.interfaceDeclaration)) {
-      interfaces.push(this.buildInterfaceDeclaration(node));
-    }
+      // TYPE...END_TYPE blocks can contain multiple types
+      for (const node of getAllNodes(scope.typeDeclaration)) {
+        types.push(...this.buildTypeDeclarationBlock(node).map((t) => tag(t)));
+      }
 
-    // Outside a POU only the global constants are visible.
-    this.scanVarBlocksForConstants([]);
+      // Top-level VAR_GLOBAL blocks (GVL files)
+      for (const node of getAllNodes(scope.varBlock)) {
+        globalVarBlocks.push(tag(this.buildVarBlock(node)));
+      }
 
-    // Process type declarations (TYPE...END_TYPE blocks can contain multiple types)
-    for (const node of getAllNodes(children.typeDeclaration)) {
-      types.push(...this.buildTypeDeclarationBlock(node));
-    }
+      for (const node of getAllNodes(scope.namespaceDeclaration)) {
+        const c = node.children as CstChildren;
+        const qualified = getAllNodes(c.qualifiedIdentifier)[0];
+        const path = [
+          ...(ns ?? []),
+          ...(qualified ? qualifiedIdentifierNames(qualified) : []),
+        ];
+        // An INTERNAL namespace's members are accessible in the namespace one
+        // level above it (Table 64, 1b); the deepest such limit holds.
+        const limit = c.INTERNAL ? path.slice(0, -1) : undefined;
+        visit(
+          c,
+          path,
+          usings,
+          limit && (!internalTo || limit.length > internalTo.length)
+            ? limit
+            : internalTo,
+        );
+      }
+    };
+    visit(children, undefined, [], undefined);
 
     // Process configuration declarations
     for (const node of getAllNodes(children.configurationDeclaration)) {
       configurations.push(this.buildConfigurationDeclaration(node));
-    }
-
-    // Process top-level VAR_GLOBAL blocks (GVL files)
-    const globalVarBlocks: VarBlock[] = [];
-    for (const node of getAllNodes(children.varBlock)) {
-      globalVarBlocks.push(this.buildVarBlock(node));
     }
 
     const unit: CompilationUnit = {
@@ -892,7 +963,12 @@ export class ASTBuilder {
    * Build a MethodDeclaration from a methodDeclaration CST node.
    */
   buildMethodDeclaration(node: CstNode): MethodDeclaration {
-    return this.buildMethodDeclarationBody(node);
+    const method = this.buildMethodDeclarationBody(node);
+    const usings = getAllNodes(
+      (node.children as CstChildren).usingDirective,
+    ).flatMap(usingDirectiveNames);
+    if (usings.length > 0) method.usings = usings;
+    return method;
   }
 
   private buildMethodDeclarationBody(node: CstNode): MethodDeclaration {
@@ -1938,17 +2014,9 @@ export class ASTBuilder {
   buildTypeReference(node: CstNode): TypeReference {
     const children = node.children as CstChildren;
 
-    const nameToken = getFirstToken(children.Identifier);
-    // `__SYSTEM.AnyType` arrives as two identifiers around a Dot; everything
-    // else is a single one. The Dot is what tells them apart — the second
-    // identifier slot is otherwise a STRING's length constant.
-    const qualifiedIdents = children.Dot
-      ? getAllTokens(children.Identifier)
-      : [];
-    const name =
-      qualifiedIdents.length > 1
-        ? `${qualifiedIdents[0]!.image}.${qualifiedIdents[1]!.image}`
-        : (nameToken?.image ?? "INT");
+    // A qualified name (`COM.PARAMETER`, `__SYSTEM.AnyType`) arrives as
+    // identifiers around Dots; the identifier after them is a STRING's length.
+    const name = qualifiedTypeName(children) ?? "INT";
 
     // The prefixes in source order: CST children are grouped by token type,
     // so their relative order comes from the offsets.
