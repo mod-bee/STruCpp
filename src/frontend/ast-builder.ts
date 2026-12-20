@@ -449,8 +449,10 @@ export class ASTBuilder {
    */
   private scanVarBlocksForConstants(varBlockNodes: CstNode[]): void {
     this.currentConstantMap = new Map(this.globalConstantMap);
+    this.localConstants = new Set();
     for (const [name, value] of this.integerConstants(varBlockNodes)) {
       this.currentConstantMap.set(name, value);
+      this.localConstants.add(name);
     }
   }
 
@@ -497,18 +499,50 @@ export class ASTBuilder {
   /** The integer constants a source declares globally: top-level and CONFIGURATION VAR_GLOBAL CONSTANT. */
   collectGlobalConstants(cst: CstNode): Map<string, number> {
     const children = cst.children as CstChildren;
-    this.currentConstantMap = new Map(this.globalConstantMap);
-    const found = this.integerConstants([
-      ...getAllNodes(children.varBlock),
-      ...getAllNodes(children.configurationDeclaration).flatMap((c) =>
-        getAllNodes((c.children as CstChildren).varBlock),
-      ),
-    ]);
-    for (const [name, value] of this.namedValueConstants(
-      getAllNodes(children.typeDeclaration),
-    )) {
-      found.set(name, value);
-    }
+    const found = new Map<string, number>();
+    // The file's, then each NAMESPACE's (IEC 61131-3 6.9), as NS.NAME: a
+    // constant of a namespace may use the others of it unqualified.
+    const walk = (
+      scope: CstChildren,
+      ns: string[],
+      outer: string[][],
+    ): void => {
+      const usings = [
+        ...outer,
+        ...getAllNodes(scope.usingDirective).flatMap(usingDirectiveNames),
+      ];
+      this.constantScope = { ns, usings };
+      this.currentConstantMap = new Map(this.globalConstantMap);
+      this.localConstants = new Set();
+      const prefix = ns.length ? `${ns.join(".").toUpperCase()}.` : "";
+      const blocks = [
+        ...getAllNodes(scope.varBlock),
+        ...(ns.length
+          ? []
+          : getAllNodes(scope.configurationDeclaration).flatMap((c) =>
+              getAllNodes((c.children as CstChildren).varBlock),
+            )),
+      ];
+      for (const [name, value] of this.integerConstants(blocks)) {
+        found.set(prefix + name, value);
+      }
+      for (const [name, value] of this.namedValueConstants(
+        getAllNodes(scope.typeDeclaration),
+      )) {
+        found.set(prefix + name, value);
+      }
+      for (const node of getAllNodes(scope.namespaceDeclaration)) {
+        const c = node.children as CstChildren;
+        const qualified = getAllNodes(c.qualifiedIdentifier)[0];
+        walk(
+          c,
+          [...ns, ...(qualified ? qualifiedIdentifierNames(qualified) : [])],
+          usings,
+        );
+      }
+    };
+    walk(children, [], []);
+    this.constantScope = { ns: [], usings: [] };
     return found;
   }
 
@@ -573,6 +607,26 @@ export class ASTBuilder {
         ...outerUsings,
         ...getAllNodes(scope.usingDirective).flatMap(usingDirectiveNames),
       ];
+      // The constants a declaration's array bounds and string lengths name
+      // are looked up from where it is, with its own USING directives too.
+      const at = <T>(node: CstNode | undefined, build: () => T): T => {
+        this.constantScope = {
+          ns: ns ?? [],
+          usings: [
+            ...usings,
+            ...(node
+              ? getAllNodes(
+                  (node.children as CstChildren).usingDirective,
+                ).flatMap(usingDirectiveNames)
+              : []),
+          ],
+        };
+        try {
+          return build();
+        } finally {
+          this.constantScope = { ns: [], usings: [] };
+        }
+      };
       const tag = <T extends NamespaceScoped>(decl: T, node?: CstNode): T => {
         const all = [
           ...usings,
@@ -589,18 +643,36 @@ export class ASTBuilder {
       };
 
       for (const node of getAllNodes(scope.programDeclaration)) {
-        programs.push(tag(this.buildProgramDeclaration(node), node));
+        programs.push(
+          tag(
+            at(node, () => this.buildProgramDeclaration(node)),
+            node,
+          ),
+        );
       }
       for (const node of getAllNodes(scope.functionDeclaration)) {
-        functions.push(tag(this.buildFunctionDeclaration(node), node));
+        functions.push(
+          tag(
+            at(node, () => this.buildFunctionDeclaration(node)),
+            node,
+          ),
+        );
       }
       for (const node of getAllNodes(scope.functionBlockDeclaration)) {
         functionBlocks.push(
-          tag(this.buildFunctionBlockDeclaration(node), node),
+          tag(
+            at(node, () => this.buildFunctionBlockDeclaration(node)),
+            node,
+          ),
         );
       }
       for (const node of getAllNodes(scope.interfaceDeclaration)) {
-        interfaces.push(tag(this.buildInterfaceDeclaration(node), node));
+        interfaces.push(
+          tag(
+            at(node, () => this.buildInterfaceDeclaration(node)),
+            node,
+          ),
+        );
       }
 
       // Outside a POU only the global constants are visible.
@@ -608,12 +680,18 @@ export class ASTBuilder {
 
       // TYPE...END_TYPE blocks can contain multiple types
       for (const node of getAllNodes(scope.typeDeclaration)) {
-        types.push(...this.buildTypeDeclarationBlock(node).map((t) => tag(t)));
+        types.push(
+          ...at(undefined, () => this.buildTypeDeclarationBlock(node)).map(
+            (t) => tag(t),
+          ),
+        );
       }
 
       // Top-level VAR_GLOBAL blocks (GVL files)
       for (const node of getAllNodes(scope.varBlock)) {
-        globalVarBlocks.push(tag(this.buildVarBlock(node)));
+        globalVarBlocks.push(
+          tag(at(undefined, () => this.buildVarBlock(node))),
+        );
       }
 
       for (const node of getAllNodes(scope.namespaceDeclaration)) {
@@ -1470,9 +1548,36 @@ export class ASTBuilder {
     };
   }
 
-  /** A STRING length written as a constant's name: its value when it is known here. */
-  private stringLength(name: string): number | string {
-    return this.currentConstantMap.get(name.toUpperCase()) ?? name;
+  /** Where the declarations being built are: their namespace and the USING directives in scope (IEC 61131-3 6.9). */
+  private constantScope: { ns: string[]; usings: string[][] } = {
+    ns: [],
+    usings: [],
+  };
+  /** The constants a POU declares itself: they hide those of the namespaces. */
+  private localConstants = new Set<string>();
+
+  /**
+   * The value of an integer constant (or a named value T.A) as written, also qualified: the POU's own first, then
+   * those of its namespace and each one around it, the global ones, then those of the namespaces of USING.
+   */
+  private lookupConstant(written: string): number | undefined {
+    const name = written.toUpperCase();
+    if (this.localConstants.has(name)) return this.currentConstantMap.get(name);
+    const { ns, usings } = this.constantScope;
+    for (let i = ns.length; i >= 0; i--) {
+      const prefix = ns.slice(0, i).join(".").toUpperCase();
+      const value = this.currentConstantMap.get(
+        prefix ? `${prefix}.${name}` : name,
+      );
+      if (value !== undefined) return value;
+    }
+    for (const u of usings) {
+      const value = this.currentConstantMap.get(
+        `${u.join(".").toUpperCase()}.${name}`,
+      );
+      if (value !== undefined) return value;
+    }
+    return undefined;
   }
 
   /**
@@ -2030,18 +2135,21 @@ export class ASTBuilder {
     const referenceKind: ReferenceKind = chain[0] ?? "none";
     const isReference = referenceKind !== "none";
 
-    // Extract optional parameterized length: STRING(n) / WSTRING(n) / STRING(CONSTANT)
+    // The length of STRING(n) / WSTRING(n): a constant expression, folded here
+    // when its constants are known; a constant's name (also qualified) is
+    // kept for later otherwise.
     let maxLength: number | string | undefined;
-    const lengthToken = getFirstToken(children.IntegerLiteral);
-    if (lengthToken) {
-      maxLength = parseInt(lengthToken.image, 10);
-    } else {
-      // Check for identifier-based length (STRING(CONSTANT_NAME))
-      // Note: children.Identifier[0] is the type name itself; [1] would be the length constant
-      const allIdents = children.Dot ? [] : getAllTokens(children.Identifier);
-      if (allIdents.length > 1) {
-        maxLength = this.stringLength(allIdents[1]!.image);
-      }
+    const lengthNode = getFirstNode(children.expression);
+    if (lengthNode) {
+      const expr = this.buildExpression(lengthNode);
+      const value = expr && this.evaluateConstantExpr(expr);
+      if (value !== undefined) maxLength = value;
+      else if (
+        expr?.kind === "VariableExpression" &&
+        expr.subscripts.length === 0
+      ) {
+        maxLength = [expr.name, ...expr.fieldAccess].join(".");
+      } else maxLength = "(expression)"; // not constant: reported where it is used
     }
 
     const result: TypeReference = {
@@ -4320,7 +4428,7 @@ export class ASTBuilder {
         expr.fieldAccess.length === 0 &&
         expr.subscripts.length === 0
       ) {
-        const constVal = this.currentConstantMap.get(expr.name.toUpperCase());
+        const constVal = this.lookupConstant(expr.name);
         if (constVal !== undefined) return constVal;
       }
       // "constant - 1" (ARRAY[0..n-1]), a named value (ARRAY[T#A..T#B])
@@ -4342,22 +4450,9 @@ export class ASTBuilder {
       if (!isNaN(val) && Number.isInteger(val)) return val;
       return undefined;
     }
-    if (
-      expr.kind === "VariableExpression" &&
-      expr.fieldAccess.length === 0 &&
-      expr.subscripts.length === 0
-    ) {
-      return this.currentConstantMap.get(expr.name.toUpperCase());
-    }
-    // a named value, T.A or T#A
-    if (
-      expr.kind === "VariableExpression" &&
-      expr.fieldAccess.length === 1 &&
-      expr.subscripts.length === 0
-    ) {
-      return this.currentConstantMap.get(
-        `${expr.name.toUpperCase()}.${expr.fieldAccess[0]!.toUpperCase()}`,
-      );
+    // a constant, a named value (T.A or T#A), each perhaps qualified (NS.C, NS.T.A)
+    if (expr.kind === "VariableExpression" && expr.subscripts.length === 0) {
+      return this.lookupConstant([expr.name, ...expr.fieldAccess].join("."));
     }
     if (expr.kind === "UnaryExpression" && expr.operator === "-") {
       const val = this.evaluateConstantExpr(expr.operand);
@@ -4374,6 +4469,8 @@ export class ASTBuilder {
           return left - right;
         case "*":
           return left * right;
+        case "/":
+          return right === 0 ? undefined : Math.trunc(left / right);
         default:
           return undefined;
       }
