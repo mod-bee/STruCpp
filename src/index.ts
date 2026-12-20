@@ -1101,6 +1101,22 @@ export function compile(
     });
   }
 
+  // CODESYS's UNION is parsed and checked; the C++ output has no form for it yet.
+  for (const t of pipeline.ast?.types ?? []) {
+    if (
+      t.definition.kind === "StructDefinition" &&
+      t.definition.union === true
+    ) {
+      pipeline.errors.push({
+        message: `UNION ${t.name}: a UNION is not supported in C++ output yet`,
+        line: t.sourceSpan.startLine,
+        column: t.sourceSpan.startCol ?? 0,
+        severity: "error",
+        ...(t.sourceSpan.file && { file: t.sourceSpan.file }),
+      });
+    }
+  }
+
   if (pipeline.errors.length > 0 || !pipeline.ast) {
     return {
       success: false,

@@ -514,6 +514,8 @@ export interface StructDefinition extends ASTNode {
   fields: VarDeclaration[];
   /** The structure it EXTENDS, as written. */
   extends?: string;
+  /** CODESYS's UNION: every member at offset 0, the size of the largest. */
+  union?: boolean;
 }
 
 /**

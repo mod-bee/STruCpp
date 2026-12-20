@@ -1344,11 +1344,13 @@ export class ASTBuilder {
     for (const varDeclNode of getAllNodes(children.varDeclaration)) {
       fields.push(this.buildVarDeclaration(varDeclNode));
     }
+    const union = children.UNION !== undefined;
 
     return {
       kind: "StructDefinition",
       sourceSpan: nodeToSourceSpan(node),
       fields,
+      ...(union && { union }),
     };
   }
 
