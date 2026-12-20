@@ -191,7 +191,14 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Identifier);
     this.MANY2(() => this.SUBRULE(this.usingDirective));
     this.MANY(() => {
-      this.SUBRULE(this.varBlock);
+      // Prog_Decl: a VAR_ACCESS block among its variable sections (Table 47 9)
+      this.OR([
+        {
+          ALT: () => this.SUBRULE(this.varAccessBlock),
+          GATE: () => this.LA(1).tokenType === tokens.VAR_ACCESS,
+        },
+        { ALT: () => this.SUBRULE(this.varBlock) },
+      ]);
     });
     this.OPTION(() => {
       this.SUBRULE(this.statementList);
@@ -1176,6 +1183,7 @@ export class STParser extends CstParser {
         this.OR([
           { ALT: () => this.SUBRULE(this.varBlock) },
           { ALT: () => this.SUBRULE(this.resourceDeclaration) },
+          { ALT: () => this.SUBRULE(this.varAccessBlock) },
           { ALT: () => this.SUBRULE(this.varConfigBlock) },
         ]);
       });
@@ -1231,6 +1239,79 @@ export class STParser extends CstParser {
         },
       ]);
     });
+  });
+
+  /**
+   * VAR_ACCESS ... END_VAR (IEC 61131-3 6.8.1): Access_Decls of a
+   * CONFIGURATION (Table 62 10a), Prog_Access_Decls of a PROGRAM (Table 47 9).
+   */
+  public varAccessBlock = this.RULE("varAccessBlock", () => {
+    this.CONSUME(tokens.VAR_ACCESS);
+    this.MANY(() => this.SUBRULE(this.varAccessEntry));
+    this.CONSUME(tokens.END_VAR);
+  });
+
+  /**
+   * `BAKER : STATION_1.P1.x2 : UINT READ_WRITE;`: the access name, the access
+   * path, the type (Data_Type_Access), the direction (Access_Direction).
+   */
+  public varAccessEntry = this.RULE("varAccessEntry", () => {
+    this.SUBRULE(this.identifierOrKeyword);
+    this.CONSUME(tokens.Colon);
+    this.SUBRULE(this.accessPath);
+    this.CONSUME2(tokens.Colon);
+    this.SUBRULE(this.dataType);
+    this.OPTION(() => {
+      this.OR([
+        { ALT: () => this.CONSUME(tokens.READ_ONLY) },
+        { ALT: () => this.CONSUME(tokens.READ_WRITE) },
+      ]);
+    });
+    this.CONSUME(tokens.Semicolon);
+  });
+
+  /**
+   * Access_Path: a directly represented variable after the resource's name (if
+   * any), or the resource, program and function block instance names and the
+   * variable, with the elements of a structure or an array (6.8.1: "an access
+   * path can also be specified to an element of the variable"); in a PROGRAM,
+   * Prog_Access_Decl's Symbolic_Variable may end with a partial access
+   * (Multibit_Part_Access: `.%X3`, `.3`, `.%B1`).
+   */
+  public accessPath = this.RULE("accessPath", () => {
+    this.OR([
+      { ALT: () => this.CONSUME(tokens.DirectAddress) },
+      {
+        ALT: () => {
+          this.SUBRULE(this.identifierOrKeyword);
+          this.MANY(() => {
+            this.OR2([
+              {
+                ALT: () => {
+                  this.CONSUME(tokens.Dot);
+                  this.OR3([
+                    { ALT: () => this.SUBRULE2(this.identifierOrKeyword) },
+                    { ALT: () => this.CONSUME2(tokens.DirectAddress) },
+                    { ALT: () => this.CONSUME(tokens.PartialAccess) },
+                    { ALT: () => this.CONSUME(tokens.IntegerLiteral) },
+                  ]);
+                },
+              },
+              {
+                ALT: () => {
+                  this.CONSUME(tokens.LBracket);
+                  this.AT_LEAST_ONE_SEP({
+                    SEP: tokens.Comma,
+                    DEF: () => this.SUBRULE(this.expression),
+                  });
+                  this.CONSUME(tokens.RBracket);
+                },
+              },
+            ]);
+          });
+        },
+      },
+    ]);
   });
 
   /**

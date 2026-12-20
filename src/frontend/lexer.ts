@@ -597,6 +597,22 @@ export const VAR_CONFIG = createToken({
   name: "VAR_CONFIG",
   pattern: /VAR_CONFIG/i,
 });
+/**
+ * Access paths (IEC 61131-3 6.8.1, Table 47 9, Table 62 10a to 10i): the
+ * names communication services reach variables by, and their direction.
+ */
+export const VAR_ACCESS = createToken({
+  name: "VAR_ACCESS",
+  pattern: /VAR_ACCESS/i,
+});
+export const READ_ONLY = createToken({
+  name: "READ_ONLY",
+  pattern: /READ_ONLY/i,
+});
+export const READ_WRITE = createToken({
+  name: "READ_WRITE",
+  pattern: /READ_WRITE/i,
+});
 
 // =============================================================================
 // Literals
@@ -899,6 +915,9 @@ const keywordTokens = [
   VAR_INST,
   VAR_STAT,
   VAR_CONFIG,
+  VAR_ACCESS,
+  READ_ONLY,
+  READ_WRITE,
   NAMESPACE,
   END_NAMESPACE,
   USING,
@@ -978,6 +997,9 @@ export const allTokens = [
   VAR_INST,
   VAR_STAT,
   VAR_CONFIG,
+  VAR_ACCESS,
+  READ_ONLY,
+  READ_WRITE,
   VAR,
   CONSTANT,
   RETAIN,

@@ -204,6 +204,8 @@ export interface ProgramDeclaration extends ASTNode, NamespaceScoped {
   /** `name` as the engineer spelled it — see `VarDeclaration.declaredNames`. */
   declaredName?: string;
   varBlocks: VarBlock[];
+  /** Its VAR_ACCESS blocks (Prog_Access_Decls, Table 47 9): access paths, not variables of the program. */
+  varAccessBlocks?: VarAccessBlock[];
   body: Statement[];
 }
 
@@ -669,6 +671,44 @@ export interface ConfigurationDeclaration extends ASTNode {
   resources: ResourceDeclaration[];
   /** Its VAR_CONFIG blocks (Config_Init). */
   varConfigBlocks?: VarConfigBlock[];
+  /** Its VAR_ACCESS blocks (Access_Decls, Table 62 10a). */
+  varAccessBlocks?: VarAccessBlock[];
+}
+
+/**
+ * VAR_ACCESS ... END_VAR (IEC 61131-3 6.8.1): the names which "some of the
+ * communication services specified in IEC 61131-5" reach variables by, in a
+ * CONFIGURATION (Table 62 10a to 10i) or a PROGRAM (Table 47 9). Resolving a
+ * path needs the program instances, which the code generator knows; STruC++'s
+ * own C++ output has no communication services and leaves them out.
+ */
+export interface VarAccessBlock extends ASTNode {
+  kind: "VarAccessBlock";
+  entries: VarAccessEntry[];
+}
+
+/**
+ * One step of an access path: a name or subscripts, as a VAR_CONFIG path's;
+ * a directly represented variable (`%IX1.1`, first or after the resource's
+ * name); a partial access, last (`%X3`, `3`, `%B1`).
+ */
+export type AccessPathStep =
+  | VarConfigStep
+  | { direct: string; sourceSpan: SourceSpan }
+  | { partial: string; sourceSpan: SourceSpan };
+
+/**
+ * `BAKER : STATION_1.P1.x2 : UINT READ_WRITE;`: the access name, the path,
+ * the type declared for it, the direction as written (READ_ONLY when none is
+ * given, 6.8.1).
+ */
+export interface VarAccessEntry extends ASTNode {
+  kind: "VarAccessEntry";
+  name: string;
+  declaredName: string;
+  path: AccessPathStep[];
+  type: TypeReference;
+  direction?: "READ_ONLY" | "READ_WRITE";
 }
 
 /**

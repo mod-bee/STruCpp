@@ -29,6 +29,9 @@ import type {
   SubrangeDefinition,
   ConfigurationDeclaration,
   VarConfigBlock,
+  VarAccessBlock,
+  VarAccessEntry,
+  AccessPathStep,
   VarConfigEntry,
   VarConfigStep,
   ResourceDeclaration,
@@ -814,6 +817,91 @@ export class ASTBuilder {
     };
   }
 
+  /** VAR_ACCESS ... END_VAR. */
+  buildVarAccessBlock(node: CstNode): VarAccessBlock {
+    const children = node.children as CstChildren;
+    return {
+      kind: "VarAccessBlock",
+      sourceSpan: nodeToSourceSpan(node),
+      entries: getAllNodes(children.varAccessEntry).map((e) =>
+        this.buildVarAccessEntry(e),
+      ),
+    };
+  }
+
+  private buildVarAccessEntry(node: CstNode): VarAccessEntry {
+    const children = node.children as CstChildren;
+    const nameNode = getFirstNode(children.identifierOrKeyword)!;
+    const pc = getFirstNode(children.accessPath)!.children as CstChildren;
+    const at = (s: SourceSpan): number => s.startLine * 1_000_000 + s.startCol;
+    const steps: { pos: number; step: AccessPathStep }[] = [];
+    for (const n of getAllNodes(pc.identifierOrKeyword)) {
+      const sourceSpan = nodeToSourceSpan(n);
+      steps.push({
+        pos: at(sourceSpan),
+        step: {
+          name: getIdentifierOrKeywordImage(n),
+          declaredName: getIdentifierOrKeywordDeclared(n),
+          sourceSpan,
+        },
+      });
+    }
+    for (const t of getAllTokens(pc.DirectAddress)) {
+      const sourceSpan = tokenToSourceSpan(t);
+      steps.push({
+        pos: at(sourceSpan),
+        step: { direct: t.image, sourceSpan },
+      });
+    }
+    for (const t of [
+      ...getAllTokens(pc.PartialAccess),
+      ...getAllTokens(pc.IntegerLiteral),
+    ]) {
+      const sourceSpan = tokenToSourceSpan(t);
+      steps.push({
+        pos: at(sourceSpan),
+        step: { partial: t.image, sourceSpan },
+      });
+    }
+    // The subscripts of each [ ... ]: the expressions between it and its ].
+    const opens = getAllTokens(pc.LBracket);
+    const closes = getAllTokens(pc.RBracket);
+    const exprs = getAllNodes(pc.expression).map((n) => ({
+      n,
+      pos: at(nodeToSourceSpan(n)),
+    }));
+    opens.forEach((open, i) => {
+      const close = closes[i]!;
+      const from = at(tokenToSourceSpan(open));
+      const to = at(tokenToSourceSpan(close));
+      steps.push({
+        pos: from,
+        step: {
+          subscripts: exprs
+            .filter((e) => e.pos > from && e.pos < to)
+            .map((e) => this.buildExpression(e.n))
+            .filter((x): x is Expression => x !== undefined),
+          sourceSpan: spanStartingAt(open, tokenToSourceSpan(close)),
+        },
+      });
+    });
+    steps.sort((a, b) => a.pos - b.pos);
+    const direction = getAllTokens(children.READ_WRITE).length
+      ? "READ_WRITE"
+      : getAllTokens(children.READ_ONLY).length
+        ? "READ_ONLY"
+        : undefined;
+    return {
+      kind: "VarAccessEntry",
+      sourceSpan: nodeToSourceSpan(node),
+      name: getIdentifierOrKeywordImage(nameNode),
+      declaredName: getIdentifierOrKeywordDeclared(nameNode),
+      path: steps.map((s) => s.step),
+      type: this.buildTypeReference(getFirstNode(children.dataType)!),
+      ...(direction ? { direction } : {}),
+    };
+  }
+
   /**
    * Build a ProgramDeclaration from a CST node.
    */
@@ -834,6 +922,9 @@ export class ASTBuilder {
     for (const varBlockNode of getAllNodes(children.varBlock)) {
       varBlocks.push(this.buildVarBlock(varBlockNode));
     }
+    const varAccessBlocks = getAllNodes(children.varAccessBlock).map((n) =>
+      this.buildVarAccessBlock(n),
+    );
 
     const body: Statement[] = [];
     // Statements are wrapped in a statementList node
@@ -852,6 +943,7 @@ export class ASTBuilder {
       name,
       declaredName,
       varBlocks,
+      ...(varAccessBlocks.length > 0 ? { varAccessBlocks } : {}),
       body,
     };
   }
@@ -1766,6 +1858,9 @@ export class ASTBuilder {
     const varConfigBlocks = getAllNodes(children.varConfigBlock).map((n) =>
       this.buildVarConfigBlock(n, name),
     );
+    const varAccessBlocks = getAllNodes(children.varAccessBlock).map((n) =>
+      this.buildVarAccessBlock(n),
+    );
 
     return {
       kind: "ConfigurationDeclaration",
@@ -1774,6 +1869,7 @@ export class ASTBuilder {
       varBlocks,
       resources,
       ...(varConfigBlocks.length > 0 ? { varConfigBlocks } : {}),
+      ...(varAccessBlocks.length > 0 ? { varAccessBlocks } : {}),
     };
   }
 
