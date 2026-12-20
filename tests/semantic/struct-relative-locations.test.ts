@@ -124,6 +124,19 @@ TYPE D EXTENDS B : STRUCT y AT %B0 : INT; END_STRUCT END_TYPE\n`)[0],
       "is a relative location, the place of a member in its structure",
     );
   });
+  it("leaves a member at a direct address to the code generator that places it", () => {
+    const src = `TYPE S : STRUCT a AT %QX0.1 : BOOL; b : INT; END_STRUCT END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM\n`;
+    expect(messages(src)).toEqual([]);
+    expect(messages(src, false)[0]).toContain(
+      "a structure member at a direct address is not supported by the C++ code generator",
+    );
+    expect(
+      messages(
+        `TYPE S : STRUCT a AT %QX0.1 : BOOL; b AT %B2 : INT; END_STRUCT END_TYPE\n`,
+      )[0],
+    ).toContain("every member needs one");
+  });
   it("is not supported by the C++ code generator", () => {
     expect(messages(STANDARD + main, false)[0]).toContain(
       "not supported by the C++ code generator",

@@ -81,6 +81,18 @@ export function checkStructLayouts(
     if (def.kind !== "StructDefinition") continue;
     const own = def.fields.filter((f) => f.inheritedFrom === undefined);
     const located = own.filter((f) => f.addressKind === "relative");
+    // A member at a direct address (CODESYS "AT Declaration": "If you use AT
+    // declarations for structure members ..., then all instances use the same
+    // memory"): the C++ code generator would leave the address out.
+    if (!externalCodegen) {
+      for (const f of own) {
+        if (f.addressKind !== "direct") continue;
+        report(
+          `${name(f)} AT ${f.address}: a structure member at a direct address is not supported by the C++ code generator`,
+          f.sourceSpan,
+        );
+      }
+    }
     if (located.length > 0) {
       if (def.union) {
         report(
