@@ -1432,6 +1432,11 @@ export class STParser extends CstParser {
       la1Type !== tokens.IntegerLiteral &&
       la1Type !== tokens.Minus &&
       la1Type !== tokens.EnumLiteral &&
+      // a character: 'A', "A", CHAR#'A', CHAR#16#41
+      la1Type !== tokens.StringLiteral &&
+      la1Type !== tokens.WideStringLiteral &&
+      la1Type !== tokens.TypedStringLiteral &&
+      la1Type !== tokens.TypedLiteral &&
       !this.isIdentifierOrKeywordToken(la1Type)
     ) {
       return false;

@@ -92,6 +92,20 @@ export type { TypeCategory } from "./type-utils.js";
 // IEC 61131-3 date/time arithmetic helpers
 // =============================================================================
 
+/** Characters of a quoted string literal: 'A', '$41', '$'', '''', "$0041". */
+export function characterCount(quoted: string): number {
+  const wide = quoted.startsWith('"');
+  const body = quoted.slice(1, -1);
+  let n = 0;
+  for (let i = 0; i < body.length; n++) {
+    if (body[i] === "$")
+      i += /[0-9A-Fa-f]/.test(body[i + 1] ?? "") ? (wide ? 5 : 3) : 2;
+    else if (!wide && body[i] === "'" && body[i + 1] === "'") i += 2;
+    else i += body.codePointAt(i)! > 0xffff ? 2 : 1;
+  }
+  return n;
+}
+
 /** True when the operand type is one of the absolute-time types. */
 function isInstantType(t: IECType): boolean {
   if (t.typeKind !== "elementary") return false;
@@ -2597,6 +2611,20 @@ export class TypeChecker {
       }
     }
 
+    // A one-character string literal is a CHAR ('A') or a WCHAR ("A"), IEC 61131-3 Table 6 1b-1e, 2b-2e
+    if (
+      targetType.typeKind === "elementary" &&
+      value.kind === "LiteralExpression" &&
+      !value.typePrefix &&
+      ((targetType as ElementaryType).name === "CHAR"
+        ? value.literalType === "STRING"
+        : (targetType as ElementaryType).name === "WCHAR" &&
+          value.literalType === "WSTRING") &&
+      characterCount(String(value.rawValue)) === 1
+    ) {
+      return;
+    }
+
     // Check assignment compatibility
     if (!_isAssignable(targetType, valueType)) {
       // Check if it's a function name assignment (return value)
@@ -3206,6 +3234,7 @@ export class TypeChecker {
     if (
       !_isTypeInCategory(selectorType, "ANY_INT") &&
       !_isTypeInCategory(selectorType, "ANY_BIT") &&
+      !_isTypeInCategory(selectorType, "ANY_CHAR") &&
       selectorType.typeKind !== "enum"
     ) {
       this.addError(
@@ -3351,6 +3380,9 @@ export class TypeChecker {
     constraint: import("./std-function-registry.js").TypeConstraint,
   ): boolean {
     const upper = typeName.toUpperCase();
+    // ANY_STRING: a CHAR is a STRING of one character, a WCHAR a WSTRING (IEC 61131-3 Figure 11)
+    if (constraint === "ANY_STRING" && (upper === "CHAR" || upper === "WCHAR"))
+      return true;
     // ANY_REAL: integer types can be implicitly promoted to REAL
     if (constraint === "ANY_REAL") {
       const elemType: ElementaryType = ELEMENTARY_TYPES[upper] ?? {

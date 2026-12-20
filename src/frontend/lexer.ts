@@ -628,7 +628,7 @@ export const DateTimeLiteral = createToken({
 export const TypedLiteral = createToken({
   name: "TypedLiteral",
   pattern:
-    /(?:BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BOOL|REAL|LREAL)#(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/i,
+    /(?:BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BOOL|REAL|LREAL|CHAR|WCHAR)#(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/i,
 });
 
 // Typed enumeration literal: E_State#Idle (IEC 61131-3 type-qualified enum
@@ -664,11 +664,12 @@ export const WideStringLiteral = createToken({
   pattern: /"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4})*"/,
 });
 
-// Typed string literal: STRING#'text', WSTRING#"text" (IEC 61131-3 §6.3.3).
+// Typed string literal: STRING#'text', WSTRING#"text", and the typed characters
+// CHAR#'X', WCHAR#"X", WCHAR#'X' (IEC 61131-3 6.3.3, Table 6 3b, 4b and 4d).
 export const TypedStringLiteral = createToken({
   name: "TypedStringLiteral",
   pattern:
-    /STRING#'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|'')*'|WSTRING#"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4})*"/i,
+    /(?:STRING|CHAR|WSTRING|WCHAR)#'(?:[^'$]|\$\$|\$'|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{2}|'')*'|(?:WSTRING|WCHAR)#"(?:[^"$]|\$\$|\$"|\$[LNPRTlnprt]|\$[0-9A-Fa-f]{4})*"/i,
 });
 
 // A typed literal with a sign: INT#-5, REAL#-1.5, DINT#+7. IEC 61131-3 puts

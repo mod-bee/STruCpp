@@ -94,7 +94,9 @@ export type TypeCategory =
   | "ANY_INT"
   | "ANY_BIT"
   | "ANY_STRING"
-  | "ANY_DATE";
+  | "ANY_DATE"
+  | "ANY_CHARS"
+  | "ANY_CHAR";
 
 /**
  * The generic type names that may be written in a declaration — CODESYS's
@@ -300,6 +302,8 @@ export const TYPE_CATEGORIES: Record<string, TypeCategory[]> = {
   LDATE_AND_TIME: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   STRING: ["ANY", "ANY_ELEMENTARY", "ANY_STRING"],
   WSTRING: ["ANY", "ANY_ELEMENTARY", "ANY_STRING"],
+  CHAR: ["ANY", "ANY_ELEMENTARY", "ANY_CHARS", "ANY_CHAR"],
+  WCHAR: ["ANY", "ANY_ELEMENTARY", "ANY_CHARS", "ANY_CHAR"],
 };
 
 /**
@@ -696,6 +700,9 @@ export function isImplicitlyConvertible(
   const s = source.toUpperCase();
   const t = target.toUpperCase();
   if (s === t) return true;
+  // IEC 61131-3 Figure 11: CHAR to STRING and WCHAR to WSTRING are implicit
+  if ((s === "CHAR" && t === "STRING") || (s === "WCHAR" && t === "WSTRING"))
+    return true;
 
   // __XWORD is a platform-width address type (CODESYS __XWORD semantics).
   // It is freely convertible — in either direction, without a narrowing

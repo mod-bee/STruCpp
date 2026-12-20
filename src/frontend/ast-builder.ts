@@ -3399,13 +3399,18 @@ export class ASTBuilder {
     // quoted text, as for an untyped literal of the same kind.
     if (children.TypedStringLiteral) {
       const token = getFirstToken(children.TypedStringLiteral)!;
-      const quoted = token.image.substring(token.image.indexOf("#") + 1);
+      const hash = token.image.indexOf("#");
+      const prefix = token.image.substring(0, hash).toUpperCase();
+      const quoted = token.image.substring(hash + 1);
+      // WSTRING#'x' and WCHAR#'x' are double-byte, whichever quote they use
+      const wide = quoted.startsWith('"') || prefix.startsWith("W");
       return {
         kind: "LiteralExpression",
         sourceSpan: tokenToSourceSpan(token),
-        literalType: quoted.startsWith('"') ? "WSTRING" : "STRING",
+        literalType: wide ? "WSTRING" : "STRING",
         value: quoted,
         rawValue: quoted,
+        ...(prefix.endsWith("CHAR") && { typePrefix: prefix }),
       };
     }
 

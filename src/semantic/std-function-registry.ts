@@ -183,6 +183,8 @@ const ELEMENTARY_TYPE_NAMES = new Set([
   "WSTRING",
   "TOD",
   "DT",
+  "CHAR",
+  "WCHAR",
 ]);
 
 /** 64-bit time types: converted from (LTIME_TO_LINT...) by the generic TO_<type>, as their values are int64. */
@@ -664,6 +666,8 @@ export class StdFunctionRegistry {
       "WORD",
       "DWORD",
       "LWORD",
+      "CHAR",
+      "WCHAR",
     ];
 
     for (const target of convTargets) {
