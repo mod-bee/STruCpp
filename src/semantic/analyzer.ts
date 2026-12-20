@@ -230,7 +230,13 @@ function getCompatibleTypes(size: "X" | "B" | "W" | "D" | "L"): string[] {
  */
 type LocatedShape =
   | { elementTypeName: string; slotCount: number; reason?: undefined }
-  | { reason: string; elementTypeName?: undefined; slotCount?: undefined };
+  | {
+      reason: string;
+      /** A reason of the C++ back end's slot binding only: a flat image lays the array out row by row. */
+      slotBoundOnly?: true;
+      elementTypeName?: undefined;
+      slotCount?: undefined;
+    };
 
 function resolveLocatedShape(
   type: TypeReference,
@@ -257,6 +263,7 @@ function resolveLocatedShape(
   if (shape.dims.length !== 1) {
     return {
       reason: `a ${shape.dims.length}-dimensional array has no single linear run of addresses to occupy. Declare it unlocated, or use a one-dimensional array`,
+      slotBoundOnly: true,
     };
   }
 
@@ -331,6 +338,14 @@ export function unusableAddressMessage(decl: VarDeclaration): string {
       `'${decl.address}' is an I/O alias, not an address, and it was not resolved before compiling. ` +
       `Check that '${decl.address}' still names a channel in the device configuration; ` +
       `a variable bound to an alias that no longer exists is left unlocated.`
+    );
+  }
+  // IEC 61131-3 6.5.5.2: the levels of a hierarchical address are implementer
+  // specific; this compiler has one level and, for a bit, the bit number.
+  if (/^%[IQM][XBWDL]?\d+(\.\d+){2,}$/i.test(decl.address ?? "")) {
+    return (
+      `${decl.address}: addresses here have one level and a bit (%IX7.5, %QW4); ` +
+      `deeper hierarchical addresses are Implementer specific (IEC 61131-3 6.5.5.2) and not used here`
     );
   }
   return `Invalid address format: ${decl.address}`;
@@ -3515,7 +3530,13 @@ export class SemanticAnalyzer {
       // one locatedVars[] slot per *declaration*, and each instance's constructor
       // overwrites its pointer, so the last instance constructed wins and the
       // other instances' copies of the variable are never serviced at all.
-      if (locVar.scopeType === "program") {
+      // Rules 1b, 2 and 4 are the C++ back end's: it binds each declaration
+      // to typed slots of the host's image (one per size, one owner each).
+      // IEC 61131-3 6.5.5.3 allows any type at an address, "empty memory or
+      // overlapping is permitted"; a back end with a flat image (external
+      // code generation) takes them as the standard does.
+      const slotBound = this.rules.externalCodegen !== true;
+      if (locVar.scopeType === "program" && slotBound) {
         const instances =
           instanceCounts.get(locVar.scopeName.toUpperCase()) ?? 0;
         if (instances > 1) {
@@ -3532,7 +3553,11 @@ export class SemanticAnalyzer {
       // Rule 2: the type must fit the address size, and (for an array) the
       // array must have a linear run of addresses to occupy at all.
       const shape = resolveLocatedShape(decl.type, ast);
-      if (shape.reason !== undefined) {
+      if (shape.reason !== undefined && shape.slotBoundOnly && !slotBound) {
+        // Laid out row by row in a flat image; the slot rules below are the
+        // C++ back end's, so nothing further applies.
+        continue;
+      } else if (shape.reason !== undefined) {
         this.addError(
           `Located variable '${locVar.name}' at ${locVar.address} cannot be placed: ${shape.reason}.`,
           decl.sourceSpan.startLine,
@@ -3543,7 +3568,11 @@ export class SemanticAnalyzer {
       }
 
       const compatibleTypes = getCompatibleTypes(locVar.parsed.size);
-      if (!compatibleTypes.includes(shape.elementTypeName.toUpperCase())) {
+      // A bit holds a BOOL whatever the back end (Table 16, 4a/4b).
+      if (
+        (slotBound || locVar.parsed.size === "X") &&
+        !compatibleTypes.includes(shape.elementTypeName.toUpperCase())
+      ) {
         // For an array the mismatch is in the ELEMENT type, so say so —
         // "Type 'ARRAY [0..66] OF STRING'" would point at the wrong half of
         // the declaration.
@@ -3586,7 +3615,7 @@ export class SemanticAnalyzer {
 
       const claimsInBank = claimedSlots.get(bank) ?? [];
       const clash = claimsInBank.find((c) => start <= c.end && c.start <= end);
-      if (clash) {
+      if (clash && slotBound) {
         this.addError(
           `Duplicate address ${locVar.address}: variable '${locVar.name}' conflicts with '${clash.owner.name}'${
             clash.end > clash.start || end > start
