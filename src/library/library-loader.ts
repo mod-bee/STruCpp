@@ -761,9 +761,13 @@ function isArgument(v: unknown): v is { value: Expression } {
 /** Upper-case names of a library block's variables that are not constants. */
 function blockVariables(fb: LibraryFBEntry): Set<string> {
   return new Set(
-    [...fb.inputs, ...fb.outputs, ...fb.inouts, ...(fb.locals ?? [])]
-      .filter((v) => v.readOnly !== true)
-      .map((v) => v.name.toUpperCase()),
+    [
+      ...fb.inputs,
+      ...fb.outputs,
+      // A VAR_IN_OUT CONSTANT is still the caller's variable.
+      ...fb.inouts,
+      ...(fb.locals ?? []).filter((v) => v.readOnly !== true),
+    ].map((v) => v.name.toUpperCase()),
   );
 }
 
@@ -795,7 +799,16 @@ function makeMethodDeclaration(
   if (m.outputs.length > 0) {
     varBlocks.push(makeVarBlock("VAR_OUTPUT", m.outputs));
   }
-  if (m.inouts.length > 0) varBlocks.push(makeVarBlock("VAR_IN_OUT", m.inouts));
+  // A VAR_IN_OUT CONSTANT (CODESYS) keeps its own CONSTANT block.
+  const inouts = m.inouts.filter((v) => v.readOnly !== true);
+  const constantInouts = m.inouts.filter((v) => v.readOnly === true);
+  if (inouts.length > 0) varBlocks.push(makeVarBlock("VAR_IN_OUT", inouts));
+  if (constantInouts.length > 0) {
+    varBlocks.push({
+      ...makeVarBlock("VAR_IN_OUT", constantInouts),
+      isConstant: true,
+    });
+  }
   return {
     kind: "MethodDeclaration",
     sourceSpan: createDefaultSourceSpan(),

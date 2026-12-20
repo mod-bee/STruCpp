@@ -368,6 +368,10 @@ interface InOutSlot {
   name: string;
   kind: "input" | "inout" | "output";
   type: string;
+  /** The declared type, with its STRING length. */
+  declared?: TypeReference;
+  /** A `VAR_IN_OUT CONSTANT` (CODESYS): read, never written, by the callee. */
+  constant?: boolean;
 }
 
 /** What a call invokes, as a diagnostic names it, and its parameters. */
@@ -406,9 +410,23 @@ function capitalize(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
-function slot(name: string, kind: InOutSlot["kind"], type: string): InOutSlot {
-  return { name: name.toUpperCase(), kind, type: type.toUpperCase() };
+function slot(
+  name: string,
+  kind: InOutSlot["kind"],
+  declared: TypeReference,
+  constant = false,
+): InOutSlot {
+  return {
+    name: name.toUpperCase(),
+    kind,
+    type: declared.name.toUpperCase(),
+    declared,
+    ...(constant ? { constant: true } : {}),
+  };
 }
+
+/** A STRING / WSTRING declared without a length (STruC++ and its C++ runtime). */
+const DEFAULT_STRING_LENGTH = 254;
 
 /** How a partial access reads in a diagnostic: "Bit", "Byte", "Word", "Dword". */
 function partLabel(part: { resultType: string }): string {
@@ -1033,6 +1051,10 @@ export class SemanticAnalyzer {
                 kind: "constant",
                 declaration: decl,
                 type: varType,
+                ...(block.blockType === "VAR_INPUT" ||
+                block.blockType === "VAR_IN_OUT"
+                  ? { parameter: true as const }
+                  : {}),
               });
             } else {
               scope.define({
@@ -2512,7 +2534,14 @@ export class SemanticAnalyzer {
         vars: VariableSymbol[],
         kind: InOutSlot["kind"],
       ): InOutSlot[] =>
-        vars.map((v) => slot(v.name, kind, v.declaration.type.name));
+        vars.map((v) =>
+          slot(
+            v.name,
+            kind,
+            v.declaration.type,
+            kind === "inout" && v.isConstant === true,
+          ),
+        );
       slots.push(
         ...flat(block.inputs, "input"),
         ...flat(block.inouts, "inout"),
@@ -2571,9 +2600,10 @@ export class SemanticAnalyzer {
               ? "output"
               : undefined;
       if (!kind) continue;
+      const constant = kind === "inout" && block.isConstant;
       for (const decl of block.declarations) {
         for (const name of decl.names)
-          slots.push(slot(name, kind, decl.type.name));
+          slots.push(slot(name, kind, decl.type, constant));
       }
     }
     return slots;
@@ -2619,7 +2649,8 @@ export class SemanticAnalyzer {
               slot(
                 p.name,
                 p.isInOut ? "inout" : p.isOutput ? "output" : "input",
-                p.declaration.type.name,
+                p.declaration.type,
+                p.isInOut && p.isConstant === true,
               ),
             );
       return { what: `function '${sym.name}'`, slots };
@@ -2714,6 +2745,107 @@ export class SemanticAnalyzer {
       name = definition.name;
     }
     return { name, definition: undefined };
+  }
+
+  /**
+   * The STRING / WSTRING a declared type is, with its length (254 when none
+   * is given), following aliases; undefined for any other type.
+   */
+  private declaredText(
+    ref: TypeReference | undefined,
+  ): { wide: boolean; length: number } | undefined {
+    let current: TypeReference | undefined = ref;
+    for (let depth = 0; depth < 32 && current !== undefined; depth++) {
+      if (current.arrayDimensions !== undefined) return undefined;
+      if (
+        current.referenceKind !== undefined &&
+        current.referenceKind !== "none"
+      ) {
+        return undefined;
+      }
+      const name = current.name.toUpperCase();
+      if (name === "STRING" || name === "WSTRING") {
+        return {
+          wide: name === "WSTRING",
+          length:
+            typeof current.maxLength === "number"
+              ? current.maxLength
+              : DEFAULT_STRING_LENGTH,
+        };
+      }
+      const definition = this.symbolTables.lookupType(current.name)?.declaration
+        ?.definition;
+      current =
+        definition?.kind === "TypeReference" &&
+        definition.name.toUpperCase() !== name
+          ? definition
+          : undefined;
+    }
+    return undefined;
+  }
+
+  /**
+   * The declared type reached from a declaration's type by its fields and
+   * elements, with the lengths it was declared with, or undefined once a step
+   * leads somewhere this cannot see.
+   */
+  private typeRefAlongPath(
+    ref: TypeReference,
+    path: readonly AccessStep[],
+  ): TypeReference | undefined {
+    let current: TypeReference | undefined = ref;
+    for (const step of path) {
+      if (current === undefined || step.kind === "dereference")
+        return undefined;
+      if (step.kind === "subscript") {
+        if (current.arrayDimensions !== undefined) {
+          if (current.elementTypeName === undefined) return undefined;
+          current = {
+            kind: "TypeReference",
+            sourceSpan: current.sourceSpan,
+            name: current.elementTypeName,
+            isReference: false,
+            referenceKind: "none",
+            ...(current.elementMaxLength !== undefined
+              ? { maxLength: current.elementMaxLength }
+              : {}),
+          };
+          continue;
+        }
+        const { definition } = this.typeDefinitionOf(current.name);
+        current =
+          definition?.kind === "ArrayDefinition"
+            ? definition.elementType
+            : undefined;
+        continue;
+      }
+      const wanted = step.name.toUpperCase();
+      const { name, definition } = this.typeDefinitionOf(current.name);
+      if (definition?.kind === "StructDefinition") {
+        current = definition.fields.find((f) =>
+          f.names.some((n) => n.toUpperCase() === wanted),
+        )?.type;
+        continue;
+      }
+      const fb = this.symbolTables.lookupFunctionBlock(name);
+      let found: TypeReference | undefined;
+      for (const block of fb === undefined ? [] : this.fbLineage(fb)) {
+        for (const varBlock of block.declaration.varBlocks) {
+          found ??= varBlock.declarations.find((d) =>
+            d.names.some((n) => n.toUpperCase() === wanted),
+          )?.type;
+        }
+        found ??= [
+          ...block.inputs,
+          ...block.outputs,
+          ...block.inouts,
+          ...block.locals,
+        ].find((v) => v.name.toUpperCase() === wanted)?.declaration.type;
+        if (found) break;
+      }
+      current = found;
+    }
+    return current;
   }
 
   private elementTypeOf(typeName: string): string | undefined {
@@ -2927,6 +3059,11 @@ export class SemanticAnalyzer {
     while (value.kind === "ParenthesizedExpression") value = value.expression;
     const span = value.sourceSpan;
 
+    if (target.constant === true) {
+      this.checkConstantInOutActual(callee, target, value, scope);
+      return;
+    }
+
     if (value.kind !== "VariableExpression") {
       this.addError(
         `Only a variable may be assigned to in-out '${slotName}' of '${callee}' — a literal or the result of an expression has nowhere to write back to`,
@@ -2963,6 +3100,35 @@ export class SemanticAnalyzer {
         span.file,
       );
       return;
+    }
+
+    // A STRING(n) / WSTRING(n) in-out writes up to n characters into the
+    // caller's own storage: a shorter actual would be overrun, so it is
+    // refused (TwinCAT "String variable ... too short for VAR_IN_OUT
+    // parameter"; CODESYS: "should have the same length"). A longer one is
+    // read whole and written at most n characters.
+    const formalText = this.declaredText(target.declared);
+    if (formalText !== undefined) {
+      const actualRef = this.typeRefAlongPath(
+        sym.declaration.type,
+        value.accessChain ?? [],
+      );
+      const actualText =
+        actualRef === undefined ? undefined : this.declaredText(actualRef);
+      if (
+        actualText !== undefined &&
+        actualText.wide === formalText.wide &&
+        actualText.length < formalText.length
+      ) {
+        const kind = formalText.wide ? "WSTRING" : "STRING";
+        this.addError(
+          `'${value.name}${(value.accessChain ?? []).map((st) => (st.kind === "field" ? `.${st.name}` : st.kind === "subscript" ? "[...]" : "^")).join("")}' is ${kind}(${actualText.length}), too short for in-out '${slotName}' of '${callee}', a ${kind}(${formalText.length}) — the callee may write ${formalText.length} characters into it`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return;
+      }
     }
 
     // The callee writes back through the caller's own storage, so both sides
@@ -3005,6 +3171,112 @@ export class SemanticAnalyzer {
       span.startCol,
       span.file,
     );
+  }
+
+  /**
+   * What a `VAR_IN_OUT CONSTANT` takes (CODESYS and TwinCAT, "VAR_IN_OUT
+   * CONSTANT"): it is passed by reference and only read.
+   *
+   * - STRING / WSTRING: a variable, a constant variable or a literal, of any
+   *   length ("The string length of the constants can be any size"; "the
+   *   length does not depend on the string length of the VAR_IN_OUT CONSTANT
+   *   variable").
+   * - Any other type: a variable. A constant of an elementary type is
+   *   replaced by its value where it is used (CODESYS "Replace constants",
+   *   on by default; with it, passing one is a compiler error), so it has no
+   *   storage to refer to. A constant structure or array keeps its storage.
+   *
+   * Neither page allows an expression or a function's result.
+   */
+  private checkConstantInOutActual(
+    callee: string,
+    target: InOutSlot,
+    value: Expression,
+    scope: Scope,
+  ): void {
+    const slotName = target.name;
+    const span = value.sourceSpan;
+    const formal = this.typeDefinitionOf(target.type).name.toUpperCase();
+    const wide = formal === "WSTRING";
+    const text = wide || formal === "STRING";
+    const where = `VAR_IN_OUT CONSTANT '${slotName}' of '${callee}'`;
+    const fail = (message: string): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+
+    if (value.kind === "LiteralExpression") {
+      if (!text) {
+        fail(
+          `A literal can be passed to ${where} only when it is a STRING or WSTRING — of type ${target.type} it takes a variable (CODESYS "VAR_IN_OUT CONSTANT")`,
+        );
+      } else if (value.literalType !== (wide ? "WSTRING" : "STRING")) {
+        fail(
+          `${where} is ${formal}: it takes a ${wide ? '"..." WSTRING' : "'...' STRING"} literal`,
+        );
+      }
+      return;
+    }
+    if (value.kind !== "VariableExpression") {
+      fail(
+        `Only a variable${text ? ", a constant or a literal" : ""} may be passed to ${where} — it refers to what it is given, and the result of an expression is nothing it can refer to`,
+      );
+      return;
+    }
+    const sym = scope.lookup(value.name);
+    if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) return;
+
+    const path = value.accessChain ?? [];
+    const actualName = this.typeAlongPath(sym.declaration.type.name, path);
+    if (actualName === undefined) return;
+    const actual = this.typeDefinitionOf(actualName).name.toUpperCase();
+
+    if (text) {
+      if (actual !== "STRING" && actual !== "WSTRING") {
+        if (ELEMENTARY_TYPES[actual] !== undefined) {
+          fail(
+            `'${value.name}' is ${actual} but ${where} is ${formal} — an in-out is not converted`,
+          );
+        }
+        return;
+      }
+      if (actual !== formal) {
+        fail(
+          `'${value.name}' is ${actual} but ${where} is ${formal} — an in-out is not converted`,
+        );
+      }
+      return;
+    }
+    if (
+      sym.kind === "constant" &&
+      sym.parameter !== true &&
+      ELEMENTARY_TYPES[actual] !== undefined
+    ) {
+      fail(
+        `'${value.name}' is a constant ${actual}, which is replaced by its value where it is used, and cannot be passed to ${where} — pass a variable (CODESYS "VAR_IN_OUT CONSTANT", "Replace constants")`,
+      );
+      return;
+    }
+    if (actual === formal) return;
+    const wanted = this.symbolTables.lookupFunctionBlock(formal);
+    const given = this.symbolTables.lookupFunctionBlock(actual);
+    if (wanted && given) {
+      this.checkDerivedInOutActual(
+        callee,
+        slotName,
+        value.name,
+        given,
+        wanted,
+        span,
+      );
+      return;
+    }
+    if (
+      ELEMENTARY_TYPES[actual] !== undefined &&
+      ELEMENTARY_TYPES[formal] !== undefined
+    ) {
+      fail(
+        `'${value.name}' is ${actual} but ${where} is ${formal} — an in-out is not converted`,
+      );
+    }
   }
 
   /**
@@ -3379,7 +3651,14 @@ export class SemanticAnalyzer {
     if (block.isConstant) {
       // CONSTANT requires initializer (except VAR_INPUT — caller provides value
       // — and VAR_EXTERNAL, whose value is the global's)
-      if (blockType !== "VAR_INPUT" && blockType !== "VAR_EXTERNAL") {
+      // A VAR_IN_OUT CONSTANT names the caller's variable or constant
+      // (CODESYS "VAR_IN_OUT CONSTANT": declared without an initialization
+      // value).
+      if (
+        blockType !== "VAR_INPUT" &&
+        blockType !== "VAR_EXTERNAL" &&
+        blockType !== "VAR_IN_OUT"
+      ) {
         for (const decl of block.declarations) {
           if (!decl.initialValue) {
             const names = decl.names.join(", ");
@@ -3400,9 +3679,11 @@ export class SemanticAnalyzer {
           block.sourceSpan.startCol,
           block.sourceSpan.file,
         );
-      } else if (blockType === "VAR_IN_OUT") {
+      } else if (blockType === "VAR_IN_OUT" && !this.rules.codesys) {
+        // IEC 61131-3 has no CONSTANT on In_Out_Decls (Annex A); CODESYS and
+        // TwinCAT do (VAR_IN_OUT CONSTANT).
         this.addError(
-          "VAR_IN_OUT cannot be CONSTANT",
+          "VAR_IN_OUT cannot be CONSTANT (IEC 61131-3; VAR_IN_OUT CONSTANT is a CODESYS extension)",
           block.sourceSpan.startLine,
           block.sourceSpan.startCol,
           block.sourceSpan.file,

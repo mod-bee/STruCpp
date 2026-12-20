@@ -31,6 +31,11 @@ FUNCTION Mark : INT
   Mark := LEN(S);
 END_FUNCTION
 
+FUNCTION Peek : INT
+  VAR_IN_OUT IO : STRING(40); END_VAR
+  Peek := 1;
+END_FUNCTION
+
 FUNCTION Wide : INT
   VAR_IN_OUT X : WSTRING(10); END_VAR
   X := CONCAT(X, "z");
@@ -63,7 +68,8 @@ VAR
   mt : STRING(4);
   mw : STRING := 'mw';
   ws : WSTRING := "y";
-  n1, n2, n3, n4, n5, n6, n7, n8, n9 : INT;
+  big : STRING := 'a string of more than forty characters, read and left as it is';
+  n1, n2, n3, n4, n5, n6, n7, n8, n9, n10 : INT;
 END_VAR
   n1 := Mark(IO := u, S => t);
   n2 := Mark(IO := w1, S => w2);
@@ -74,6 +80,7 @@ END_VAR
   n7 := e.Rec(IO := mw);
   n8 := Mark(IO := G, S => w2);
   n9 := Wide(X := ws);
+  n10 := Peek(IO := big);
 END_PROGRAM
 
 CONFIGURATION Config0
@@ -137,6 +144,8 @@ int main() {
   num("n7", p.N7, 3);
   text("G", strucpp::G.read().c_str(), "g!");
   num("n9", p.N9, 2);
+  // A longer actual the callee only read: not cut to the in-out's 40.
+  text("big", p.BIG.c_str(), "a string of more than forty characters, read and left as it is");
   std::printf(fails ? "FAILURES=%d\\n" : "ALL_OK\\n", fails);
   return fails;
 }

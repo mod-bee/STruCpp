@@ -116,7 +116,9 @@ export interface LibraryVarType {
    * nothing in the common one.
    */
   cppName?: string;
-  /** The declaring block was `VAR CONSTANT`: read-only in every instance. */
+  /** The declaring block was `VAR CONSTANT`: read-only in every instance. On
+   *  an in-out, `VAR_IN_OUT CONSTANT` (CODESYS): the callee only reads it, so
+   *  a call may pass a constant or, for a STRING or WSTRING, a literal. */
   readOnly?: true;
   /** The declaring block was `VAR RETAIN`, `VAR_INPUT RETAIN` or
    *  `VAR_OUTPUT RETAIN`: retained in every instance, whether or not the

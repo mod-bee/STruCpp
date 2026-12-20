@@ -698,6 +698,132 @@ public:
     V* ref;   ///< The variable the block works on; null while unbound
 };
 
+template <size_t MaxLen> class IECString;
+template <size_t MaxLen> class IECStringVar;
+template <size_t MaxLen> class IECWString;
+template <size_t MaxLen> class IECWStringVar;
+
+/** The capacity of a STRING or WSTRING type, 0 for any other type. */
+template <typename T> struct iec_text_capacity : std::integral_constant<size_t, 0> {};
+template <size_t N> struct iec_text_capacity<IECString<N>> : std::integral_constant<size_t, N> {};
+template <size_t N> struct iec_text_capacity<IECStringVar<N>> : std::integral_constant<size_t, N> {};
+template <size_t N> struct iec_text_capacity<IECWString<N>> : std::integral_constant<size_t, N> {};
+template <size_t N> struct iec_text_capacity<IECWStringVar<N>> : std::integral_constant<size_t, N> {};
+
+/** Whether T is a STRING or WSTRING type. */
+template <typename T>
+using iec_is_text = std::integral_constant<bool, (iec_text_capacity<T>::value > 0)>;
+
+/**
+ * Whether the callee changed its copy of a STRING(n) / WSTRING(n) in-out bound
+ * to a string of another length. `before` is the actual as the copy was made
+ * from it (cut to n characters). An unchanged copy is not written back, so an
+ * actual longer than n keeps its characters past n: the callee only read it.
+ * The callee still read just its first n characters - the copy has no room
+ * for more (in the ModBee PLC an in-out refers to the actual itself and reads
+ * it whole). Any other type is always written back.
+ */
+template <typename P>
+inline bool iec_inout_changed(const P& before, const P& after, std::true_type) noexcept {
+    return !(before.get() == after.get());
+}
+template <typename P>
+inline bool iec_inout_changed(const P&, const P&, std::false_type) noexcept {
+    return true;
+}
+
+/**
+ * A VAR_IN_OUT CONSTANT argument (CODESYS "VAR_IN_OUT CONSTANT"): the callee
+ * reads it and never writes it. An actual of the parameter's own type is
+ * passed as it is.
+ */
+template <typename P>
+inline const P& by_cref(const P& actual) {
+    return actual;
+}
+
+/**
+ * Any other actual (a STRING or WSTRING of another length, a constant, a
+ * literal): a copy in the parameter's type, alive until the end of the full
+ * expression holding the call. The parameter holds its declared number of
+ * characters, so an actual that may hold more is refused here, where it
+ * would otherwise be cut short.
+ */
+template <typename P, typename A,
+          typename = typename std::enable_if<!std::is_same<P, A>::value>::type>
+inline P by_cref(const A& actual) {
+    static_assert(iec_text_capacity<A>::value <= iec_text_capacity<P>::value ||
+                  iec_text_capacity<P>::value == 0,
+                  "VAR_IN_OUT CONSTANT STRING(n): the C++ backend passes a copy of n "
+                  "characters, and this actual may hold more - declare the parameter "
+                  "at least as long as the actual");
+    P copy;
+    copy = actual;
+    return copy;
+}
+
+/** A '...' literal: refused when it is longer than the parameter (see above). */
+template <typename P, size_t N>
+inline P by_cref(const char (&text)[N]) {
+    static_assert(N - 1 <= iec_text_capacity<P>::value,
+                  "VAR_IN_OUT CONSTANT STRING(n): the C++ backend passes a copy of n "
+                  "characters, and this literal is longer - declare the parameter "
+                  "at least as long as the literal");
+    P copy;
+    copy = text;
+    return copy;
+}
+
+/** A "..." literal: as a '...' one. */
+template <typename P, size_t N>
+inline P by_cref(const char16_t (&text)[N]) {
+    static_assert(N - 1 <= iec_text_capacity<P>::value,
+                  "VAR_IN_OUT CONSTANT WSTRING(n): the C++ backend passes a copy of n "
+                  "characters, and this literal is longer - declare the parameter "
+                  "at least as long as the literal");
+    P copy;
+    copy = text;
+    return copy;
+}
+
+/**
+ * A function block's VAR_IN_OUT CONSTANT (CODESYS "VAR_IN_OUT CONSTANT"): the
+ * caller's variable or constant, or the call's copy of a literal or of a
+ * string of another length, which the block reads and never writes. Laid out
+ * as InOut (the debugger reads `ref` at offset 0).
+ */
+template<typename V>
+class InOutConst {
+public:
+    using value_type = V;
+
+    InOutConst() noexcept : ref(nullptr) {}
+    InOutConst(const InOutConst& other) noexcept = default;
+    InOutConst& operator=(const InOutConst& other) noexcept = default;
+
+    void bind(const V& actual) noexcept { ref = &actual; }
+    void unbind() noexcept { ref = nullptr; }
+
+    /** As InOut::require: a call that leaves it out uses the stored binding. */
+    void require() const {
+        if (ref == nullptr) {
+#if STRUCPP_HAS_EXCEPTIONS
+            throw std::runtime_error("VAR_IN_OUT used before it was bound");
+#else
+            iec_runtime_fault(IecFault::NullReference, "VAR_IN_OUT not bound");
+#endif
+        }
+    }
+
+    const V& var() const noexcept { return *ref; }
+    operator const V&() const noexcept { return *ref; }
+    const V* operator&() const noexcept { return ref; }
+    template<typename I>
+    auto operator[](I i) const noexcept -> decltype((*std::declval<const V*>())[i]) { return (*ref)[i]; }
+
+    const V* ref;   ///< What the block reads; null while unbound
+};
+
 /** The declared type of an in-out member (`decltype(fb.IO)`). */
 template<typename IO>
 using inout_value_t = typename std::remove_reference<IO>::type::value_type;
@@ -731,12 +857,37 @@ inline void iec_inout_bind(InOut<V>& io, A& actual, InOutSlot<V, A>& slot) noexc
     io.bind(slot.copy);
 }
 
+/**
+ * A VAR_IN_OUT CONSTANT: bound to the actual when it is of the in-out's own
+ * type, else to the call's copy of it (by_cref: a literal, a constant, a
+ * string of another length). Nothing is copied back.
+ */
+template<typename V>
+inline void iec_inout_bind(InOutConst<V>& io, const V& actual, InOutSlot<V, V>&) noexcept {
+    io.bind(actual);
+}
+template<typename V, typename A>
+inline void iec_inout_bind(InOutConst<V>& io, const A& actual, InOutSlot<V, A>& slot) noexcept {
+    slot.copy = by_cref<V>(actual);
+    io.bind(slot.copy);
+}
+template<typename V>
+inline void iec_inout_back(InOutConst<V>&, const V&, InOutSlot<V, V>&) noexcept {}
+template<typename V, typename A>
+inline void iec_inout_back(InOutConst<V>& io, const A&, InOutSlot<V, A>&) noexcept {
+    io.unbind();
+}
+
 /** After the call: copy the call's copy back, and drop the binding to it. */
 template<typename V>
 inline void iec_inout_back(InOut<V>&, V&, InOutSlot<V, V>&) noexcept {}
 template<typename V, typename A>
 inline void iec_inout_back(InOut<V>& io, A& actual, InOutSlot<V, A>& slot) noexcept {
-    actual = slot.copy;
+    // A string the block did not change is left as it is: a longer one keeps
+    // its characters past the in-out's length (see iec_inout_changed).
+    V before;
+    before = actual;
+    if (iec_inout_changed(before, slot.copy, iec_is_text<V>())) actual = slot.copy;
     io.unbind();
 }
 
@@ -863,7 +1014,7 @@ private:
  * to the actual (truncated as an assignment is) at the end of the full
  * expression holding the call.
  */
-template <typename P, typename A>
+template <typename P, typename A, bool InOutCopy = false>
 class ByRefCopy {
 public:
     explicit ByRefCopy(A& actual) : actual_(&actual) { value_ = actual; }
@@ -875,7 +1026,14 @@ public:
     ByRefCopy& operator=(const ByRefCopy&) = delete;
     ByRefCopy& operator=(ByRefCopy&&) = delete;
     ~ByRefCopy() {
-        if (actual_ != nullptr) *actual_ = value_;
+        if (actual_ == nullptr) return;
+        if (InOutCopy) {
+            // An in-out: written back only when the callee changed it.
+            P before;
+            before = *actual_;
+            if (!iec_inout_changed(before, value_, iec_is_text<P>())) return;
+        }
+        *actual_ = value_;
     }
     operator P&() { return value_; }
 
@@ -896,5 +1054,22 @@ template <typename P, typename A,
 inline ByRefCopy<P, A> by_ref(A& actual) {
     return ByRefCopy<P, A>(actual);
 }
+
+/**
+ * A VAR_IN_OUT STRING(n) / WSTRING(n) argument. Of the parameter's own type it
+ * is bound as it is. A longer one (the analyzer refuses a shorter one, into
+ * which the callee could write n characters) is a copy of n characters,
+ * written back only when the callee changed it (iec_inout_changed).
+ */
+template <typename P>
+inline P& by_ref_inout(P& actual) {
+    return actual;
+}
+template <typename P, typename A,
+          typename = typename std::enable_if<!std::is_same<P, A>::value>::type>
+inline ByRefCopy<P, A, true> by_ref_inout(A& actual) {
+    return ByRefCopy<P, A, true>(actual);
+}
+
 
 } // namespace strucpp

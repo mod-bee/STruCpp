@@ -528,6 +528,10 @@ function buildMethodEntry(method: MethodDeclaration): LibraryMethodEntry {
               ...declaredNameOf(n, d.declaredNames?.[i]),
               ...attributesOf(d),
             };
+            // `VAR_IN_OUT CONSTANT` (CODESYS): the method only reads it.
+            if (blockType === "VAR_IN_OUT" && b.isConstant) {
+              entry.readOnly = true;
+            }
             if (blockType === "VAR_INPUT" && d.initialValue !== undefined) {
               const initial = parameterDefault(
                 d.initialValue,
@@ -594,6 +598,7 @@ function buildFBEntry(
     attributes?: ReadonlyArray<{ name: string; value?: string }>;
     varBlocks: Array<{
       blockType: string;
+      isConstant?: boolean;
       isRetain?: boolean;
       isNonRetain?: boolean;
       declarations: Array<{
@@ -624,6 +629,10 @@ function buildFBEntry(
             if (mangling !== undefined) {
               const cppName = mangledMemberName(n, d.type.name, mangling);
               if (cppName !== n) entry.cppName = cppName;
+            }
+            // `VAR_IN_OUT CONSTANT` (CODESYS): the block only reads it.
+            if (blockType === "VAR_IN_OUT" && b.isConstant === true) {
+              entry.readOnly = true;
             }
             // `VAR_INPUT RETAIN` / `VAR_OUTPUT RETAIN` (6.5.6): retained in
             // every instance, as a `VAR RETAIN` member is (serializeLocal).
@@ -1035,6 +1044,10 @@ function compileLibraryUnit(
                         : block.blockType === "VAR_IN_OUT"
                           ? "inout"
                           : "input",
+                    // `VAR_IN_OUT CONSTANT` (CODESYS): only read.
+                    ...(block.blockType === "VAR_IN_OUT" && block.isConstant
+                      ? { readOnly: true as const }
+                      : {}),
                     // Present ⇒ optional input (default supplied); absent ⇒
                     // mandatory. Preserved from user ST and CODESYS-imported ST.
                     ...(initialValue !== undefined ? { initialValue } : {}),

@@ -95,6 +95,9 @@ export interface ConstantSymbol extends BaseSymbol {
   kind: "constant";
   declaration: VarDeclaration;
   value?: unknown;
+  /** A `VAR_INPUT CONSTANT` or `VAR_IN_OUT CONSTANT` parameter: storage the
+   *  call gives, read-only in the body, not a value written into the code. */
+  parameter?: true;
 }
 
 /**

@@ -168,6 +168,8 @@ interface CallParam {
   name: string;
   kind: "VAR_INPUT" | "VAR_IN_OUT" | "VAR_OUTPUT";
   type: TypeShape;
+  /** A `VAR_IN_OUT CONSTANT` (CODESYS): read, never written, by the callee. */
+  constant?: boolean;
 }
 
 /** What codegen keeps about a library FB member's type. */
@@ -219,6 +221,8 @@ interface LibraryFunctionParam {
   arrayDimensions?: Array<{ start: number; end: number }>;
   elementTypeName?: string;
   elementMaxLength?: number | string;
+  /** On an in-out: `VAR_IN_OUT CONSTANT` (CODESYS), only read. */
+  readOnly?: true;
 }
 
 /** The declared type of a library function's parameter. */
@@ -920,6 +924,10 @@ export class CodeGenerator {
    *  mutations propagate to the caller's variable (true inout semantics). */
   private fbInoutParams: Map<string, Set<string>> = new Map();
 
+  /** UPPER(fbTypeName) → its `VAR_IN_OUT CONSTANT` parameters (CODESYS):
+   *  read, never written, by the block, so a call copies nothing back. */
+  private fbConstantInoutParams: Map<string, Set<string>> = new Map();
+
   /** Map of UPPER(fbTypeName) → every parameter name in declaration order, so
    *  an argument given without a name can be matched to the slot it fills. */
   private fbParamOrder: Map<string, string[]> = new Map();
@@ -1216,10 +1224,20 @@ export class CodeGenerator {
       name: string;
       inputNames: string[];
       inoutNames: string[];
+      constantInoutNames?: string[];
       fields: Array<LibraryField>;
     }>,
   ): void {
     for (const fb of fbs) {
+      if (
+        fb.constantInoutNames !== undefined &&
+        fb.constantInoutNames.length > 0
+      ) {
+        this.fbConstantInoutParams.set(
+          fb.name.toUpperCase(),
+          new Set(fb.constantInoutNames.map((n) => n.toUpperCase())),
+        );
+      }
       const fbUpper = fb.name.toUpperCase();
       this.knownFBTypes.add(fbUpper);
       if (fb.inputNames.length > 0) {
@@ -1322,6 +1340,9 @@ export class CodeGenerator {
             name: fb.name,
             inputNames: fb.inputs.map((i) => i.name),
             inoutNames: fb.inouts.map((i) => i.name),
+            constantInoutNames: fb.inouts
+              .filter((i) => i.readOnly === true)
+              .map((i) => i.name),
             fields: [
               ...fb.inputs.map(mapVar),
               ...fb.outputs.map(mapVar),
@@ -1631,6 +1652,19 @@ export class CodeGenerator {
             const isFb = this.knownFBTypes.has(decl.type.name.toUpperCase());
             for (const name of decl.names) {
               inoutNames.push(name.toUpperCase());
+              if (block.isConstant) {
+                let constants = this.fbConstantInoutParams.get(
+                  fb.name.toUpperCase(),
+                );
+                if (!constants) {
+                  constants = new Set();
+                  this.fbConstantInoutParams.set(
+                    fb.name.toUpperCase(),
+                    constants,
+                  );
+                }
+                constants.add(name.toUpperCase());
+              }
               if (isFb) {
                 let refs = this.fbRefInoutParams.get(fb.name.toUpperCase());
                 if (!refs) {
@@ -3716,7 +3750,8 @@ export class CodeGenerator {
             byRef
               ? `    ${tag}${cppType}* ${memberName} = nullptr;`
               : valueInout
-                ? `    strucpp::InOut<${tag}${cppType}> ${memberName};`
+                ? // A VAR_IN_OUT CONSTANT (CODESYS) is only read.
+                  `    strucpp::${block.isConstant ? "InOutConst" : "InOut"}<${tag}${cppType}> ${memberName};`
                 : `    ${tag}${cppType} ${memberName};`,
           );
           this.recordHeaderLineMapping(decl.sourceSpan.startLine, memberLine);
@@ -3959,8 +3994,9 @@ export class CodeGenerator {
               // (so inline ARRAY params emit Array1D<...>) but we still want
               // STRING/WSTRING maxLength dropped so any string size binds to
               // the &-reference — strip it on a shallow copy of the typeRef.
+              // A VAR_IN_OUT CONSTANT (CODESYS) is only read.
               params.push(
-                `${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}& ${pname}`,
+                `${block.isConstant ? "const " : ""}${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}& ${pname}`,
               );
             }
           }
@@ -4332,10 +4368,11 @@ export class CodeGenerator {
             // toParamTypeRef strips STRING/WSTRING maxLength so any
             // string size binds to the &-reference. An ARRAY [*] is a view,
             // reference-like itself, made from the caller's array.
+            // A VAR_IN_OUT CONSTANT (CODESYS) is only read.
             params.push(
               VLA_TYPE_NAME.test(decl.type.name)
                 ? `${this.mapTypeRefToCpp(decl.type)} ${name}`
-                : `${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}& ${name}`,
+                : `${block.isConstant ? "const " : ""}${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}& ${name}`,
             );
           }
         }
@@ -7703,9 +7740,25 @@ export class CodeGenerator {
       return code;
     }
     const upper = param.type.name.toUpperCase();
+    if (param.constant === true) {
+      // VAR_IN_OUT CONSTANT: the actual as it is when it is of the
+      // parameter's own type, else a copy of it (a literal, a constant, a
+      // string of another length) that lives until the end of the call's
+      // full expression; nothing is written back.
+      const cppType = this.mapTypeRefToCpp(
+        upper === "STRING" || upper === "WSTRING"
+          ? this.toParamTypeRef(param.type)
+          : param.type,
+      );
+      return `strucpp::by_cref<${cppType}>(${code})`;
+    }
     if (upper !== "STRING" && upper !== "WSTRING") return code;
     const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(param.type));
-    return `strucpp::by_ref<${cppType}>(${code})`;
+    // An in-out refuses a longer string, which a copy would cut short; an
+    // output is assigned to its variable (truncated, as an assignment is).
+    return param.kind === "VAR_IN_OUT"
+      ? `strucpp::by_ref_inout<${cppType}>(${code})`
+      : `strucpp::by_ref<${cppType}>(${code})`;
   }
 
   /** A function's parameters in declared order (a project function's, else a
@@ -7727,7 +7780,14 @@ export class CodeGenerator {
         }
         for (const d of block.declarations) {
           for (const name of d.names) {
-            params.push({ name: name.toUpperCase(), kind, type: d.type });
+            params.push({
+              name: name.toUpperCase(),
+              kind,
+              type: d.type,
+              ...(kind === "VAR_IN_OUT" && block.isConstant
+                ? { constant: true }
+                : {}),
+            });
           }
         }
       }
@@ -7743,6 +7803,9 @@ export class CodeGenerator {
             ? "VAR_IN_OUT"
             : "VAR_INPUT",
       type: libraryParamTypeRef(p),
+      ...(p.direction === "inout" && p.readOnly === true
+        ? { constant: true }
+        : {}),
     }));
   }
 
@@ -7765,7 +7828,14 @@ export class CodeGenerator {
       }
       for (const d of block.declarations) {
         for (const name of d.names) {
-          params.push({ name: name.toUpperCase(), kind, type: d.type });
+          params.push({
+            name: name.toUpperCase(),
+            kind,
+            type: d.type,
+            ...(kind === "VAR_IN_OUT" && block.isConstant
+              ? { constant: true }
+              : {}),
+          });
         }
       }
     }
@@ -9082,6 +9152,8 @@ export class CodeGenerator {
       blockType: string;
       defaultExpr?: string;
       typeRef?: TypeReference;
+      /** A `VAR_IN_OUT CONSTANT` (CODESYS). */
+      constant?: boolean;
     }> = [];
     for (const p of libraryParams ?? []) {
       const typeRef = libraryParamTypeRef(p);
@@ -9095,6 +9167,9 @@ export class CodeGenerator {
               ? "VAR_IN_OUT"
               : "VAR_INPUT",
         typeRef,
+        ...(p.direction === "inout" && p.readOnly === true
+          ? { constant: true }
+          : {}),
       };
       const initial =
         p.initialValue !== undefined
@@ -9122,6 +9197,9 @@ export class CodeGenerator {
               typeName: decl.type.name,
               blockType: block.blockType,
               typeRef: decl.type,
+              ...(block.blockType === "VAR_IN_OUT" && block.isConstant
+                ? { constant: true }
+                : {}),
             };
             if (decl.initialValue) {
               entry.defaultExpr = this.functionInputDefault(
@@ -9223,7 +9301,12 @@ export class CodeGenerator {
           param.typeRef &&
             (param.blockType === "VAR_IN_OUT" ||
               param.blockType === "VAR_OUTPUT")
-            ? { name: param.name, kind: param.blockType, type: param.typeRef }
+            ? {
+                name: param.name,
+                kind: param.blockType,
+                type: param.typeRef,
+                ...(param.constant === true ? { constant: true } : {}),
+              }
             : undefined,
           this.dereferenceArgument(
             param.blockType,
@@ -10302,6 +10385,10 @@ export class CodeGenerator {
     const valueInouts = fbTypeName
       ? this.valueInoutsOf(fbTypeName)
       : new Set<string>();
+    const constantInouts =
+      fbTypeName !== undefined
+        ? this.fbConstantInoutParams.get(fbTypeName.toUpperCase())
+        : undefined;
     const fbClass =
       fbTypeName !== undefined ? this.mapVarTypeToCpp(fbTypeName) : "";
 
@@ -10393,8 +10480,17 @@ export class CodeGenerator {
         this.emit(
           `${indent}strucpp::inout_value_t<decltype(${fbClass}::${member})> ${tmp};`,
         );
+        const value = this.generateArgumentValue(
+          paramName,
+          arg.value,
+          fbTypeName,
+        );
+        // A VAR_IN_OUT CONSTANT: by_cref refuses a literal or string longer
+        // than the in-out holds, which an assignment would cut short.
         this.emit(
-          `${indent}${tmp} = ${this.generateArgumentValue(paramName, arg.value, fbTypeName)};`,
+          constantInouts?.has(paramName.toUpperCase())
+            ? `${indent}${tmp} = strucpp::by_cref<strucpp::inout_value_t<decltype(${fbClass}::${member})>>(${value});`
+            : `${indent}${tmp} = ${value};`,
         );
         this.emit(`${indent}${instanceName}.${member}.bind(${tmp});`);
         copiedInouts.set(arg, tmp);
@@ -10492,10 +10588,14 @@ export class CodeGenerator {
           continue;
         }
         // A value in-out copied in is copied back from the call's copy, and
-        // its binding to that copy dropped: the copy ends with the call.
+        // its binding to that copy dropped: the copy ends with the call. A
+        // VAR_IN_OUT CONSTANT was only read: nothing goes back.
         const copy = copiedInouts.get(arg);
         if (copy !== undefined) {
-          if (!this.emitBitCapture(arg.value, copy, indent)) {
+          if (
+            !constantInouts?.has(upper) &&
+            !this.emitBitCapture(arg.value, copy, indent)
+          ) {
             this.emitCaptureToLvalue(arg.value, copy, indent);
           }
           this.emit(`${indent}${instanceName}.${member}.unbind();`);
