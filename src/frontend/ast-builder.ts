@@ -7,6 +7,7 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
+import { directAddressName, normaliseDirectAddress } from "./direct-address.js";
 import type { CstNode, IToken } from "chevrotain";
 import type {
   NamespaceScoped,
@@ -1947,8 +1948,8 @@ export class ASTBuilder {
   private buildVarDeclarationBody(node: CstNode): VarDeclaration {
     const children = node.children as CstChildren;
     // Variable names come from identifierOrKeyword subrule nodes (allows SET, ON, etc. as names)
-    const names = getAllIdentifierOrKeywordImages(children.identifierOrKeyword);
-    const declaredNames = getAllIdentifierOrKeywordDeclared(
+    let names = getAllIdentifierOrKeywordImages(children.identifierOrKeyword);
+    let declaredNames = getAllIdentifierOrKeywordDeclared(
       children.identifierOrKeyword,
     );
     const nameSpans = getAllIdentifierOrKeywordSpans(
@@ -2040,6 +2041,17 @@ export class ASTBuilder {
       }
     }
 
+    // `AT %IB12 : REAL;` without a name: the variable of the direct variable,
+    // the one `%IB12` in a body names (IEC 61131-3 6.5.5.3).
+    let anonymousAt = false;
+    if (names.length === 0 && addressKind === "direct" && address) {
+      const loc = normaliseDirectAddress(address);
+      const name = directAddressName(loc?.text ?? address.toUpperCase());
+      names = [name];
+      declaredNames = [name];
+      anonymousAt = true;
+    }
+
     // FB_Init arguments: `fb : FB_T(p := 1);` (CODESYS "Method: FB_Init").
     let initArguments: Argument[] | undefined;
     if (children.initLParen) {
@@ -2073,6 +2085,7 @@ export class ASTBuilder {
 
       ...(addressKind !== undefined ? { addressKind } : {}),
       ...(addressSpan !== undefined ? { addressSpan } : {}),
+      ...(anonymousAt ? { anonymousAt: true as const } : {}),
       ...(nameSpans.length > 0 ? { nameSpans } : {}),
       ...(edge !== undefined && edgeToken
         ? { edge, edgeSpan: tokenToSourceSpan(edgeToken) }

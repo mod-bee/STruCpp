@@ -432,6 +432,12 @@ export interface VarDeclaration extends ASTNode {
    */
   addressSpan?: SourceSpan;
   /**
+   * `AT %IB12 : REAL;` without a name (IEC 61131-3 6.5.5.3): the declaration
+   * gives the direct variable its type. Named `__DIRECT_<address>`, the name a
+   * direct variable written in a body resolves to.
+   */
+  anonymousAt?: true;
+  /**
    * Span of each declared name, positionally matching {@link names}, for the
    * same reason as {@link addressSpan}: the AST holds the folded-case name and
    * only the source holds the user's spelling.

@@ -30,6 +30,7 @@ import type {
 import { createDefaultSourceSpan } from "./ast.js";
 import { walkAST } from "../ast-utils.js";
 import type { CompileError } from "../types.js";
+import { directAddressName, normaliseDirectAddress } from "./direct-address.js";
 
 const SIZE_TYPE: Record<string, string> = {
   X: "BOOL",
@@ -48,19 +49,8 @@ const SAME_WIDTH: Record<string, string[]> = {
   L: ["LWORD", "LINT", "ULINT", "LREAL"],
 };
 
-/** `%I1.0` and `%IX1.0` are the same location; the size letter is written out. */
-function normalise(
-  address: string,
-): { text: string; size: string } | undefined {
-  const m = /^%([IQM])([XBWDL]?)(\d+(?:\.\d+)*)$/i.exec(address);
-  if (!m) return undefined;
-  const size = (m[2] || "X").toUpperCase();
-  return { text: `%${m[1]!.toUpperCase()}${size}${m[3]}`, size };
-}
-
-function hiddenName(text: string): string {
-  return `__DIRECT_${text.slice(1).replace(/\./g, "_")}`;
-}
+const normalise = normaliseDirectAddress;
+const hiddenName = directAddressName;
 
 export function lowerDirectAddresses(
   ast: CompilationUnit,
@@ -76,6 +66,10 @@ export function lowerDirectAddresses(
         if (d.addressKind !== "direct" || !d.address) continue;
         const loc = normalise(d.address);
         const typeName = d.type.name.toUpperCase();
+        if (loc && d.anonymousAt) {
+          found.set(loc.text, d);
+          continue;
+        }
         if (
           !loc ||
           d.type.arrayDimensions ||
@@ -87,6 +81,21 @@ export function lowerDirectAddresses(
       }
     return found;
   };
+  // IEC 61131-3 grammar: a global has a name (Global_Var_Spec); a located
+  // declaration without one is a program's VAR (Loc_Var_Decl).
+  for (const block of [
+    ...ast.globalVarBlocks,
+    ...ast.configurations.flatMap((c) => c.varBlocks),
+  ])
+    for (const d of block.declarations)
+      if (d.anonymousAt)
+        errors.push({
+          message: `A global needs a name: 'AT ${d.address} : ${d.type.name};' without one declares a variable of a program's VAR (IEC 61131-3 Global_Var_Spec, Loc_Var_Decl)`,
+          line: d.sourceSpan.startLine,
+          column: d.sourceSpan.startCol,
+          severity: "error",
+          ...(d.sourceSpan.file ? { file: d.sourceSpan.file } : {}),
+        } as CompileError);
   const topLevel = declaredAt(ast.globalVarBlocks);
   const configured = declaredAt(ast.configurations.flatMap((c) => c.varBlocks));
   const hidden = new Map<string, VarDeclaration>();

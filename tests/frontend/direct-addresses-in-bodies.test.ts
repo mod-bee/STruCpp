@@ -109,4 +109,31 @@ PROGRAM Main VAR f : FB; END_VAR f(); %QX0.0 := %IX0.1; END_PROGRAM\n${cfg}`;
       ).errors.join("\n"),
     ).toMatch(/Partial access shall not be used with a direct variable/);
   });
+  it("takes a located declaration without a name, which types the direct variable (6.5.5.3)", () => {
+    const r = analyze(
+      `PROGRAM Main VAR AT %IB12 : REAL; r : REAL; AT %Q1.0 : BOOL; END_VAR
+r := %IB12; %QX1.0 := r > 1.0; END_PROGRAM\n`,
+      { externalCodegen: true },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    expect(
+      r.ast!.programs[0]!.varBlocks.flatMap((b) =>
+        b.declarations
+          .filter((d) => d.anonymousAt)
+          .map((d) => `${d.names[0]} AT ${d.address} : ${d.type.name}`),
+      ),
+    ).toEqual([
+      "__DIRECT_IB12 AT %IB12 : REAL",
+      "__DIRECT_QX1_0 AT %Q1.0 : BOOL",
+    ]);
+    expect(r.ast!.globalVarBlocks).toEqual([]);
+  });
+  it("refuses a global without a name (Global_Var_Spec)", () => {
+    expect(
+      located(
+        `VAR_GLOBAL AT %MW0 : INT; END_VAR PROGRAM Main END_PROGRAM\n`,
+        true,
+      ).errors.join("\n"),
+    ).toMatch(/A global needs a name/);
+  });
 });

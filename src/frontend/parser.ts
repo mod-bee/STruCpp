@@ -624,9 +624,15 @@ export class STParser extends CstParser {
    * alias that reaches a real compile is still an error, and says so.
    */
   public varDeclaration = this.RULE("varDeclaration", () => {
-    this.AT_LEAST_ONE_SEP({
-      SEP: tokens.Comma,
-      DEF: () => this.SUBRULE(this.identifierOrKeyword),
+    // A located declaration may have no name: `AT %IB12 : REAL;` gives the
+    // direct variable a type (IEC 61131-3 6.5.5.3, grammar Loc_Var_Decl).
+    this.OPTION4({
+      GATE: () => this.LA(1).tokenType !== tokens.AT,
+      DEF: () =>
+        this.AT_LEAST_ONE_SEP({
+          SEP: tokens.Comma,
+          DEF: () => this.SUBRULE(this.identifierOrKeyword),
+        }),
     });
     this.OPTION(() => {
       this.CONSUME(tokens.AT);
