@@ -307,7 +307,18 @@ export function lowerNamespaces(unit: CompilationUnit): CompileError[] {
       case "TypeReference": {
         o.name = typeName(o.name as string, scope, span);
         if (typeof o.elementTypeName === "string") {
-          o.elementTypeName = typeName(o.elementTypeName, scope, span);
+          const written = o.elementTypeName;
+          const qualified = typeName(written, scope, span);
+          o.elementTypeName = qualified;
+          // An inline array is named after its element type (`__INLINE_ARRAY_<T>`), which the type checker reads
+          // back: it names the qualified type too.
+          const inline = "__INLINE_ARRAY_";
+          if (
+            typeof o.name === "string" &&
+            o.name.toUpperCase() === inline + written.toUpperCase()
+          ) {
+            o.name = inline + qualified;
+          }
         }
         break;
       }

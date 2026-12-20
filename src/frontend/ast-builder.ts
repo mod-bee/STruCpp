@@ -299,7 +299,7 @@ function getNodeStartOffset(node: CstNode): number {
 /**
  * Extract the identifier string from an identifierOrKeyword CST node.
  * The node contains either an Identifier token or one of the contextual keyword tokens
- * (SET, GET, ON, OVERRIDE, ABSTRACT, FINAL).
+ * (SET, GET, ON, OVERRIDE, ABSTRACT, FINAL, the operator words, NULL).
  */
 /** The token types an `identifierOrKeyword` node can hold, in check order. */
 const IDENTIFIER_OR_KEYWORD_TOKENS = [
@@ -315,6 +315,7 @@ const IDENTIFIER_OR_KEYWORD_TOKENS = [
   "XOR",
   "NOT",
   "MOD",
+  "NULL", // an enumeration member, e.g. CODESYS JSON Utilities' JSONType.NULL
 ] as const;
 
 /** The token an `identifierOrKeyword` node holds, or undefined if malformed. */

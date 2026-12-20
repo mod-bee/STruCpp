@@ -292,7 +292,10 @@ export function checkDeclarationNames(
     } else if (def.kind === "EnumDefinition") {
       const seen = new Set<string>();
       for (const member of def.members) {
-        keyword(member.name, "an enumerated value", member.sourceSpan);
+        // CODESYS takes NULL as a member's name: its own JSON Utilities library declares JSONType.NULL. A member is
+        // always told apart from the NULL literal, by its type's name (T.NULL) or by where it is declared.
+        if (member.name.toUpperCase() !== "NULL")
+          keyword(member.name, "an enumerated value", member.sourceSpan);
         const upper = member.name.toUpperCase();
         if (seen.has(upper)) {
           err(

@@ -539,6 +539,9 @@ export class STParser extends CstParser {
         { ALT: () => this.CONSUME(tokens.XOR) },
         { ALT: () => this.CONSUME(tokens.NOT) },
         { ALT: () => this.CONSUME(tokens.MOD) },
+        // CODESYS names enumeration members NULL (JSON Utilities' JSONType.NULL); as a value, NULL stays the
+        // literal: `literal` comes before a variable in primaryExpression.
+        { ALT: () => this.CONSUME(tokens.NULL) },
       ],
       IGNORE_AMBIGUITIES: true,
     });
@@ -1372,6 +1375,7 @@ export class STParser extends CstParser {
     tokens.XOR,
     tokens.NOT,
     tokens.MOD,
+    tokens.NULL,
   ];
 
   /**
