@@ -4169,6 +4169,8 @@ export class ASTBuilder {
       isOutput,
       value,
       ...(name !== undefined ? { name } : {}),
+      ...(children.NOT ? { negated: true } : {}),
+      ...(isOutput && !exprNode ? { blank: true } : {}),
     };
   }
 

@@ -1754,6 +1754,19 @@ export class CodeGenerator {
     this.codegenWarnings = [];
     this.tempVarCounter = 0;
     this.ast = ast; // Store AST for looking up program bodies
+    // `Q =>` with nothing after it (CODESYS) names an output and connects
+    // nothing: the analyzer has checked the name, so the call goes without it.
+    walkAST(ast, (node) => {
+      if (
+        node.kind === "FunctionCallExpression" ||
+        node.kind === "MethodCallExpression"
+      ) {
+        const call = node as FunctionCallExpression | MethodCallExpression;
+        if (call.arguments.some((a) => a.blank === true)) {
+          call.arguments = call.arguments.filter((a) => a.blank !== true);
+        }
+      }
+    });
 
     this.registerPouParameters(ast);
 
@@ -5901,17 +5914,23 @@ export class CodeGenerator {
             this.hasEnEno(stmt.call.arguments)
           ) {
             // Non-FB function call statement with EN/ENO
-            const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
-              stmt.call.arguments,
-            );
+            const { enExpr, enoVar, enoNegated, filteredArgs } =
+              this.extractEnEno(stmt.call.arguments);
             const modifiedCall: FunctionCallExpression = {
               ...stmt.call,
               arguments: filteredArgs,
             };
             const callExpr = this.generateFunctionCallExpression(modifiedCall);
-            this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-              this.emit(`${bi}${callExpr};`);
-            });
+            this.emitEnEnoWrapper(
+              indent,
+              enExpr,
+              enoVar,
+              (bi) => {
+                this.emit(`${bi}${callExpr};`);
+              },
+              null,
+              enoNegated,
+            );
           } else {
             this.emit(`${indent}${this.generateExpression(stmt.call)};`);
           }
@@ -6117,7 +6136,7 @@ export class CodeGenerator {
       stmt.value.kind === "FunctionCallExpression" &&
       this.hasEnEno(stmt.value.arguments)
     ) {
-      const { enExpr, enoVar, filteredArgs } = this.extractEnEno(
+      const { enExpr, enoVar, enoNegated, filteredArgs } = this.extractEnEno(
         stmt.value.arguments,
       );
       const target = globalRef ? "" : this.generateExpression(stmt.target);
@@ -6127,16 +6146,23 @@ export class CodeGenerator {
       };
       const callExpr = this.generateFunctionCallExpression(modifiedCall);
       const targetExpr = stmt.target;
-      this.emitEnEnoWrapper(indent, enExpr, enoVar, (bi) => {
-        if (!globalRef) {
-          this.emit(`${bi}${target} = ${callExpr};`);
-          return;
-        }
-        // The call runs before the target's lock is taken.
-        const tmp = `__gwv_${this.tempVarCounter++}`;
-        this.emit(`${bi}auto ${tmp} = ${callExpr};`);
-        this.emitCaptureToLvalue(targetExpr, tmp, bi);
-      });
+      this.emitEnEnoWrapper(
+        indent,
+        enExpr,
+        enoVar,
+        (bi) => {
+          if (!globalRef) {
+            this.emit(`${bi}${target} = ${callExpr};`);
+            return;
+          }
+          // The call runs before the target's lock is taken.
+          const tmp = `__gwv_${this.tempVarCounter++}`;
+          this.emit(`${bi}auto ${tmp} = ${callExpr};`);
+          this.emitCaptureToLvalue(targetExpr, tmp, bi);
+        },
+        null,
+        enoNegated,
+      );
       return;
     }
 
@@ -7568,7 +7594,11 @@ export class CodeGenerator {
   /** A function's VAR_OUTPUT argument: the bound variable's address (the
    *  parameter is a pointer, NULL when omitted); a VAR_INPUT's in the form
    *  it crosses the call. Anything else as it is. */
-  private outputArgument(param: CallParam | undefined, code: string): string {
+  private outputArgument(
+    param: CallParam | undefined,
+    code: string,
+    negated = false,
+  ): string {
     if (param?.kind === "VAR_INPUT") {
       // A function's STRING input goes as its text (methodInputPassing); an
       // elementary value converts to the payload parameter by itself.
@@ -7578,6 +7608,8 @@ export class CodeGenerator {
     }
     if (param?.kind !== "VAR_OUTPUT") return code;
     const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(param.type));
+    // NOT o => v: the callee writes a copy, stored negated into v after the call.
+    if (negated) return `strucpp::neg_out<${cppType}>(${code})`;
     return `strucpp::out_ptr<${cppType}>(${code})`;
   }
 
@@ -8621,6 +8653,7 @@ export class CodeGenerator {
               this.generateExpression(arg.value),
             ),
           ),
+          arg.negated === true,
         );
       if (arg.isOutput && arg.value.kind !== "VariableExpression") {
         this.codegenWarnings.push({
@@ -8954,7 +8987,7 @@ export class CodeGenerator {
     // (skip implicit EN/ENO — handled separately by EN/ENO codegen logic)
     const namedArgs = new Map<
       string,
-      { value: Expression; isOutput: boolean }
+      { value: Expression; isOutput: boolean; negated: boolean }
     >();
     const claimedSlots = new Set<string>();
     for (const arg of expr.arguments) {
@@ -8964,6 +8997,7 @@ export class CodeGenerator {
         namedArgs.set(upperName, {
           value: arg.value,
           isOutput: arg.isOutput,
+          negated: arg.negated === true,
         });
         claimedSlots.add(upperName);
 
@@ -9018,6 +9052,7 @@ export class CodeGenerator {
     const renderArg = (
       value: Expression,
       param: (typeof params)[number],
+      negated = false,
     ): string =>
       this.generateGenericArgument(generics, param.name, value) ??
       (param.typeRef !== undefined
@@ -9044,6 +9079,7 @@ export class CodeGenerator {
             this.generateExpression(value),
           ),
         ),
+        negated,
       );
 
     // Assign positional args to unclaimed parameter slots (in declaration order)
@@ -9068,7 +9104,7 @@ export class CodeGenerator {
       const param = params[i]!;
       const named = namedArgs.get(param.name);
       if (named !== undefined) {
-        result[i] = renderArg(named.value, param);
+        result[i] = renderArg(named.value, param, named.negated);
       }
     }
 
@@ -9847,10 +9883,12 @@ export class CodeGenerator {
   private extractEnEno(args: Argument[]): {
     enExpr: string | null;
     enoVar: string | null;
+    enoNegated: boolean;
     filteredArgs: Argument[];
   } {
     let enExpr: string | null = null;
     let enoVar: string | null = null;
+    let enoNegated = false;
     const filteredArgs: Argument[] = [];
 
     for (const arg of args) {
@@ -9859,12 +9897,13 @@ export class CodeGenerator {
         enExpr = this.generateExpression(arg.value);
       } else if (nameUpper === "ENO" && arg.isOutput) {
         enoVar = this.generateExpression(arg.value);
+        enoNegated = arg.negated === true; // NOT ENO => v (IEC 61131-3 Figure 10 c)
       } else {
         filteredArgs.push(arg);
       }
     }
 
-    return { enExpr, enoVar, filteredArgs };
+    return { enExpr, enoVar, enoNegated, filteredArgs };
   }
 
   /**
@@ -9899,13 +9938,14 @@ export class CodeGenerator {
     enoVar: string | null,
     emitBody: (bodyIndent: string) => void,
     instanceEnoTarget: string | null = null,
+    enoNegated = false,
   ): void {
-    const targets = [enoVar, instanceEnoTarget].filter(
-      (t): t is string => t !== null,
-    );
     const writeTargets = (atIndent: string, value: boolean): void => {
-      for (const t of targets) {
-        this.emit(`${atIndent}${t} = ${value};`);
+      if (enoVar !== null) {
+        this.emit(`${atIndent}${enoVar} = ${enoNegated ? !value : value};`);
+      }
+      if (instanceEnoTarget !== null) {
+        this.emit(`${atIndent}${instanceEnoTarget} = ${value};`);
       }
     };
 
@@ -10035,7 +10075,9 @@ export class CodeGenerator {
           : this.instanceBaseName(rawName);
 
     // Extract implicit EN/ENO parameters
-    const { enExpr, enoVar, filteredArgs } = this.extractEnEno(call.arguments);
+    const { enExpr, enoVar, enoNegated, filteredArgs } = this.extractEnEno(
+      call.arguments,
+    );
 
     // Resolve FB type for positional argument mapping
     const fbTypeName = this.getFBInvocationType(
@@ -10205,6 +10247,7 @@ export class CodeGenerator {
         this.emitPOUCallLine(instanceName, call.functionName, bi);
       },
       `${instanceName}.ENO`,
+      enoNegated,
     );
 
     for (const c of vlaGlobalCopies) {
@@ -10279,9 +10322,10 @@ export class CodeGenerator {
     // Capture output arguments (=> syntax), excluding ENO (already handled)
     for (const arg of filteredArgs) {
       if (arg.name && arg.isOutput) {
+        const member = `${instanceName}.${this.fbParamMemberName(arg.name, fbTypeName)}`;
         this.emitCaptureToLvalue(
           arg.value,
-          `${instanceName}.${this.fbParamMemberName(arg.name, fbTypeName)}`,
+          arg.negated === true ? `!(${member})` : member,
           indent,
         );
       }
@@ -10473,12 +10517,15 @@ export class CodeGenerator {
     }
     let enArg: Expression | undefined;
     let enoTarget: Expression | undefined;
+    let enoNeg = false;
     const args: Argument[] = [];
     for (const arg of call.arguments) {
       const n = arg.name?.toUpperCase();
       if (n === "EN" && !arg.isOutput) enArg = arg.value;
-      else if (n === "ENO" && arg.isOutput) enoTarget = arg.value;
-      else args.push(arg);
+      else if (n === "ENO" && arg.isOutput) {
+        enoTarget = arg.value;
+        enoNeg = arg.negated === true;
+      } else args.push(arg);
     }
 
     const value = (
@@ -10694,8 +10741,12 @@ export class CodeGenerator {
     // Values read out under the lock, stored to the caller's variables after.
     // A variable-length or function-block inout already wrote to the caller's
     // own storage, so it is not copied back.
-    const captures: Array<{ tmp: string; member: string; target: Expression }> =
-      [];
+    const captures: Array<{
+      tmp: string;
+      member: string;
+      target: Expression;
+      neg?: boolean;
+    }> = [];
     for (const arg of args) {
       if (settled.has(arg)) continue;
       let paramName: string | undefined;
@@ -10718,6 +10769,7 @@ export class CodeGenerator {
         tmp: `__gfo${this.tempVarCounter++}`,
         member: this.fbParamMemberName(paramName, fbTypeName),
         target: arg.value,
+        neg: arg.isOutput && arg.negated === true,
       });
     }
     if (enoTarget !== undefined) {
@@ -10725,6 +10777,7 @@ export class CodeGenerator {
         tmp: `__gfo${this.tempVarCounter++}`,
         member: "ENO",
         target: enoTarget,
+        neg: enoNeg,
       });
     }
     for (const c of captures) {
@@ -10774,7 +10827,11 @@ export class CodeGenerator {
       );
     }
     for (const c of captures) {
-      this.emitCaptureToLvalue(c.target, c.tmp, indent);
+      this.emitCaptureToLvalue(
+        c.target,
+        c.neg === true ? `!(${c.tmp})` : c.tmp,
+        indent,
+      );
     }
     for (const c of copiedBack) {
       if (!this.emitBitCapture(c.target, c.tmp, indent)) {

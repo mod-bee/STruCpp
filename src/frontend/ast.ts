@@ -957,6 +957,10 @@ export interface Argument extends ASTNode {
   kind: "Argument";
   name?: string;
   isOutput: boolean;
+  /** NOT Q => out: the output negated before it is stored (IEC 61131-3 Table 19 8b) */
+  negated?: boolean;
+  /** Q => with nothing after it (CODESYS): the output named but not connected */
+  blank?: boolean;
   value: Expression;
 }
 

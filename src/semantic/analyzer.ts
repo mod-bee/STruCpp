@@ -2661,6 +2661,15 @@ export class SemanticAnalyzer {
         }
         continue;
       }
+      if (
+        arg.negated === true &&
+        target.kind === "output" &&
+        target.type.toUpperCase() !== "BOOL"
+      ) {
+        report(
+          `'NOT ${name} =>': ${name} is ${target.type}, and only a BOOL output is negated (IEC 61131-3 6.6.1.4.3 rule 9: negation of Boolean signals)`,
+        );
+      }
       if (target.kind === "input" && arg.isOutput) {
         report(
           `'${name}' is an input of ${callee.what}: assign it with ':=', not '=>'`,
@@ -4579,7 +4588,7 @@ export class SemanticAnalyzer {
           }
         }
       } else if (isEnoArgument(arg)) {
-        if (!this.isLValue(arg.value)) {
+        if (arg.blank !== true && !this.isLValue(arg.value)) {
           this.addError(
             "'ENO' output must be bound to a variable",
             arg.value.sourceSpan.startLine,

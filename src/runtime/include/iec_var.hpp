@@ -781,6 +781,30 @@ inline P* out_ptr(P& actual) {
 }
 
 /**
+ * A negated output, NOT o => v (IEC 61131-3 Table 19 8b, Figure 10 c): the
+ * callee writes this copy, and at the end of the full expression, after the
+ * call, v takes its negation. A BOOL only: negation is of Boolean signals.
+ */
+template <typename P>
+class NegOut {
+public:
+    explicit NegOut(P& actual) : actual_(actual), value_() {}
+    NegOut(const NegOut&) = delete;
+    NegOut& operator=(const NegOut&) = delete;
+    ~NegOut() { actual_ = !static_cast<bool>(value_); }
+    operator P*() noexcept { return &value_; }
+
+private:
+    P& actual_;
+    P value_;
+};
+
+template <typename P>
+inline NegOut<P> neg_out(P& actual) {
+    return NegOut<P>(actual);
+}
+
+/**
  * Builds a default T in `buf`: out of line, so the construction code exists
  * once per output type in the program, not inline at each output of each
  * method (OutSlot's slow path, taken only for an omitted output).

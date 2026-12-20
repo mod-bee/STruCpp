@@ -10,6 +10,7 @@
 import {
   CstParser,
   CstNode,
+  EMPTY_ALT,
   EOF,
   type IToken,
   type TokenType,
@@ -2362,15 +2363,48 @@ export class STParser extends CstParser {
   /**
    * Single argument (positional or named)
    */
+  // Param_Assign (IEC 61131-3 Annex A): ( Variable_Name ':=' )? Expression, or
+  // 'NOT'? Variable_Name '=>' Variable (a negated output, Table 19 8b: NOT Q => out).
+  // CODESYS: "The position on the right side of the operator can also be blank" (Q =>).
   public argument = this.RULE("argument", () => {
-    this.OPTION(() => {
-      this.SUBRULE(this.identifierOrKeyword);
-      this.OR([
-        { ALT: () => this.CONSUME(tokens.Assign) },
-        { ALT: () => this.CONSUME(tokens.OutputAssign) },
-      ]);
-    });
-    this.SUBRULE(this.expression);
+    let output = false;
+    this.OR([
+      {
+        GATE: () =>
+          this.LA(1).tokenType === tokens.NOT &&
+          this.LA(3).tokenType === tokens.OutputAssign,
+        ALT: () => {
+          this.CONSUME(tokens.NOT);
+          this.SUBRULE(this.identifierOrKeyword);
+          this.CONSUME(tokens.OutputAssign);
+          output = true;
+        },
+      },
+      {
+        ALT: () => {
+          this.OPTION(() => {
+            this.SUBRULE2(this.identifierOrKeyword);
+            this.OR2([
+              { ALT: () => this.CONSUME(tokens.Assign) },
+              {
+                ALT: () => {
+                  this.CONSUME2(tokens.OutputAssign);
+                  output = true;
+                },
+              },
+            ]);
+          });
+        },
+      },
+    ]);
+    const blank = () =>
+      output &&
+      (this.LA(1).tokenType === tokens.Comma ||
+        this.LA(1).tokenType === tokens.RParen);
+    this.OR3([
+      { GATE: () => !blank(), ALT: () => this.SUBRULE(this.expression) },
+      { GATE: blank, ALT: EMPTY_ALT() },
+    ]);
   });
 
   /**
