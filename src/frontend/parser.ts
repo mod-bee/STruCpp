@@ -74,6 +74,10 @@ export class STParser extends CstParser {
             GATE: () => this.LA(1).tokenType === tokens.FUNCTION_BLOCK,
           },
           {
+            ALT: () => this.SUBRULE(this.classDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.CLASS,
+          },
+          {
             ALT: () => this.SUBRULE(this.interfaceDeclaration),
             GATE: () => this.LA(1).tokenType === tokens.INTERFACE,
           },
@@ -142,6 +146,10 @@ export class STParser extends CstParser {
           {
             ALT: () => this.SUBRULE(this.functionBlockDeclaration),
             GATE: () => this.LA(1).tokenType === tokens.FUNCTION_BLOCK,
+          },
+          {
+            ALT: () => this.SUBRULE(this.classDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.CLASS,
           },
           {
             ALT: () => this.SUBRULE(this.interfaceDeclaration),
@@ -290,6 +298,65 @@ export class STParser extends CstParser {
     },
   );
 
+  public classDeclaration = this.RULE("classDeclaration", () => {
+    // IEC 61131-3 Annex A Class_Decl, 6.6.5.2: "The keywords FUNCTION_BLOCK
+    // and END_FUNCTION_BLOCK are replaced by CLASS and END_CLASS
+    // respectively". A body and properties are parsed as in a function
+    // block so that the semantic checks can say why a class has neither.
+    this.CONSUME(tokens.CLASS);
+    // Optional ABSTRACT and/or FINAL modifier (semantic analysis catches contradictions)
+    this.OPTION(() => {
+      this.CONSUME(tokens.ABSTRACT);
+    });
+    this.OPTION6(() => {
+      this.CONSUME(tokens.FINAL);
+    });
+    this.SUBRULE(this.identifierOrKeyword);
+    // Optional EXTENDS clause
+    // (qualified names: a block or interface of a namespace, IEC 61131-3 6.9)
+    this.OPTION2(() => {
+      this.CONSUME(tokens.EXTENDS);
+      this.SUBRULE(this.qualifiedIdentifier, { LABEL: "extendsName" });
+    });
+    // Optional IMPLEMENTS clause
+    this.OPTION3(() => {
+      this.CONSUME(tokens.IMPLEMENTS);
+      this.AT_LEAST_ONE_SEP({
+        SEP: tokens.Comma,
+        DEF: () =>
+          this.SUBRULE2(this.qualifiedIdentifier, {
+            LABEL: "implementsName",
+          }),
+      });
+    });
+    this.MANY2(() => this.SUBRULE(this.usingDirective));
+    // VAR blocks, methods, properties interleaved (before body)
+    this.MANY(() => {
+      this.OR2({
+        DEF: [
+          {
+            ALT: () => this.SUBRULE(this.varBlock),
+            GATE: () => this.isVarBlockAhead(),
+          },
+          {
+            ALT: () => this.SUBRULE(this.methodDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.METHOD,
+          },
+          {
+            ALT: () => this.SUBRULE(this.propertyDeclaration),
+            GATE: () => this.LA(1).tokenType === tokens.PROPERTY,
+          },
+        ],
+        IGNORE_AMBIGUITIES: true,
+      });
+    });
+    // Optional body statements (the FB's operator() body)
+    this.OPTION4(() => {
+      this.SUBRULE(this.statementList);
+    });
+    this.CONSUME(tokens.END_CLASS);
+  });
+
   // ==========================================================================
   // OOP Extensions (IEC 61131-3 Edition 3)
   // ==========================================================================
@@ -362,7 +429,10 @@ export class STParser extends CstParser {
     // Optional visibility modifier
     this.OPTION({
       GATE: () =>
-        this.LA(1).tokenType !== tokens.Identifier || this.isInternalAhead(),
+        this.LA(1).tokenType === tokens.PUBLIC ||
+        this.LA(1).tokenType === tokens.PRIVATE ||
+        this.LA(1).tokenType === tokens.PROTECTED ||
+        this.isInternalAhead(),
       DEF: () => {
         this.OR({
           DEF: [
@@ -401,7 +471,13 @@ export class STParser extends CstParser {
         IGNORE_AMBIGUITIES: true,
       });
     });
-    this.CONSUME(tokens.Identifier);
+    // The name: GET and SET name a property's accessors only, so a method may
+    // be called Get or Set (CODESYS reserves neither).
+    this.OR3([
+      { ALT: () => this.CONSUME(tokens.Identifier, { LABEL: "methodName" }) },
+      { ALT: () => this.CONSUME(tokens.GET, { LABEL: "methodName" }) },
+      { ALT: () => this.CONSUME(tokens.SET, { LABEL: "methodName" }) },
+    ]);
     // Optional return type
     this.OPTION3(() => {
       this.CONSUME(tokens.Colon);

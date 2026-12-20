@@ -37,6 +37,7 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   programDeclaration: "parsing a PROGRAM declaration",
   functionDeclaration: "parsing a FUNCTION declaration",
   functionBlockDeclaration: "parsing a FUNCTION_BLOCK declaration",
+  classDeclaration: "parsing a CLASS declaration",
   interfaceDeclaration: "parsing an INTERFACE declaration",
   methodDeclaration: "parsing a METHOD declaration",
   propertyDeclaration: "parsing a PROPERTY declaration",

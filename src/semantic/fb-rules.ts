@@ -28,7 +28,7 @@ import type {
   VariableExpression,
   Visibility,
 } from "../frontend/ast.js";
-import { walkAST } from "../ast-utils.js";
+import { blockKeyword, walkAST } from "../ast-utils.js";
 import type { SourceSpan } from "../types.js";
 import { fbInterfaces, interfacePrototypes } from "./interface-utils.js";
 
@@ -62,6 +62,8 @@ interface BodyContext {
   types: Map<string, string>;
   /** The program whose body this is, upper case. */
   program?: string;
+  /** The namespace the body is declared in, outermost first (absent: the global namespace). */
+  namespace?: string[];
 }
 
 const LOOPS = new Set(["ForStatement", "WhileStatement", "RepeatStatement"]);
@@ -164,6 +166,32 @@ class Family {
   }
 }
 
+/**
+ * Whether code in namespace `from` reaches an INTERNAL member of `owner`:
+ * "only accessible from within the NAMESPACE, in which the class is declared"
+ * (IEC 61131-3 6.6.5.9, 6.6.5.10), a namespace nested in it included. A
+ * library is a namespace of its own (CODESYS "Visibility Control": INTERNAL
+ * is "limited to the namespace (library)"), so its INTERNAL members are out
+ * of reach of a program.
+ */
+function internalReach(
+  family: Family,
+  owner: FunctionBlockDeclaration,
+  from: readonly string[] | undefined,
+): boolean {
+  if (family.fromLibrary.has(owner)) return false;
+  const own = (owner.declaredIn ?? []).map((n) => n.toUpperCase());
+  const at = (from ?? []).map((n) => n.toUpperCase());
+  return own.every((n, i) => at[i] === n);
+}
+
+/** A block's name as written, `N.FB` for one of a namespace, for messages. */
+function shown(fb: FunctionBlockDeclaration): string {
+  // A block of a namespace is lowered to N__C; an IEC identifier never holds
+  // two underscores in a row (6.1.2), so the dotted name is unambiguous.
+  return fb.name.split("__").join(".");
+}
+
 function addNames(map: Map<string, string>, blocks: readonly VarBlock[]): void {
   for (const block of blocks) {
     for (const decl of block.declarations) {
@@ -210,6 +238,7 @@ function bodies(
       own: ownNames(prog.varBlocks),
       types,
       program: prog.name.toUpperCase(),
+      ...(prog.declaredIn ? { namespace: prog.declaredIn } : {}),
     });
   }
   for (const func of ast.functions) {
@@ -220,18 +249,21 @@ function bodies(
       stmts: func.body,
       own: ownNames(func.varBlocks),
       types,
+      ...(func.declaredIn ? { namespace: func.declaredIn } : {}),
     });
   }
   for (const fb of ast.functionBlocks) {
     const fbTypes = named();
     for (const owner of family.lineage(fb).reverse())
       addNames(fbTypes, owner.varBlocks);
+    const ns = fb.declaredIn ? { namespace: fb.declaredIn } : {};
     out.push({
       pou: "body",
       fb,
       stmts: fb.body,
       own: ownNames(fb.varBlocks),
       types: fbTypes,
+      ...ns,
     });
     for (const method of fb.methods) {
       const types = new Map(fbTypes);
@@ -243,6 +275,7 @@ function bodies(
         stmts: method.body,
         own: ownNames(method.varBlocks),
         types,
+        ...ns,
       });
     }
     for (const prop of fb.properties) {
@@ -254,6 +287,7 @@ function bodies(
             stmts,
             own: new Map(),
             types: fbTypes,
+            ...ns,
           });
         }
       }
@@ -325,10 +359,233 @@ export function checkFunctionBlockRules(
   const contexts = bodies(ast, family, programsByName);
 
   checkSectionQualifiers(ast, err);
+  checkExtendsCycles(ast, family, err);
+  checkClasses(ast, family, contexts, err);
+  checkInstanceInitializers(ast, family, err);
   checkDeclarations(ast, family, isFunctionBlockType, err);
   checkSuper(contexts, err);
   checkMemberAccess(contexts, family, err);
   return errors;
+}
+
+/**
+ * "The derived class is derived from its own base class, whether directly or
+ * indirectly, i.e. recursion is not permitted" (IEC 61131-3 6.6.5.5.5 rule 3;
+ * a function block's inheritance "is like the inheritance of classes",
+ * 6.6.7.2.8).
+ */
+function checkExtendsCycles(
+  ast: CompilationUnit,
+  family: Family,
+  err: (message: string, span: SourceSpan) => void,
+): void {
+  for (const fb of ast.functionBlocks) {
+    const seen = new Set<FunctionBlockDeclaration>([fb]);
+    let current = family.get(fb.extends);
+    while (current !== undefined) {
+      if (current === fb) {
+        err(
+          `${blockKeyword(fb)} '${fb.name}' is its own base, directly or indirectly: recursion is not permitted (IEC 61131-3 6.6.5.5.5 rule 3)`,
+          fb.sourceSpan,
+        );
+        break;
+      }
+      if (seen.has(current)) break; // a cycle further up, reported there
+      seen.add(current);
+      current = family.get(current.extends);
+    }
+  }
+}
+
+/**
+ * What makes a CLASS other than a function block (IEC 61131-3 6.6.5.2):
+ * "Variables are only declared in the VAR section. The sections VAR_INPUT,
+ * VAR_OUTPUT, VAR_IN_OUT, and VAR_TEMP are not allowed" (VAR_EXTERNAL is
+ * Table 48 4a 4b); "A class has no body. A class may define only methods";
+ * "A call of an instance of a class is not possible. Only the methods of a
+ * class can be called"; and a class extends a class only (Table 48 6: "NOTE:
+ * no inheritance from FB").
+ */
+function checkClasses(
+  ast: CompilationUnit,
+  family: Family,
+  contexts: readonly BodyContext[],
+  err: (message: string, span: SourceSpan) => void,
+): void {
+  for (const cls of ast.functionBlocks) {
+    if (cls.isClass !== true) continue;
+    for (const block of cls.varBlocks) {
+      if (block.blockType === "VAR" || block.blockType === "VAR_EXTERNAL")
+        continue;
+      err(
+        `CLASS '${cls.name}' declares variables in VAR and VAR_EXTERNAL sections only, not in ${block.blockType} (IEC 61131-3 6.6.5.2)`,
+        block.sourceSpan,
+      );
+    }
+    const first = cls.body[0];
+    if (first !== undefined) {
+      err(
+        `CLASS '${cls.name}' has no body: a class defines only methods (IEC 61131-3 6.6.5.2)`,
+        first.sourceSpan,
+      );
+    }
+    for (const prop of cls.properties) {
+      err(
+        `CLASS '${cls.name}' defines only methods, not the property '${prop.name}' (IEC 61131-3 6.6.5.2)`,
+        prop.sourceSpan,
+      );
+    }
+    const base = family.get(cls.extends);
+    if (base !== undefined && base.isClass !== true) {
+      err(
+        `CLASS '${cls.name}' extends a class only, not the FUNCTION_BLOCK '${base.name}' (IEC 61131-3 Table 48 6)`,
+        cls.sourceSpan,
+      );
+    }
+  }
+
+  // No call of a class instance, in any body.
+  const globals = new Map<string, string>();
+  addNames(globals, ast.globalVarBlocks);
+  for (const ctx of contexts) {
+    const typeOf = (name: string): string | undefined =>
+      ctx.types.get(name) ?? globals.get(name);
+    for (const stmt of ctx.stmts) {
+      walkAST(stmt, (n) => {
+        if (n.kind !== "FunctionCallExpression") return;
+        const call = n as FunctionCallExpression;
+        const parts = call.functionName.toUpperCase().split(".");
+        const head = parts[0] ?? "";
+        let target: FunctionBlockDeclaration | undefined =
+          head === "THIS"
+            ? ctx.fb
+            : head === "SUPER"
+              ? family.get(ctx.fb?.extends)
+              : family.get(typeOf(head));
+        if (head === "THIS" || head === "SUPER") {
+          // THIS() and SUPER() are the body calls checkSuper reports.
+          if (parts.length === 1) return;
+        }
+        for (const member of parts.slice(1)) {
+          if (target === undefined) return;
+          const hit = family.findVar(target, member);
+          // a method call (`inst.M()`) is no instance call
+          if (hit === undefined) return;
+          target = family.get(
+            hit.decl.type.arrayDimensions !== undefined
+              ? hit.decl.type.elementTypeName
+              : hit.decl.type.name,
+          );
+        }
+        if (target?.isClass === true) {
+          err(
+            `'${call.functionName}' is an instance of CLASS '${target.name}': a class instance is not called, only its methods are (IEC 61131-3 6.6.5.2)`,
+            call.sourceSpan,
+          );
+        }
+      });
+    }
+  }
+}
+
+/**
+ * The initialization list of a function block or class instance names "the
+ * inputs, outputs or public variables of the function block instance"
+ * (IEC 61131-3 6.6.3.3, Table 41 2) and "the public variables of the class
+ * instance" (6.6.5.3, Table 49 2): a variable the declaring POU could not
+ * reach as `instance.name` has no initial value there either.
+ */
+function checkInstanceInitializers(
+  ast: CompilationUnit,
+  family: Family,
+  err: (message: string, span: SourceSpan) => void,
+): void {
+  const reachable = (
+    caller: FunctionBlockDeclaration | undefined,
+    hit: DeclaredVar,
+    from: readonly string[] | undefined,
+  ): boolean => {
+    const t = hit.block.blockType;
+    if (t === "VAR_INPUT" || t === "VAR_OUTPUT") return true;
+    if (t !== "VAR") return false;
+    const access = hit.block.access ?? "PROTECTED";
+    if (access === "PUBLIC") return true;
+    if (access === "INTERNAL") return internalReach(family, hit.owner, from);
+    if (caller === undefined) return false;
+    if (access === "PRIVATE") return caller === hit.owner;
+    return family.isOrDerives(caller, hit.owner);
+  };
+  const visit = (
+    caller: FunctionBlockDeclaration | undefined,
+    from: readonly string[] | undefined,
+    typeName: string | undefined,
+    init: Expression | undefined,
+    depth: number,
+  ): void => {
+    if (init === undefined || depth > 16) return;
+    if (init.kind === "ArrayLiteralExpression") {
+      for (const e of init.elements)
+        visit(caller, from, typeName, e, depth + 1);
+      return;
+    }
+    if (init.kind !== "StructInitializerExpression") return;
+    const target = family.get(typeName);
+    if (target === undefined || family.fromLibrary.has(target)) return;
+    for (const element of init.elements) {
+      const hit = family.findVar(target, element.name);
+      if (hit === undefined) continue; // an unknown name is reported elsewhere
+      if (reachable(caller, hit, from)) {
+        visit(
+          caller,
+          from,
+          hit.decl.type.arrayDimensions !== undefined
+            ? hit.decl.type.elementTypeName
+            : hit.decl.type.name,
+          element.value,
+          depth + 1,
+        );
+        continue;
+      }
+      const what =
+        hit.block.blockType === "VAR"
+          ? `a ${hit.block.access ?? "PROTECTED"}${hit.block.access === undefined ? " (the default)" : ""} variable`
+          : `a ${hit.block.blockType} variable`;
+      err(
+        `'${element.name}' is ${what} of ${blockKeyword(hit.owner)} '${hit.owner.name}': an instance's initialization list gives initial values to its inputs, outputs and public variables only (IEC 61131-3 6.6.3.3, 6.6.5.3)`,
+        element.sourceSpan,
+      );
+    }
+  };
+  const visitBlocks = (
+    caller: FunctionBlockDeclaration | undefined,
+    from: readonly string[] | undefined,
+    blocks: readonly VarBlock[],
+  ): void => {
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        if ((decl.type.referenceKind ?? "none") !== "none") continue;
+        visit(
+          caller,
+          from,
+          decl.type.arrayDimensions !== undefined
+            ? decl.type.elementTypeName
+            : decl.type.name,
+          decl.initialValue,
+          0,
+        );
+      }
+    }
+  };
+  for (const prog of ast.programs)
+    visitBlocks(undefined, prog.declaredIn, prog.varBlocks);
+  for (const func of ast.functions)
+    visitBlocks(undefined, func.declaredIn, func.varBlocks);
+  for (const fb of ast.functionBlocks) {
+    visitBlocks(fb, fb.declaredIn, fb.varBlocks);
+    for (const m of fb.methods) visitBlocks(fb, fb.declaredIn, m.varBlocks);
+  }
+  for (const block of ast.globalVarBlocks)
+    visitBlocks(undefined, block.declaredIn, [block]);
 }
 
 /** Access specifiers and edge qualifiers on declarations. */
@@ -348,7 +605,7 @@ function checkSectionQualifiers(
       if (block.access !== undefined) {
         if (block.blockType !== "VAR" || !fbBlocks.has(block)) {
           err(
-            `Access specifier ${accessName(block.access)} is allowed only on a VAR section of a FUNCTION_BLOCK, not on ${block.blockType}` +
+            `Access specifier ${accessName(block.access)} is allowed only on a VAR section of a FUNCTION_BLOCK or CLASS, not on ${block.blockType}` +
               (where === "fb" ? "" : ` of a ${where.toUpperCase()}`) +
               ` (IEC 61131-3 6.6.5.10, 6.6.7.2.6)`,
             block.sourceSpan,
@@ -496,12 +753,12 @@ function checkDeclarations(
       }
       if (
         base.visibility === "INTERNAL" &&
-        family.fromLibrary.has(inherited.owner)
+        !internalReach(family, inherited.owner, fb.declaredIn)
       ) {
-        // INTERNAL is the library's namespace (6.6.5.9): outside it, the
-        // method is not inherited, and one of its name would take its place.
+        // 6.6.5.5.2 rule 1: "INTERNAL methods are not inherited outside the
+        // namespace", and one of its name would take its place.
         err(
-          `Method '${method.name}' in '${fb.name}' cannot override INTERNAL method '${method.name}' of '${inherited.owner.name.toUpperCase()}' from outside its library.`,
+          `Method '${method.name}' in '${fb.name}' cannot override INTERNAL method '${method.name}' of '${inherited.owner.name.toUpperCase()}' from outside its namespace (IEC 61131-3 6.6.5.5.2 rule 1).`,
           method.sourceSpan,
         );
         continue;
@@ -535,7 +792,7 @@ function checkDeclarations(
         if (reported.has(key)) continue;
         reported.add(key);
         err(
-          `FUNCTION_BLOCK '${fb.name}' does not implement ABSTRACT method '${m.name}' of '${base.name}' (IEC 61131-3 6.6.5.8.2)`,
+          `${blockKeyword(fb)} '${fb.name}' does not implement ABSTRACT method '${m.name}' of '${base.name}' (IEC 61131-3 6.6.5.8.2)`,
           fb.sourceSpan,
         );
       }
@@ -552,7 +809,7 @@ function checkDeclarations(
         if (reported.has(key)) continue;
         reported.add(key);
         err(
-          `FUNCTION_BLOCK '${fb.name}' does not implement method '${proto.method.name}' of INTERFACE '${proto.owner}', which it inherits (IEC 61131-3 6.6.5.8.3)`,
+          `${blockKeyword(fb)} '${fb.name}' does not implement method '${proto.method.name}' of INTERFACE '${proto.owner}', which it inherits (IEC 61131-3 6.6.5.8.3)`,
           fb.sourceSpan,
         );
       }
@@ -631,11 +888,10 @@ function checkMemberAccess(
     caller: FunctionBlockDeclaration | undefined,
     owner: FunctionBlockDeclaration,
     access: Visibility | undefined,
+    from: readonly string[] | undefined,
   ): boolean => {
     if (access === undefined || access === "PUBLIC") return true;
-    // One namespace: the compilation unit, or a library for its own blocks
-    // (IEC 61131-3 6.6.5.9): a library block's INTERNAL member is outside.
-    if (access === "INTERNAL") return !family.fromLibrary.has(owner);
+    if (access === "INTERNAL") return internalReach(family, owner, from);
     if (!caller) return false;
     if (access === "PRIVATE") return caller === owner;
     return family.isOrDerives(caller, owner);
@@ -688,12 +944,12 @@ function checkMemberAccess(
       const access = hit.block.access ?? "PROTECTED";
       if (
         hit.block.blockType === "VAR" &&
-        !allowed(caller, hit.owner, access) &&
+        !allowed(caller, hit.owner, access, ctx.namespace) &&
         // a program's own variables by its own name, in its body
         hit.owner.name.toUpperCase() !== ctx.program
       ) {
         err(
-          `'${name}' is a ${access}${hit.block.access === undefined ? " (the default)" : ""} variable of '${hit.owner.name}' and cannot be accessed from ${caller ? `'${caller.name}'` : "here"} (IEC 61131-3 6.6.5.10)`,
+          `'${name}' is ${access === "INTERNAL" ? "an" : "a"} ${access}${hit.block.access === undefined ? " (the default)" : ""} variable of '${shown(hit.owner)}' and cannot be accessed from ${caller ? `'${caller.name}'` : "here"} (IEC 61131-3 6.6.5.10)`,
           span,
         );
       }
@@ -743,15 +999,20 @@ function checkMemberAccess(
                 : family.findProperty(target, field);
               if (
                 found !== undefined &&
-                !allowed(caller, found.owner, found.prop.visibility)
+                !allowed(
+                  caller,
+                  found.owner,
+                  found.prop.visibility,
+                  ctx.namespace,
+                )
               ) {
                 const name = found.prop.name.toUpperCase();
-                const owner = found.owner.name.toUpperCase();
+                const owner = shown(found.owner).toUpperCase();
                 err(
                   found.prop.visibility === "PRIVATE"
                     ? `Cannot access PRIVATE property '${name}' of '${owner}' from outside '${owner}'.`
                     : found.prop.visibility === "INTERNAL"
-                      ? `Cannot access INTERNAL property '${name}' of '${owner}' from outside its library.`
+                      ? `Cannot access INTERNAL property '${name}' of '${owner}' from outside its namespace (IEC 61131-3 6.6.5.9).`
                       : `Cannot access PROTECTED property '${name}' of '${owner}' from '${caller ? caller.name.toUpperCase() : "PROGRAM"}'.`,
                   v.sourceSpan,
                 );
@@ -860,15 +1121,18 @@ function checkMemberAccess(
           viaOther &&
           caller !== undefined &&
           !family.isOrDerives(target, caller);
-        if (!protectedViaBase && allowed(caller, owner, method.visibility)) {
+        if (
+          !protectedViaBase &&
+          allowed(caller, owner, method.visibility, ctx.namespace)
+        ) {
           return undefined;
         }
         err(
           method.visibility === "PRIVATE"
-            ? `Cannot call PRIVATE method '${methodName.toUpperCase()}' of '${owner.name.toUpperCase()}' from outside '${owner.name.toUpperCase()}'.`
+            ? `Cannot call PRIVATE method '${methodName.toUpperCase()}' of '${shown(owner).toUpperCase()}' from outside '${shown(owner).toUpperCase()}'.`
             : method.visibility === "INTERNAL"
-              ? `Cannot call INTERNAL method '${methodName.toUpperCase()}' of '${owner.name.toUpperCase()}' from outside its library.`
-              : `Cannot call PROTECTED method '${methodName.toUpperCase()}' of '${owner.name.toUpperCase()}' from '${caller ? caller.name.toUpperCase() : "PROGRAM"}'.`,
+              ? `Cannot call INTERNAL method '${methodName.toUpperCase()}' of '${shown(owner).toUpperCase()}' from outside its namespace (IEC 61131-3 6.6.5.9).`
+              : `Cannot call PROTECTED method '${methodName.toUpperCase()}' of '${shown(owner).toUpperCase()}' from '${caller ? caller.name.toUpperCase() : "PROGRAM"}'.`,
           n.sourceSpan,
         );
         return undefined;

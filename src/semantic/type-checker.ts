@@ -1853,6 +1853,7 @@ export class TypeChecker {
         expr.functionName.slice(dot + 1),
       );
       if (dotted) {
+        this.checkMethodInExpression(dotted, expr);
         this.checkOmittedArguments(dotted, expr.arguments, expr);
         const retType = this.methodReturnType(dotted);
         if (retType) expr.resolvedType = retType;
@@ -1887,6 +1888,7 @@ export class TypeChecker {
       expr.functionName,
     );
     if (ownMethod) {
+      this.checkMethodInExpression(ownMethod, expr);
       this.checkOmittedArguments(ownMethod, expr.arguments, expr);
       const retType = this.methodReturnType(ownMethod);
       if (retType) expr.resolvedType = retType;
@@ -1963,6 +1965,29 @@ export class TypeChecker {
   /**
    * Infer type of a method call expression (e.g., fb.method(args)).
    */
+  /**
+   * IEC 61131-3 6.6.5.4.5: "A method without result shall not be called
+   * inside an expression."
+   */
+  private checkMethodInExpression(
+    method: MethodDeclaration,
+    expr: FunctionCallExpression | MethodCallExpression,
+  ): void {
+    if (
+      method.returnType !== undefined &&
+      method.returnType.name.toUpperCase() !== "VOID"
+    ) {
+      return;
+    }
+    if (this.statementCall === expr) return;
+    this.addError(
+      `Method '${method.name}' has no result: call it as a statement and read its outputs with '=>' (IEC 61131-3 6.6.5.4.5)`,
+      expr.sourceSpan.startLine,
+      expr.sourceSpan.startCol,
+      expr.sourceSpan.file,
+    );
+  }
+
   private inferMethodCallType(
     expr: MethodCallExpression,
     scope: Scope,
@@ -2007,6 +2032,7 @@ export class TypeChecker {
       }
     }
     if (method) {
+      this.checkMethodInExpression(method, expr);
       this.checkOmittedArguments(method, expr.arguments, expr);
       this.validateInterfaceArguments(
         expr.arguments,

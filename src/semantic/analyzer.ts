@@ -81,6 +81,7 @@ import {
   systemTypeClassMember,
 } from "./type-utils.js";
 import {
+  blockKeyword,
   isEnArgument,
   isEnEnoArgument,
   isEnoArgument,
@@ -1313,7 +1314,7 @@ export class SemanticAnalyzer {
         if (impl === undefined) {
           if (!fb.isAbstract) {
             fail(
-              `FUNCTION_BLOCK '${fb.name}' does not implement property '${proto.name}' of INTERFACE '${owner}'`,
+              `${blockKeyword(fb)} '${fb.name}' does not implement property '${proto.name}' of INTERFACE '${owner}'`,
             );
           }
           continue;
@@ -4232,7 +4233,7 @@ export class SemanticAnalyzer {
       for (const prop of fb.properties) {
         if (memberNames.has(prop.name.toUpperCase())) {
           this.addWarning(
-            `Property '${prop.name}' in FUNCTION_BLOCK '${fb.name}' has the same name as a member variable. ` +
+            `Property '${prop.name}' in ${blockKeyword(fb)} '${fb.name}' has the same name as a member variable. ` +
               `The setter parameter will shadow the member variable.`,
             prop.sourceSpan.startLine,
             prop.sourceSpan.startCol,
@@ -4367,7 +4368,7 @@ export class SemanticAnalyzer {
       // ABSTRACT + FINAL on same FB is contradictory
       if (fb.isAbstract && fb.isFinal) {
         this.addError(
-          `FUNCTION_BLOCK '${fb.name}' cannot be both ABSTRACT and FINAL.`,
+          `${blockKeyword(fb)} '${fb.name}' cannot be both ABSTRACT and FINAL.`,
           fb.sourceSpan.startLine,
           fb.sourceSpan.startCol,
           fb.sourceSpan.file,
@@ -4382,7 +4383,7 @@ export class SemanticAnalyzer {
         const parentFB = fbMap.get(fb.extends.toUpperCase());
         if (parentFB && parentFB.isFinal) {
           this.addError(
-            `Cannot extend FINAL FUNCTION_BLOCK '${fb.extends}'.`,
+            `Cannot extend FINAL ${blockKeyword(parentFB)} '${fb.extends}'.`,
             fb.sourceSpan.startLine,
             fb.sourceSpan.startCol,
             fb.sourceSpan.file,
@@ -4394,8 +4395,8 @@ export class SemanticAnalyzer {
       for (const method of fb.methods) {
         if (method.isAbstract && !fb.isAbstract) {
           this.addError(
-            `Method '${method.name}' is ABSTRACT but FUNCTION_BLOCK '${fb.name}' is not ABSTRACT. ` +
-              `ABSTRACT methods can only appear in ABSTRACT function blocks.`,
+            `Method '${method.name}' is ABSTRACT but ${blockKeyword(fb)} '${fb.name}' is not ABSTRACT. ` +
+              `ABSTRACT methods can only appear in ABSTRACT function blocks and classes.`,
             method.sourceSpan.startLine,
             method.sourceSpan.startCol,
             method.sourceSpan.file,
@@ -4469,7 +4470,7 @@ export class SemanticAnalyzer {
             for (const reqMethod of requiredMethods) {
               if (!fbMethodNames.has(reqMethod)) {
                 this.addError(
-                  `FUNCTION_BLOCK '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'.`,
+                  `${blockKeyword(fb)} '${fb.name}' implements '${ifaceName}' but does not provide method '${reqMethod}'.`,
                   fb.sourceSpan.startLine,
                   fb.sourceSpan.startCol,
                   fb.sourceSpan.file,
@@ -4601,7 +4602,7 @@ export class SemanticAnalyzer {
         if (!ifaces.has(name.toUpperCase())) {
           if (this.isKnownType(name)) {
             this.addError(
-              `FUNCTION_BLOCK '${fb.name}' can only IMPLEMENT interfaces; '${name}' is not an interface (IEC 61131-3 6.6.6.4)`,
+              `${blockKeyword(fb)} '${fb.name}' can only IMPLEMENT interfaces; '${name}' is not an interface (IEC 61131-3 6.6.6.4)`,
               fb.sourceSpan.startLine,
               fb.sourceSpan.startCol,
               fb.sourceSpan.file,
@@ -4813,15 +4814,15 @@ export class SemanticAnalyzer {
    */
   private validateAbstractInstantiation(ast: CompilationUnit): void {
     // Build set of abstract FB names: the program's and the libraries'
-    const abstractFBs = new Set<string>();
+    const abstractFBs = new Map<string, string>();
     for (const fb of ast.functionBlocks) {
       if (fb.isAbstract) {
-        abstractFBs.add(fb.name.toUpperCase());
+        abstractFBs.set(fb.name.toUpperCase(), blockKeyword(fb));
       }
     }
     for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
       if (sym.kind === "functionBlock" && sym.declaration.isAbstract) {
-        abstractFBs.add(sym.name.toUpperCase());
+        abstractFBs.set(sym.name.toUpperCase(), blockKeyword(sym.declaration));
       }
     }
     if (abstractFBs.size === 0) return;
@@ -4847,7 +4848,7 @@ export class SemanticAnalyzer {
    */
   private checkVarBlocksForAbstractInstantiation(
     varBlocks: VarBlock[],
-    abstractFBs: Set<string>,
+    abstractFBs: Map<string, string>,
   ): void {
     for (const block of varBlocks) {
       // An abstract type may be the type of an in-out (IEC 61131-3 6.6.5.8.2):
@@ -4858,9 +4859,10 @@ export class SemanticAnalyzer {
         // instance of a derived one; only an instance is refused.
         const ref = decl.type.referenceKind;
         if (ref !== undefined && ref !== "none") continue;
-        if (abstractFBs.has(decl.type.name.toUpperCase())) {
+        const keyword = abstractFBs.get(decl.type.name.toUpperCase());
+        if (keyword !== undefined) {
           this.addError(
-            `Cannot instantiate ABSTRACT FUNCTION_BLOCK '${decl.type.name}'.`,
+            `Cannot instantiate ABSTRACT ${keyword} '${decl.type.name}'.`,
             decl.sourceSpan.startLine,
             decl.sourceSpan.startCol,
             decl.sourceSpan.file,
@@ -5807,6 +5809,18 @@ export class SemanticAnalyzer {
         );
         return undefined;
       }
+      if (owner?.methods?.has(member) === true) {
+        // IEC 61131-3 6.6.5.4.7: "The usage of a method output independent
+        // of the method call shall be treated as an error" (VALUE:= CT.UP;);
+        // a method keeps no result or outputs from one call to the next.
+        this.addError(
+          `'${step.name}' is a method of ${owner.what}: it is called, ${step.name}(...); a method keeps no result or outputs between calls (IEC 61131-3 6.6.5.4.7)`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return undefined;
+      }
       current = this.memberTypeOf(current, step.name);
     }
     return current;
@@ -5825,7 +5839,7 @@ export class SemanticAnalyzer {
    */
   private declaredMembersOf(
     typeName: string,
-  ): { what: string; members: Set<string> } | undefined {
+  ): { what: string; members: Set<string>; methods?: Set<string> } | undefined {
     const { name, definition } = this.typeDefinitionOf(typeName);
     if (definition?.kind === "StructDefinition") {
       const members = new Set<string>();
@@ -5840,6 +5854,7 @@ export class SemanticAnalyzer {
     const fb = this.symbolTables.lookupFunctionBlock(name);
     if (fb === undefined) return undefined;
     const members = new Set<string>(["EN", "ENO"]);
+    const methods = new Set<string>();
     const lineage = this.fbChain(fb);
     const top = lineage[lineage.length - 1]!;
     const parent = top.declaration.extends;
@@ -5860,12 +5875,17 @@ export class SemanticAnalyzer {
       }
       for (const m of block.declaration.methods) {
         members.add(m.name.toUpperCase());
+        methods.add(m.name.toUpperCase());
       }
       for (const p of block.declaration.properties) {
         members.add(p.name.toUpperCase());
       }
     }
-    return { what: `function block type ${fb.name}`, members };
+    return {
+      what: `${fb.declaration.isClass === true ? "class" : "function block"} type ${fb.name}`,
+      members,
+      methods,
+    };
   }
 
   /**
@@ -6228,13 +6248,13 @@ export class SemanticAnalyzer {
 
     // Function blocks — var blocks, methods, properties, EXTENDS, IMPLEMENTS
     for (const fb of ast.functionBlocks) {
-      validateVarBlocks(fb.varBlocks, `FUNCTION_BLOCK '${fb.name}'`, true);
+      validateVarBlocks(fb.varBlocks, `${blockKeyword(fb)} '${fb.name}'`, true);
 
       // EXTENDS clause
       if (fb.extends) {
         if (!this.isKnownType(fb.extends)) {
           this.addError(
-            `Undefined type '${fb.extends}' in EXTENDS clause of FUNCTION_BLOCK '${fb.name}'`,
+            `Undefined type '${fb.extends}' in EXTENDS clause of ${blockKeyword(fb)} '${fb.name}'`,
             fb.sourceSpan.startLine,
             fb.sourceSpan.startCol,
             fb.sourceSpan.file,
@@ -6247,7 +6267,7 @@ export class SemanticAnalyzer {
         for (const ifaceName of fb.implements) {
           if (!this.isKnownType(ifaceName)) {
             this.addError(
-              `Undefined type '${ifaceName}' in IMPLEMENTS clause of FUNCTION_BLOCK '${fb.name}'`,
+              `Undefined type '${ifaceName}' in IMPLEMENTS clause of ${blockKeyword(fb)} '${fb.name}'`,
               fb.sourceSpan.startLine,
               fb.sourceSpan.startCol,
               fb.sourceSpan.file,

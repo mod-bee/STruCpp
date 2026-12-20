@@ -106,8 +106,8 @@ const REFUSED: Array<[string, string, RegExp]> = [
   ],
   [
     "a non-tokenised IEC keyword as a variable",
-    "PROGRAM P VAR class : INT; END_VAR class := 1; END_PROGRAM",
-    /'class' is a keyword/i,
+    "PROGRAM P VAR overlap : INT; END_VAR overlap := 1; END_PROGRAM",
+    /'overlap' is a keyword/i,
   ],
   [
     "a variable named like a method of its block",

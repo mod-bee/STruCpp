@@ -525,6 +525,8 @@ export function lowerNamespaces(unit: CompilationUnit): CompileError[] {
     rewrite(c, { ns: [], usings: [], locals: new Set(), span: c.sourceSpan });
 
   for (const d of scoped) {
+    if (d.namespace !== undefined && d.namespace.length > 0)
+      d.declaredIn = d.namespace;
     delete d.namespace;
     delete d.usings;
     delete d.internalTo;

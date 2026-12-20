@@ -158,6 +158,13 @@ export interface NamespaceScoped {
   usings?: string[][];
   /** In a namespace declared INTERNAL: the path of the innermost such namespace. */
   internalTo?: string[];
+  /**
+   * The namespace it was declared in, outermost first, kept by the namespace
+   * pass (which removes `namespace`) for the access rules after it: an
+   * INTERNAL member is reachable only within its namespace (IEC 61131-3
+   * 6.6.5.9, 6.6.5.10).
+   */
+  declaredIn?: string[];
 }
 
 export interface CompilationUnit extends ASTNode {
@@ -234,6 +241,12 @@ export interface FunctionBlockDeclaration extends ASTNode, NamespaceScoped {
   name: string;
   /** `name` as the engineer spelled it — see `VarDeclaration.declaredNames`. */
   declaredName?: string;
+  /**
+   * A CLASS (IEC 61131-3 6.6.5): the function block's declaration with VAR
+   * and VAR_EXTERNAL sections only, no body, and methods called on an
+   * instance, never the instance itself (6.6.5.2).
+   */
+  isClass?: boolean;
   isAbstract: boolean;
   isFinal: boolean;
   extends?: string;

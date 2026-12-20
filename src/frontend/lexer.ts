@@ -590,6 +590,12 @@ export const END_NAMESPACE = createToken({
   name: "END_NAMESPACE",
   pattern: /END_NAMESPACE/i,
 });
+/** CLASS ... END_CLASS (IEC 61131-3 6.6.5, Table 48 1); CODESYS reserves both (C0543). */
+export const CLASS = createToken({ name: "CLASS", pattern: /CLASS/i });
+export const END_CLASS = createToken({
+  name: "END_CLASS",
+  pattern: /END_CLASS/i,
+});
 export const USING = createToken({ name: "USING", pattern: /USING/i });
 export const EXTENDS = createToken({ name: "EXTENDS", pattern: /EXTENDS/i });
 export const IMPLEMENTS = createToken({
@@ -932,6 +938,8 @@ const keywordTokens = [
   END_METHOD,
   INTERFACE,
   END_INTERFACE,
+  CLASS,
+  END_CLASS,
   EXTENDS,
   IMPLEMENTS,
   THIS,
@@ -1083,12 +1091,14 @@ export const allTokens = [
   __DELETE,
   END_METHOD,
   END_INTERFACE,
+  END_CLASS,
   END_NAMESPACE,
   END_PROPERTY,
   END_GET,
   END_SET,
   METHOD,
   INTERFACE,
+  CLASS,
   NAMESPACE,
   USING,
   EXTENDS,

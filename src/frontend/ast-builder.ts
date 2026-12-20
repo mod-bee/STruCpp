@@ -666,7 +666,10 @@ export class ASTBuilder {
           ),
         );
       }
-      for (const node of getAllNodes(scope.functionBlockDeclaration)) {
+      for (const node of [
+        ...getAllNodes(scope.functionBlockDeclaration),
+        ...getAllNodes(scope.classDeclaration),
+      ]) {
         functionBlocks.push(
           tag(
             at(node, () => this.buildFunctionBlockDeclaration(node)),
@@ -1086,6 +1089,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       declaredName,
+      ...(children.CLASS !== undefined ? { isClass: true } : {}),
       isAbstract,
       isFinal,
       varBlocks,
@@ -1210,7 +1214,7 @@ export class ASTBuilder {
 
   private buildMethodDeclarationBody(node: CstNode): MethodDeclaration {
     const children = node.children as CstChildren;
-    const nameToken = getAllTokens(children.Identifier)[0];
+    const nameToken = getAllTokens(children.methodName)[0];
     const name = nameToken?.image ?? "";
     const declaredName = nameToken ? declaredImageOf(nameToken) : "";
 

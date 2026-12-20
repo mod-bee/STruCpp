@@ -186,7 +186,7 @@ PROGRAM P VAR e : Elem; x : DINT; END_VAR x := e.Hovered(); END_PROGRAM`,
     ).toEqual([
       "Cannot call PROTECTED method 'HOVERED' of 'ELEM' from 'PROGRAM'.",
       "Cannot call PRIVATE method 'OWN' of 'ELEM' from outside 'ELEM'.",
-      "Cannot call INTERNAL method 'SECRET' of 'ELEM' from outside its library.",
+      "Cannot call INTERNAL method 'SECRET' of 'ELEM' from outside its namespace (IEC 61131-3 6.6.5.9).",
     ]);
   });
 
@@ -215,7 +215,7 @@ END_FUNCTION_BLOCK`,
       ),
     ).toEqual([
       "Method 'OWN' of 'W' is marked OVERRIDE, but 'OWN' of 'ELEM' is PRIVATE and not inherited (IEC 61131-3 6.6.5.5.2 rule 1)",
-      "Method 'SECRET' in 'W' cannot override INTERNAL method 'SECRET' of 'ELEM' from outside its library.",
+      "Method 'SECRET' in 'W' cannot override INTERNAL method 'SECRET' of 'ELEM' from outside its namespace (IEC 61131-3 6.6.5.5.2 rule 1).",
     ]);
   });
 

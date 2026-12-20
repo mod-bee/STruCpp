@@ -63,6 +63,16 @@ import type {
 } from "./frontend/ast.js";
 
 /**
+ * The keyword that declares a block: CLASS for a class (IEC 61131-3 6.6.5),
+ * FUNCTION_BLOCK otherwise; for messages that name the block.
+ */
+export function blockKeyword(fb: {
+  isClass?: boolean;
+}): "CLASS" | "FUNCTION_BLOCK" {
+  return fb.isClass === true ? "CLASS" : "FUNCTION_BLOCK";
+}
+
+/**
  * Predicate: is this argument the implicit IEC EN input (`EN := <bool>`)?
  * EN gates whether the call body executes — it is not part of the function's
  * declared signature, so callers that validate or type-check arg counts
