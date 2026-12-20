@@ -181,6 +181,12 @@ export interface CompilationUnit extends ASTNode {
    * synthetic declarations (no variables, no bodies), for the same lookups.
    */
   libraryFunctionBlocks?: FunctionBlockDeclaration[];
+  /**
+   * VAR_CONFIG blocks outside a CONFIGURATION, in a global variable list as
+   * CODESYS has them ("Variable: VAR_CONFIG"). Those of a CONFIGURATION are in
+   * its {@link ConfigurationDeclaration.varConfigBlocks}.
+   */
+  varConfigBlocks?: VarConfigBlock[];
 }
 
 // =============================================================================
@@ -424,8 +430,11 @@ export interface VarDeclaration extends ASTNode {
    *
    * `"relative"` is a structure member's place in its structure (IEC 61131-3
    * 6.4.4.7): `%B2` or `%X3.0`, in {@link address} without spaces.
+   *
+   * `"partly"` is a partly specified location, `%I*`, `%Q*` or `%M*` (IEC
+   * 61131-3 6.5.5.4, Table 16 11): VAR_CONFIG gives each instance its address.
    */
-  addressKind?: "direct" | "alias" | "relative";
+  addressKind?: "direct" | "alias" | "relative" | "partly";
   /**
    * Span of the `AT` operand itself, so a caller can read it back from the
    * original source. The lexer upper-cases identifiers, so {@link address}
@@ -652,6 +661,38 @@ export interface ConfigurationDeclaration extends ASTNode {
   name: string;
   varBlocks: VarBlock[];
   resources: ResourceDeclaration[];
+  /** Its VAR_CONFIG blocks (Config_Init). */
+  varConfigBlocks?: VarConfigBlock[];
+}
+
+/**
+ * VAR_CONFIG ... END_VAR (IEC 61131-3 6.8.1, Table 62 11a 11b): instance
+ * specific locations, for variables declared `AT %I*`, `%Q*` or `%M*`, and
+ * instance specific initial values, which "always prevail type specific
+ * initial values".
+ */
+export interface VarConfigBlock extends ASTNode {
+  kind: "VarConfigBlock";
+  entries: VarConfigEntry[];
+  /** The CONFIGURATION it is in; absent for one in a global variable list. */
+  configuration?: string;
+}
+
+/** One step of a VAR_CONFIG path: a name, or the subscripts of an array element. */
+export type VarConfigStep =
+  | { name: string; declaredName: string; sourceSpan: SourceSpan }
+  | { subscripts: Expression[]; sourceSpan: SourceSpan };
+
+/**
+ * `STATION_2.P4.FB1.C2 AT %QB25 : BYTE;`: the path (resource if any, program
+ * instance, function block instances, variable, structure components), and a
+ * declaration without names that holds the rest: the location (address,
+ * addressKind), the type, the initial value.
+ */
+export interface VarConfigEntry extends ASTNode {
+  kind: "VarConfigEntry";
+  path: VarConfigStep[];
+  declaration: VarDeclaration;
 }
 
 /**

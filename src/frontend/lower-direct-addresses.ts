@@ -125,7 +125,9 @@ export function lowerDirectAddresses(
         }
         if (!loc) {
           errors.push({
-            message: `${expr.name} is not a direct address: %I, %Q or %M, a size X, B, W, D or L, and a number (IEC 61131-3 Table 16)`,
+            message: expr.name.endsWith("*")
+              ? `${expr.name} is a partly specified location (IEC 61131-3 6.5.5.4): it names no place until VAR_CONFIG gives a variable declared AT ${expr.name} one; use that variable`
+              : `${expr.name} is not a direct address: %I, %Q or %M, a size X, B, W, D or L, and a number (IEC 61131-3 Table 16)`,
             line: expr.sourceSpan.startLine,
             column: expr.sourceSpan.startCol,
             severity: "error",

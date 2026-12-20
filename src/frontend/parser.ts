@@ -90,6 +90,12 @@ export class STParser extends CstParser {
             GATE: () => this.LA(1).tokenType === tokens.VAR_GLOBAL,
           },
           {
+            // Top-level VAR_CONFIG ... END_VAR, in a global variable list as
+            // CODESYS has it ("Variable: VAR_CONFIG").
+            ALT: () => this.SUBRULE(this.varConfigBlock),
+            GATE: () => this.LA(1).tokenType === tokens.VAR_CONFIG,
+          },
+          {
             ALT: () => this.SUBRULE(this.namespaceDeclaration),
             GATE: () => this.LA(1).tokenType === tokens.NAMESPACE,
           },
@@ -1161,11 +1167,62 @@ export class STParser extends CstParser {
         this.OR([
           { ALT: () => this.SUBRULE(this.varBlock) },
           { ALT: () => this.SUBRULE(this.resourceDeclaration) },
+          { ALT: () => this.SUBRULE(this.varConfigBlock) },
         ]);
       });
       this.CONSUME(tokens.END_CONFIGURATION);
     },
   );
+
+  /**
+   * VAR_CONFIG ... END_VAR (IEC 61131-3 Table 62 11a 11b, Config_Init): the
+   * locations of variables declared `AT %I*`, `%Q*`, `%M*`, and initial values,
+   * for one instance each.
+   */
+  public varConfigBlock = this.RULE("varConfigBlock", () => {
+    this.CONSUME(tokens.VAR_CONFIG);
+    this.MANY(() => this.SUBRULE(this.varConfigEntry));
+    this.CONSUME(tokens.END_VAR);
+  });
+
+  /**
+   * One Config_Inst_Init: the instance path, then what a declaration has after
+   * its names (`AT %QB25 : BYTE`, `: INT := 1`, `: TON := (PT := T#2.5s)`).
+   */
+  public varConfigEntry = this.RULE("varConfigEntry", () => {
+    this.SUBRULE(this.configPath);
+    this.SUBRULE(this.varDeclaration);
+  });
+
+  /**
+   * `STATION_1.P1.FB1.C2`: resource (if any), program instance, function block
+   * instances, variable, structure components. A subscript selects an element
+   * of an array of instances or of structures (an extension: the standard's
+   * path names instances and components only).
+   */
+  public configPath = this.RULE("configPath", () => {
+    this.SUBRULE(this.identifierOrKeyword);
+    this.MANY(() => {
+      this.OR([
+        {
+          ALT: () => {
+            this.CONSUME(tokens.Dot);
+            this.SUBRULE2(this.identifierOrKeyword);
+          },
+        },
+        {
+          ALT: () => {
+            this.CONSUME(tokens.LBracket);
+            this.AT_LEAST_ONE_SEP({
+              SEP: tokens.Comma,
+              DEF: () => this.SUBRULE(this.expression),
+            });
+            this.CONSUME(tokens.RBracket);
+          },
+        },
+      ]);
+    });
+  });
 
   /**
    * RESOURCE declaration

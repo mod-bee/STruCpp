@@ -100,6 +100,7 @@ import {
 import { checkFunctionBlockRules } from "./fb-rules.js";
 import { checkFbLifecycleRules } from "./fb-lifecycle.js";
 import { checkStructLayouts } from "./struct-layout.js";
+import { checkPartlyLocated } from "./partly-located.js";
 
 import { checkDeclarationNames } from "./declaration-names.js";
 import { bindOwnPropertyAccess } from "./own-property-access.js";
@@ -330,6 +331,13 @@ export interface SemanticAnalysisResult {
  * path while the POU path had already been taught better.
  */
 export function unusableAddressMessage(decl: VarDeclaration): string {
+  if (decl.addressKind === "partly") {
+    return (
+      `${decl.address} is a partly specified location (IEC 61131-3 6.5.5.4): a variable of a PROGRAM's or ` +
+      `FUNCTION_BLOCK's VAR, or a structure component, takes it, and VAR_CONFIG gives each instance its address; ` +
+      `here the variable needs its full address, such as ${decl.address?.slice(0, 2)}X0.0`
+    );
+  }
   if (decl.addressKind === "relative") {
     return (
       `${decl.address} is a relative location, the place of a member in its structure (IEC 61131-3 6.4.4.7); ` +
@@ -1102,7 +1110,11 @@ export class SemanticAnalyzer {
               // LOCATABLE_BLOCK_TYPES). Report and do NOT record the declaration,
               // so a located VAR_EXTERNAL cannot also collide with the global that
               // legitimately claims the address.
-              if (decl.address && !LOCATABLE_BLOCK_TYPES.has(block.blockType)) {
+              if (
+                decl.address &&
+                decl.addressKind !== "partly" &&
+                !LOCATABLE_BLOCK_TYPES.has(block.blockType)
+              ) {
                 this.addError(
                   `Variable '${name}' in ${block.blockType} cannot have a location ('AT ${decl.address}'). Only VAR and VAR_GLOBAL declarations may be located.` +
                     (block.blockType === "VAR_EXTERNAL"
@@ -1112,6 +1124,8 @@ export class SemanticAnalyzer {
                   decl.sourceSpan.startCol,
                   decl.sourceSpan.file,
                 );
+              } else if (decl.address && decl.addressKind === "partly") {
+                // its place comes from VAR_CONFIG (checkPartlyLocated)
               } else if (decl.address) {
                 const parsed = parseAddress(decl.address);
                 if (parsed) {
@@ -1222,6 +1236,16 @@ export class SemanticAnalyzer {
 
     // Relative locations of structure members and STRUCT OVERLAP (6.4.4.7)
     for (const e of checkStructLayouts(
+      ast,
+      (name) => this.symbolTables.lookupType(name)?.declaration,
+      this.rules.externalCodegen === true,
+    )) {
+      const { startLine, startCol, file } = e.span;
+      this.addError(e.message, startLine, startCol, file);
+    }
+
+    // Partly specified locations (%I*) and VAR_CONFIG (6.5.5.4, 6.4.4.8, 6.8.1)
+    for (const e of checkPartlyLocated(
       ast,
       (name) => this.symbolTables.lookupType(name)?.declaration,
       this.rules.externalCodegen === true,

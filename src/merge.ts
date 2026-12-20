@@ -37,6 +37,8 @@ export function mergeCompilationUnits(
     merged.types.push(...unit.types);
     merged.configurations.push(...unit.configurations);
     merged.globalVarBlocks.push(...unit.globalVarBlocks);
+    if (unit.varConfigBlocks)
+      (merged.varConfigBlocks ??= []).push(...unit.varConfigBlocks);
   }
 
   // Use the source span from the first unit

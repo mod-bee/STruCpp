@@ -28,6 +28,9 @@ import type {
   ArrayDimension,
   SubrangeDefinition,
   ConfigurationDeclaration,
+  VarConfigBlock,
+  VarConfigEntry,
+  VarConfigStep,
   ResourceDeclaration,
   TaskDeclaration,
   ProgramInstance,
@@ -722,6 +725,9 @@ export class ASTBuilder {
     for (const node of getAllNodes(children.configurationDeclaration)) {
       configurations.push(this.buildConfigurationDeclaration(node));
     }
+    const varConfigBlocks = getAllNodes(children.varConfigBlock).map((n) =>
+      this.buildVarConfigBlock(n),
+    );
 
     const unit: CompilationUnit = {
       kind: "CompilationUnit",
@@ -733,9 +739,79 @@ export class ASTBuilder {
       types,
       configurations,
       globalVarBlocks,
+      ...(varConfigBlocks.length > 0 ? { varConfigBlocks } : {}),
     };
     applyTypeDefaults(unit);
     return unit;
+  }
+
+  /** VAR_CONFIG ... END_VAR. */
+  buildVarConfigBlock(node: CstNode, configuration?: string): VarConfigBlock {
+    const children = node.children as CstChildren;
+    return {
+      kind: "VarConfigBlock",
+      sourceSpan: nodeToSourceSpan(node),
+      entries: getAllNodes(children.varConfigEntry).map((e) =>
+        this.buildVarConfigEntry(e),
+      ),
+      ...(configuration !== undefined ? { configuration } : {}),
+    };
+  }
+
+  private buildVarConfigEntry(node: CstNode): VarConfigEntry {
+    const children = node.children as CstChildren;
+    const pathNode = getFirstNode(children.configPath)!;
+    const pc = pathNode.children as CstChildren;
+    const at = (s: SourceSpan): number => s.startLine * 1_000_000 + s.startCol;
+    const steps: { pos: number; step: VarConfigStep }[] = [];
+    for (const n of getAllNodes(pc.identifierOrKeyword)) {
+      const sourceSpan = nodeToSourceSpan(n);
+      steps.push({
+        pos: at(sourceSpan),
+        step: {
+          name: getIdentifierOrKeywordImage(n),
+          declaredName: getIdentifierOrKeywordDeclared(n),
+          sourceSpan,
+        },
+      });
+    }
+    // The subscripts of each [ ... ]: the expressions between it and its ].
+    const opens = getAllTokens(pc.LBracket);
+    const closes = getAllTokens(pc.RBracket);
+    const exprs = getAllNodes(pc.expression).map((n) => ({
+      n,
+      pos: at(nodeToSourceSpan(n)),
+    }));
+    opens.forEach((open, i) => {
+      const close = closes[i]!;
+      const from = at(tokenToSourceSpan(open));
+      const to = at(tokenToSourceSpan(close));
+      steps.push({
+        pos: from,
+        step: {
+          subscripts: exprs
+            .filter((e) => e.pos > from && e.pos < to)
+            .map((e) => this.buildExpression(e.n))
+            .filter((x): x is Expression => x !== undefined),
+          sourceSpan: spanStartingAt(open, tokenToSourceSpan(close)),
+        },
+      });
+    });
+    steps.sort((a, b) => a.pos - b.pos);
+    const declaration = this.buildVarDeclaration(
+      getFirstNode(children.varDeclaration)!,
+    );
+    // The declaration has no names of its own; a direct address does not name
+    // it (6.5.5.3's `AT %IB12 : REAL;` form is a declaration, not this).
+    delete declaration.anonymousAt;
+    declaration.names = [];
+    declaration.declaredNames = [];
+    return {
+      kind: "VarConfigEntry",
+      sourceSpan: nodeToSourceSpan(node),
+      path: steps.map((s) => s.step),
+      declaration,
+    };
   }
 
   /**
@@ -1687,6 +1763,9 @@ export class ASTBuilder {
     for (const resourceNode of getAllNodes(children.resourceDeclaration)) {
       resources.push(this.buildResourceDeclaration(resourceNode));
     }
+    const varConfigBlocks = getAllNodes(children.varConfigBlock).map((n) =>
+      this.buildVarConfigBlock(n, name),
+    );
 
     return {
       kind: "ConfigurationDeclaration",
@@ -1694,6 +1773,7 @@ export class ASTBuilder {
       name,
       varBlocks,
       resources,
+      ...(varConfigBlocks.length > 0 ? { varConfigBlocks } : {}),
     };
   }
 
@@ -2017,7 +2097,7 @@ export class ASTBuilder {
 
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
     let address: string | undefined;
-    let addressKind: "direct" | "alias" | "relative" | undefined;
+    let addressKind: "direct" | "alias" | "relative" | "partly" | undefined;
     let addressSpan: SourceSpan | undefined;
     const atToken = getFirstToken(children.AT);
     if (atToken) {
@@ -2030,6 +2110,10 @@ export class ASTBuilder {
         address = (part.image + (bit ? `.${bit.image}` : "")).toUpperCase();
         addressKind = "relative";
         addressSpan = nodeToSourceSpan(relNode);
+      } else if (directAddrToken?.image.endsWith("*")) {
+        address = directAddrToken.image.toUpperCase();
+        addressKind = "partly";
+        addressSpan = tokenToSourceSpan(directAddrToken);
       } else if (directAddrToken) {
         address = directAddrToken.image;
         addressKind = "direct";

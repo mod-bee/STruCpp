@@ -589,6 +589,14 @@ export const VAR_STAT = createToken({
   name: "VAR_STAT",
   pattern: /VAR_STAT/i,
 });
+/**
+ * Instance-specific locations and initial values (IEC 61131-3 6.8.1, Table 62
+ * 11a and 11b), in a CONFIGURATION or, as CODESYS has it, a global variable list.
+ */
+export const VAR_CONFIG = createToken({
+  name: "VAR_CONFIG",
+  pattern: /VAR_CONFIG/i,
+});
 
 // =============================================================================
 // Literals
@@ -746,10 +754,11 @@ export const PartialAccess = createToken({
   pattern: /%[XBWDL][0-9]+/i,
 });
 
-// Located variable prefix
+// Located variable prefix. `%I*`, `%Q*`, `%M*` is a partly specified location
+// (IEC 61131-3 6.5.5.4, Table 16 11): VAR_CONFIG gives each instance its address.
 export const DirectAddress = createToken({
   name: "DirectAddress",
-  pattern: /%[IQM][XBWDL]?[0-9]+(?:\.[0-9]+)*/i,
+  pattern: /%[IQM](?:[XBWDL]?[0-9]+(?:\.[0-9]+)*|\*)/i,
 });
 
 // =============================================================================
@@ -889,6 +898,7 @@ const keywordTokens = [
   PROTECTED,
   VAR_INST,
   VAR_STAT,
+  VAR_CONFIG,
   NAMESPACE,
   END_NAMESPACE,
   USING,
@@ -967,6 +977,7 @@ export const allTokens = [
   VAR_TEMP,
   VAR_INST,
   VAR_STAT,
+  VAR_CONFIG,
   VAR,
   CONSTANT,
   RETAIN,
