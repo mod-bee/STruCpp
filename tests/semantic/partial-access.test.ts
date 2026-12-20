@@ -255,18 +255,18 @@ END_PROGRAM`,
 });
 
 describe("direct variables", () => {
-  // A direct variable cannot take a part, and needs no check to refuse one:
-  // it is not an expression operand
-  // here, so the form cannot be written at all.
-  it("cannot use a direct variable in an expression", () => {
-    expect(
-      compile(
-        `PROGRAM main VAR f : BOOL; END_VAR f := %IB10.%X0; END_PROGRAM`,
-        {
-          programName: "main",
-        },
-      ).success,
-    ).toBe(false);
+  // IEC 61131-3 6.6.1.3: "Partial access shall not be used with a direct
+  // variable e.g. %IB10." A direct variable is an operand in a body (Table 16),
+  // so the form is written and refused.
+  it("refuses partial access of a direct variable", () => {
+    const r = compile(
+      `PROGRAM main VAR f : BOOL; END_VAR f := %IB10.%X0; END_PROGRAM`,
+      { programName: "main" },
+    );
+    expect(r.success).toBe(false);
+    expect(r.errors.map((e) => e.message).join("\n")).toMatch(
+      /Partial access shall not be used with a direct variable \(IEC 61131-3 6\.6\.1\.3\): %IB10\.%X0/,
+    );
   });
 
   // A symbolic variable declared AT an address is a located variable, not a

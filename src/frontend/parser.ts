@@ -2295,7 +2295,13 @@ export class STParser extends CstParser {
    * Variable reference (with optional array subscripts and field access)
    */
   public variable = this.RULE("variable", () => {
-    this.SUBRULE(this.identifierOrKeyword);
+    // A directly represented variable in a body (IEC 61131-3 6.5.5, Table 16:
+    // "permitted in the body of functions, function blocks, programs, methods",
+    // deprecated): `%QX0.0 := %IX0.1;`.
+    this.OR2([
+      { ALT: () => this.SUBRULE(this.identifierOrKeyword) },
+      { ALT: () => this.CONSUME(tokens.DirectAddress) },
+    ]);
     // `.name(` ends the path: it is a method called on the variable so far.
     this.MANY({
       GATE: () =>

@@ -3630,9 +3630,15 @@ export class ASTBuilder {
     const children = node.children as CstChildren;
     // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors
     const idOrKwNodes = getAllNodes(children.identifierOrKeyword);
-    const name = idOrKwNodes[0]
-      ? getIdentifierOrKeywordImage(idOrKwNodes[0])
-      : "";
+    // A directly represented variable (`%QX0.0`) is the base when written;
+    // every identifier after it is then a field step.
+    const directToken = getFirstToken(children.DirectAddress);
+    const name = directToken
+      ? directToken.image.toUpperCase()
+      : idOrKwNodes[0]
+        ? getIdentifierOrKeywordImage(idOrKwNodes[0])
+        : "";
+    const stepNodes = directToken ? idOrKwNodes : idOrKwNodes.slice(1);
 
     // Check for dereference operator (^)
     const isDereference = !!children.Caret;
@@ -3642,7 +3648,7 @@ export class ASTBuilder {
     // offset so `s.field.%B1` keeps its written order; appending each kind in
     // turn would group by kind.
     const fieldAccess: string[] = [
-      ...idOrKwNodes.slice(1).map((node) => ({
+      ...stepNodes.map((node) => ({
         offset: getNodeStartOffset(node),
         image: getIdentifierOrKeywordImage(node),
       })),
@@ -3703,7 +3709,8 @@ export class ASTBuilder {
 
     // Build a list of field targets sorted by offset: identifier and integer literal tokens after dots
     const fieldTargets: Array<{ offset: number; name: string }> = [];
-    for (let i = 1; i < idOrKwNodes.length; i++) {
+    const first = getFirstToken(children.DirectAddress) ? 0 : 1;
+    for (let i = first; i < idOrKwNodes.length; i++) {
       const n = idOrKwNodes[i]!;
       fieldTargets.push({
         offset: getNodeStartOffset(n),
