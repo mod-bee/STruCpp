@@ -117,19 +117,42 @@ function lastEndVarIndex(source: string): number {
   return last;
 }
 
-/** Index just past the comment or string literal at `at`, or `at` if none. */
+/** Index just past the comment or string literal at `at`, or `at` if none.
+ *  Comments as IEC 61131-3 Table 3 has them: (* *) and slash-star nest by
+ *  their own pair only; a string's $ escapes the next character and a doubled
+ *  quote is the quote itself. */
 function skipCommentOrString(source: string, at: number): number {
   const two = source.slice(at, at + 2);
-  const close =
-    two === "(*" ? "*)" : two === "/*" ? "*/" : two === "//" ? "\n" : null;
-  if (close !== null) {
-    const end = source.indexOf(close, at + 2);
-    return end === -1 ? source.length : end + close.length;
+  if (two === "//") {
+    const end = source.indexOf("\n", at + 2);
+    return end === -1 ? source.length : end + 1;
+  }
+  if (two === "(*" || two === "/*") {
+    const open = two[0]!;
+    const close = open === "(" ? ")" : "/";
+    let depth = 1;
+    let i = at + 2;
+    while (i < source.length && depth > 0) {
+      if (source[i] === open && source[i + 1] === "*") {
+        depth++;
+        i += 2;
+      } else if (source[i] === "*" && source[i + 1] === close) {
+        depth--;
+        i += 2;
+      } else i++;
+    }
+    return i;
   }
   const quote = source[at];
   if (quote === "'" || quote === '"') {
-    const end = source.indexOf(quote, at + 1);
-    return end === -1 ? source.length : end + 1;
+    let i = at + 1;
+    while (i < source.length) {
+      if (source[i] === "$") i += 2;
+      else if (source[i] === quote && source[i + 1] === quote) i += 2;
+      else if (source[i] === quote) return i + 1;
+      else i++;
+    }
+    return source.length;
   }
   return at;
 }

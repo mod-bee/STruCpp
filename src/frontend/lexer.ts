@@ -207,7 +207,7 @@ export const AttributePragma = createToken({
 
 /**
  * Custom pattern for comments with nested block comment support.
- * Handles both // single-line and (* *) block comments.
+ * Handles // single-line, and (* *) and slash-star block comments.
  * Block comments can be nested to arbitrary depth per IEC 61131-3 Ed.3.
  *
  * @param text - The full source text
@@ -234,19 +234,23 @@ function matchComment(
     return createMatchResult(text.substring(startOffset, end), startOffset);
   }
 
-  // Try block comment: (* ... *) with nesting support
+  // Try block comment: (* ... *) or /* ... */ (IEC 61131-3 Table 3 2a, 2b),
+  // nested by corresponding pairs only (3a, 3b): inside (* *) a /* means
+  // nothing, and inside /* */ a (* means nothing (6.1.5).
+  const first = text.charAt(startOffset);
   if (
-    text.charAt(startOffset) === "(" &&
+    (first === "(" || first === "/") &&
     text.charAt(startOffset + 1) === "*"
   ) {
+    const close = first === "(" ? ")" : "/";
     let depth = 1;
     let i = startOffset + 2;
 
     while (i < text.length && depth > 0) {
-      if (text.charAt(i) === "(" && text.charAt(i + 1) === "*") {
+      if (text.charAt(i) === first && text.charAt(i + 1) === "*") {
         depth++;
         i += 2;
-      } else if (text.charAt(i) === "*" && text.charAt(i + 1) === ")") {
+      } else if (text.charAt(i) === "*" && text.charAt(i + 1) === close) {
         depth--;
         i += 2;
       } else {
@@ -268,7 +272,7 @@ function matchComment(
 /**
  * Comment token with support for nested block comments.
  * - Single-line: // ... (to end of line)
- * - Block: (* ... *) with arbitrary nesting depth
+ * - Block: (* ... *) or slash-star ... star-slash, each nested by its own pair
  */
 export const Comment = createToken({
   name: "Comment",
@@ -1101,6 +1105,7 @@ function findUnclosedBlockComment(
 ): { line: number; column: number; offset: number } | null {
   let i = 0;
   let depth = 0;
+  let opener = "(";
   let commentStartOffset = -1;
   let commentStartLine = 1;
   let commentStartColumn = 1;
@@ -1172,9 +1177,14 @@ function findUnclosedBlockComment(
       continue;
     }
 
-    // Check for block comment start
-    if (char === "(" && nextChar === "*") {
+    // Check for block comment start: (* or /*, nested by the same pair only
+    if (
+      (char === "(" || char === "/") &&
+      nextChar === "*" &&
+      (depth === 0 || char === opener)
+    ) {
       if (depth === 0) {
+        opener = char;
         commentStartOffset = i;
         commentStartLine = line;
         commentStartColumn = column;
@@ -1185,11 +1195,18 @@ function findUnclosedBlockComment(
       continue;
     }
 
-    // Check for block comment end
-    if (char === "*" && nextChar === ")") {
-      if (depth > 0) {
-        depth--;
-      }
+    // Check for block comment end: *) closes (*, */ closes /*
+    if (
+      char === "*" &&
+      depth > 0 &&
+      nextChar === (opener === "(" ? ")" : "/")
+    ) {
+      depth--;
+      i += 2;
+      column += 2;
+      continue;
+    }
+    if (char === "*" && nextChar === ")" && depth === 0) {
       i += 2;
       column += 2;
       continue;
@@ -1282,22 +1299,24 @@ export function uppercaseSource(source: string): string {
       continue;
     }
 
-    // Block comment (* ... *): preserve case, nesting supported
-    if (ch === "(" && i + 1 < len && at(i + 1) === "*") {
+    // Block comment (* ... *) or slash-star: preserve case, each nested by
+    // its own pair only (IEC 61131-3 Table 3)
+    if ((ch === "(" || ch === "/") && i + 1 < len && at(i + 1) === "*") {
+      const close = ch === "(" ? ")" : "/";
       let depth = 1;
       out[i] = ch;
       out[i + 1] = "*";
       i += 2;
       while (i < len && depth > 0) {
         const c = at(i);
-        if (c === "(" && i + 1 < len && at(i + 1) === "*") {
+        if (c === ch && i + 1 < len && at(i + 1) === "*") {
           out[i] = c;
           out[i + 1] = "*";
           i += 2;
           depth++;
-        } else if (c === "*" && i + 1 < len && at(i + 1) === ")") {
+        } else if (c === "*" && i + 1 < len && at(i + 1) === close) {
           out[i] = c;
-          out[i + 1] = ")";
+          out[i + 1] = close;
           i += 2;
           depth--;
         } else {
