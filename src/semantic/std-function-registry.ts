@@ -339,6 +339,24 @@ export class StdFunctionRegistry {
       });
     }
 
+    // Validate functions (IEC 61131-3 6.6.2.5.15, Table 39): IS_VALID(ANY_REAL) and IS_VALID_BCD(ANY_BIT) -> BOOL
+    for (const [fn, constraint] of [
+      ["IS_VALID", "ANY_REAL"],
+      ["IS_VALID_BCD", "ANY_BIT"],
+    ] as const) {
+      this.register({
+        name: fn,
+        cppName: fn,
+        returnConstraint: "BOOL",
+        returnMatchesFirstParam: false,
+        specificReturnType: "BOOL",
+        params: [{ name: "IN", constraint, isByRef: false }],
+        isVariadic: false,
+        isConversion: false,
+        category: "numeric",
+      });
+    }
+
     // EXPT(ANY_REAL, ANY_REAL) -> ANY_REAL
     this.register({
       name: "EXPT",
