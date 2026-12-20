@@ -95,7 +95,7 @@ export interface ProjectVarDeclaration {
   /** Element type for inline arrays (e.g. "DINT"). */
   elementTypeName?: string;
   /** Declared length of an inline array's ELEMENT — `ARRAY [0..3] OF STRING(23)`. */
-  elementMaxLength?: number;
+  elementMaxLength?: number | string;
   /** Element reference levels for an inline array of pointers or references. */
   elementReferenceChain?: ReferenceKind[];
   /** Pointer/reference qualifier carried through from the AST TypeReference. */
@@ -120,7 +120,7 @@ export interface VarExternalDeclaration {
   arrayDimensions?: Array<{ start: number; end: number }>;
   elementTypeName?: string;
   /** Declared length of an inline array's ELEMENT — `ARRAY [0..3] OF STRING(23)`. */
-  elementMaxLength?: number;
+  elementMaxLength?: number | string;
   elementReferenceChain?: ReferenceKind[];
   referenceKind?: string;
   referenceChain?: ReferenceKind[];

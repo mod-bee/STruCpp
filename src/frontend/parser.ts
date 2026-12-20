@@ -199,8 +199,11 @@ export class STParser extends CstParser {
   public functionDeclaration = this.RULE("functionDeclaration", () => {
     this.CONSUME(tokens.FUNCTION);
     this.SUBRULE(this.identifierOrKeyword);
-    this.CONSUME(tokens.Colon);
-    this.SUBRULE(this.dataType);
+    // IEC 61131-3 Table 20 3: a function without function result
+    this.OPTION2(() => {
+      this.CONSUME(tokens.Colon);
+      this.SUBRULE(this.dataType);
+    });
     this.MANY2(() => this.SUBRULE(this.usingDirective));
     this.MANY(() => {
       this.SUBRULE(this.varBlock);

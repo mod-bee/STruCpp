@@ -392,6 +392,12 @@ export interface VarDeclaration extends ASTNode {
   type: TypeReference;
   initialValue?: Expression;
   /**
+   * The element type's initial value of an `ARRAY [*]`, whose size is not
+   * known here, so it has no initialValue of its own: a function's VAR_OUTPUT
+   * ARRAY [*] starts each call with every element at it (type-defaults.ts).
+   */
+  elementInitialValue?: Expression;
+  /**
    * An input whose initial value reads a variable rather than only constants:
    * a call that omits the input cannot evaluate it there, so it must pass it
    * (set by the analyzer, or by the loader for a library method).
@@ -611,7 +617,7 @@ export interface TypeReference extends ASTNode {
    * `ARRAY [0..3] OF STRING(23)`. Separate from `maxLength`, which belongs to
    * the type itself: on an inline array the TypeReference describes the array.
    */
-  elementMaxLength?: number;
+  elementMaxLength?: number | string;
   /**
    * The element's reference levels, outermost first, for an inline array of
    * pointers or references: `ARRAY[0..3] OF POINTER TO INT` is
@@ -961,6 +967,14 @@ export interface Argument extends ASTNode {
   negated?: boolean;
   /** Q => with nothing after it (CODESYS): the output named but not connected */
   blank?: boolean;
+  /**
+   * An input a formal call leaves out, put in its place by the analyzer: it
+   * has the default value of its data type (IEC 61131-3 6.6.1.4.2,
+   * Table 20 1b). Its value is a placeholder, never read.
+   */
+  defaulted?: boolean;
+  /** The type, or kind of type, a defaulted input takes: BOOL, STRING, ANY_NUM, ... */
+  defaultType?: string;
   value: Expression;
 }
 

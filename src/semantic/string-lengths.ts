@@ -225,37 +225,45 @@ export function resolveStringLengths(
     walkAST(root, (node) => {
       if (node.kind !== "TypeReference") return;
       const ref = node as TypeReference;
-      if (isStringType(ref.name) && ref.maxLength !== undefined) {
-        const declared = ref.maxLength;
-        if (typeof declared === "string") {
-          const upper = declared.toUpperCase();
-          const value = evalConstantInteger(
-            constants.get(upper),
-            constants,
-            new Set([upper]),
-          );
-          if (value !== undefined && outOfRange(value)) {
-            error(
-              `${ref.name.toUpperCase()}(${declared}) has length ${value}: ${RANGE}`,
-              ref,
-            );
-          } else if (value !== undefined) {
-            ref.maxLength = value;
+      // The length itself, and an array element's: `STRING(N)` in
+      // `ARRAY [0..3] OF STRING(N)` or `ARRAY [*] OF STRING(N)`.
+      const resolve = (
+        typeName: string,
+        declared: number | string,
+      ): number | string => {
+        if (typeof declared === "number") {
+          if (outOfRange(declared)) {
+            error(`${typeName.toUpperCase()}(${declared}): ${RANGE}`, ref);
           }
-        } else if (outOfRange(declared)) {
-          error(`${ref.name.toUpperCase()}(${declared}): ${RANGE}`, ref);
+          return declared;
         }
-      }
-      if (
-        ref.elementTypeName !== undefined &&
-        isStringType(ref.elementTypeName) &&
-        ref.elementMaxLength !== undefined &&
-        outOfRange(ref.elementMaxLength)
-      ) {
-        error(
-          `${ref.elementTypeName.toUpperCase()}(${ref.elementMaxLength}): ${RANGE}`,
-          ref,
+        const upper = declared.toUpperCase();
+        const value = evalConstantInteger(
+          constants.get(upper),
+          constants,
+          new Set([upper]),
         );
+        if (value === undefined) return declared;
+        if (outOfRange(value)) {
+          error(
+            `${typeName.toUpperCase()}(${declared}) has length ${value}: ${RANGE}`,
+            ref,
+          );
+          return declared;
+        }
+        return value;
+      };
+      if (isStringType(ref.name) && ref.maxLength !== undefined) {
+        ref.maxLength = resolve(ref.name, ref.maxLength);
+      }
+      const elementName =
+        ref.elementTypeName ?? /^__VLA_\d+D_(.+)$/i.exec(ref.name)?.[1];
+      if (
+        elementName !== undefined &&
+        isStringType(elementName) &&
+        ref.elementMaxLength !== undefined
+      ) {
+        ref.elementMaxLength = resolve(elementName, ref.elementMaxLength);
       }
     });
   }

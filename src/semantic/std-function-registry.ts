@@ -96,6 +96,9 @@ export interface StdSignature {
     name: string;
     aliases?: readonly string[];
     isOutput?: boolean;
+    /** The data types the input takes (a conversion's IN has none here). */
+    constraint?: TypeConstraint;
+    specificType?: string;
   }>;
   isVariadic: boolean;
 }

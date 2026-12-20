@@ -295,6 +295,13 @@ export function applyTypeDefaults(
         );
       }
     }
+    // An ARRAY [*]: its element type's default, for the elements of the
+    // caller's array it is given (no size here to spell an initializer out).
+    const view = /^__VLA_\d+D_(.+)$/i.exec(decl.type.name);
+    if (view && !decl.type.elementReferenceChain) {
+      const element = resolveDefault(view[1]!, defaults, aliasTargets);
+      if (element) decl.elementInitialValue = element;
+    }
     // A reference binds to existing storage — it has no value of its own.
     if (
       decl.initialValue === undefined &&

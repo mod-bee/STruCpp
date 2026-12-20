@@ -21,6 +21,7 @@ import type {
   Expression,
   FunctionBlockDeclaration,
   FunctionCallExpression,
+  MethodCallExpression,
   LiteralExpression,
   MethodDeclaration,
   MockFunctionStatement,
@@ -1156,6 +1157,9 @@ export class SemanticAnalyzer {
     // VAR_STAT (CODESYS "Variable: VAR_STAT")
     this.validateStaticSections(ast);
 
+    // ARRAY [*] only where IEC 61131-3 6.5.3 allows it
+    this.validateVariableLengthArrays(ast);
+
     // FB_Init / FB_Exit / FB_Reinit (CODESYS "Method: FB_Init, FB_Reinit,
     // FB_Exit") and the FB_Init arguments of instance declarations
     for (const e of checkFbLifecycleRules(ast)) {
@@ -1282,6 +1286,83 @@ export class SemanticAnalyzer {
     for (const fb of ast.functionBlocks) {
       check(fb.varBlocks, true);
       for (const m of fb.methods) check(m.varBlocks, true);
+    }
+  }
+
+  /**
+   * IEC 61131-3 6.5.3: "Variable-length arrays can only be used as input,
+   * output or in-out variables of functions and methods, as in-out variables
+   * of function blocks" (6.6.2.2 rule 7: a function's VAR_INPUT, VAR_OUTPUT
+   * and VAR_IN_OUT). Anywhere else, a program's or block's own variables, a
+   * global, a structure member, an array's element, a function block's input
+   * or output, nothing gives it its bounds.
+   */
+  private validateVariableLengthArrays(ast: CompilationUnit): void {
+    const isVla = (t: TypeReference | undefined): boolean =>
+      t !== undefined && /^__VLA_\d+D_/i.test(t.name);
+    const report = (decl: VarDeclaration, where: string): void => {
+      const at = decl.type.sourceSpan ?? decl.sourceSpan;
+      this.addError(
+        `ARRAY [*] ${where}: a variable-length array can only be an input, output or in-out variable of a function or method, or an in-out variable of a function block (IEC 61131-3 6.5.3)`,
+        at.startLine,
+        at.startCol,
+        at.file,
+      );
+    };
+    const check = (
+      blocks: readonly VarBlock[],
+      allowed: ReadonlySet<string>,
+      owner: string,
+    ): void => {
+      for (const block of blocks) {
+        for (const decl of block.declarations) {
+          if (!isVla(decl.type)) {
+            const element = /^__VLA_\d+D_/i.test(
+              decl.type.elementTypeName ?? "",
+            );
+            if (element) report(decl, `as an array element in ${owner}`);
+            continue;
+          }
+          if (!allowed.has(block.blockType)) {
+            report(decl, `in ${block.blockType} of ${owner}`);
+          } else if (decl.initialValue !== undefined) {
+            const at = decl.initialValue.sourceSpan ?? decl.sourceSpan;
+            this.addError(
+              `ARRAY [*] in ${owner} has no initial value: it is the caller's array, whose size and values the call gives`,
+              at.startLine,
+              at.startCol,
+              at.file,
+            );
+          }
+        }
+      }
+    };
+    const none = new Set<string>();
+    const parameters = new Set(["VAR_INPUT", "VAR_OUTPUT", "VAR_IN_OUT"]);
+    const inOut = new Set(["VAR_IN_OUT"]);
+    for (const c of ast.configurations)
+      check(c.varBlocks, none, "a configuration");
+    check(ast.globalVarBlocks, none, "a global declaration");
+    for (const p of ast.programs) check(p.varBlocks, none, `program ${p.name}`);
+    for (const f of ast.functions)
+      check(f.varBlocks, parameters, `function ${f.name}`);
+    for (const fb of ast.functionBlocks) {
+      check(fb.varBlocks, inOut, `function block ${fb.name}`);
+      for (const m of fb.methods) {
+        check(m.varBlocks, parameters, `method ${fb.name}.${m.name}`);
+      }
+    }
+    for (const i of ast.interfaces) {
+      for (const m of i.methods) {
+        check(m.varBlocks, parameters, `method ${i.name}.${m.name}`);
+      }
+    }
+    for (const t of ast.types) {
+      if (t.definition.kind !== "StructDefinition") continue;
+      for (const field of t.definition.fields) {
+        if (isVla(field.type))
+          report(field, `as a member of structure ${t.name}`);
+      }
     }
   }
 
@@ -1784,6 +1865,7 @@ export class SemanticAnalyzer {
       const scope = this.symbolTables.getFunctionScope(func.name);
       if (scope) {
         this.validateStatementsForConstantAssignment(func.body, scope);
+        this.checkVariableLengthInputWrites(func.body, scope);
       }
     }
     for (const fb of ast.functionBlocks) {
@@ -1802,8 +1884,54 @@ export class SemanticAnalyzer {
             method.body,
             methodScope,
           );
+          this.checkVariableLengthInputWrites(method.body, methodScope);
         }
       }
+    }
+  }
+
+  /**
+   * A VAR_INPUT ARRAY [*] is the caller's array itself. IEC passes an input
+   * by value, but an array whose size the function does not know cannot be
+   * copied into it, so the function may only read it: an assignment to it or
+   * to an element or member of it, an output (`=>`) into it, are refused.
+   * VAR_IN_OUT is how a function changes an array of variable length.
+   */
+  private checkVariableLengthInputWrites(
+    body: Statement[],
+    scope: ReturnType<typeof this.symbolTables.createProgramScope>,
+  ): void {
+    const check = (target: Expression | undefined, how: string): void => {
+      if (target?.kind !== "VariableExpression") return;
+      const sym = scope.lookup(target.name);
+      if (
+        sym?.kind !== "variable" ||
+        !sym.isInput ||
+        !/^__VLA_\d+D_/i.test(sym.declaration?.type.name ?? "")
+      ) {
+        return;
+      }
+      this.addError(
+        `Cannot ${how} '${target.name}': a VAR_INPUT ARRAY [*] is the caller's array, which the function only reads (declare it VAR_IN_OUT to change it)`,
+        target.sourceSpan.startLine,
+        target.sourceSpan.startCol,
+        target.sourceSpan.file,
+      );
+    };
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        if (node.kind === "AssignmentStatement") {
+          check((node as AssignmentStatement).target, "assign to");
+        } else if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          for (const arg of call.arguments) {
+            if (arg.isOutput) check(arg.value, "write an output into");
+          }
+        }
+      });
     }
   }
 
@@ -2193,23 +2321,43 @@ export class SemanticAnalyzer {
     }
     if (!ok || !named) return;
 
-    // Every input must be given. An extensible function — ADD, AND, MAX,
-    // CONCAT, GT, … — may skip one of its numbered inputs: the rest close up
-    // in order, as a ladder block with an unwired pin compiles, and the
-    // argument count is checked later. MUX may not: its inputs are chosen by
-    // number, so closing up would select the wrong one.
+    // An input left out takes its default (below). An extensible function —
+    // ADD, AND, MAX, CONCAT, GT, … — may instead skip one of its numbered
+    // inputs: the rest close up in order, as a ladder block with an unwired pin
+    // compiles, and the argument count is checked later. MUX may not: its
+    // inputs are chosen by number, so closing up would select the wrong one.
     const closesUp = sig.isVariadic && callee !== "MUX";
     const last = Math.max(sig.params.length - 1, ...bound.keys());
-    const missing: string[] = [];
     for (let i = 0; i <= last && !closesUp; i++) {
-      if (!bound.has(i)) missing.push(stdParamNameAt(sig, i) ?? `#${i + 1}`);
-    }
-    if (missing.length > 0) {
-      report(
-        call,
-        `Function '${callee}' is missing input${missing.length > 1 ? "s" : ""} ${missing.join(", ")}`,
-      );
-      return;
+      if (bound.has(i)) continue;
+      // IEC 61131-3 6.6.1.4.2: a formal call may be incomplete; an input left
+      // out has the default value of its data type (Table 20 1b,
+      // `A := LIMIT(IN := B, MX := 5)`: MN is 0), an output left out is
+      // connected to nothing.
+      const param = sig.params[i];
+      const output = param?.isOutput === true;
+      bound.set(i, {
+        kind: "Argument",
+        sourceSpan: call.sourceSpan,
+        name: stdParamNameAt(sig, i) ?? `#${i + 1}`,
+        isOutput: output,
+        ...(output
+          ? { blank: true }
+          : {
+              defaulted: true,
+              defaultType:
+                (param?.constraint === "specific"
+                  ? param.specificType
+                  : param?.constraint) ?? "ANY",
+            }),
+        value: {
+          kind: "LiteralExpression",
+          sourceSpan: call.sourceSpan,
+          literalType: "INT",
+          value: 0,
+          rawValue: "0",
+        },
+      });
     }
 
     const ordered = [...bound.entries()]
@@ -2689,15 +2837,19 @@ export class SemanticAnalyzer {
    */
   private checkCallInOuts(expr: FunctionCallExpression, scope: Scope): void {
     const slots = this.calleeSlots(expr, scope);
-    if (!slots || !slots.some((s) => s.kind === "inout")) return;
+    const isVla = (s: InOutSlot): boolean => /^__VLA_\d+D_/i.test(s.type);
+    if (!slots || !slots.some((s) => s.kind === "inout" || isVla(s))) return;
 
     const byName = new Map<string, Argument>();
     const captured = new Set<string>();
+    const outputs = new Map<string, Argument>();
     const positional: Argument[] = [];
     for (const arg of stripEnEno(expr.arguments)) {
       if (arg.name === undefined) positional.push(arg);
-      else if (arg.isOutput) captured.add(arg.name.toUpperCase());
-      else byName.set(arg.name.toUpperCase(), arg);
+      else if (arg.isOutput) {
+        captured.add(arg.name.toUpperCase());
+        outputs.set(arg.name.toUpperCase(), arg);
+      } else byName.set(arg.name.toUpperCase(), arg);
     }
     // A parameter list without names fills the slots it has not already
     // claimed, in order.
@@ -2733,6 +2885,33 @@ export class SemanticAnalyzer {
         continue;
       }
       this.checkInOutActual(callee, s, arg, scope);
+    }
+
+    // IEC 61131-3 6.6.2.3: "If a variable-length array is used as a
+    // parameter, the parameter shall be connected to the static variable" —
+    // an input or output ARRAY [*] too (an in-out is checked above): nothing
+    // else gives it its bounds and its elements.
+    for (const s of slots) {
+      if (!isVla(s) || s.kind === "inout") continue;
+      const arg =
+        s.kind === "output"
+          ? (outputs.get(s.name) ?? byName.get(s.name))
+          : byName.get(s.name);
+      if (!arg || arg.blank === true || arg.defaulted === true) {
+        this.addError(
+          `'${callee}' leaves ARRAY [*] ${s.kind} '${s.name}' unconnected — a variable-length array parameter shall be connected to a variable (IEC 61131-3 6.6.2.3)`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      } else if (arg.value.kind !== "VariableExpression") {
+        this.addError(
+          `'${callee}' connects ARRAY [*] ${s.kind} '${s.name}' to an expression — a variable-length array parameter shall be connected to a variable (IEC 61131-3 6.6.2.3)`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+      }
     }
   }
 
@@ -5830,7 +6009,17 @@ export class SemanticAnalyzer {
       return;
     }
 
-    // 8. Not found
+    // 8. Not found. EN and ENO are set and read by a call from outside its
+    // POU; its body has them only when it declares them (IEC 61131-3 6.6.1.5)
+    if (upper === "EN" || upper === "ENO") {
+      this.addError(
+        `Undeclared variable '${name}': a POU's body has ${upper} only when it declares it (${upper === "EN" ? "VAR_INPUT EN : BOOL := TRUE; END_VAR" : "VAR_OUTPUT ENO : BOOL; END_VAR"}), IEC 61131-3 6.6.1.5`,
+        sourceSpan.startLine,
+        sourceSpan.startCol,
+        sourceSpan.file,
+      );
+      return;
+    }
     this.addError(
       `Undeclared variable '${name}'`,
       sourceSpan.startLine,

@@ -1456,7 +1456,7 @@ export class ASTBuilder {
     // Get element type from nested dataType
     const elementTypeNode = getFirstNode(arrayChildren.dataType);
     let elementTypeName = "INT";
-    let elementMaxLength: number | undefined;
+    let elementMaxLength: number | string | undefined;
     if (elementTypeNode) {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemName = getDataTypeName(elemChildren);
@@ -1466,7 +1466,7 @@ export class ASTBuilder {
       // The element's own declared length — `STRING(23)` in
       // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
       const length = this.buildTypeReference(elementTypeNode).maxLength;
-      if (typeof length === "number") elementMaxLength = length;
+      if (length !== undefined) elementMaxLength = length;
     }
 
     // Extract integer bounds from dimensions
@@ -2208,7 +2208,7 @@ export class ASTBuilder {
     // Get element type from nested dataType
     const elementTypeNode = getFirstNode(arrayChildren.dataType);
     let elementTypeName = "INT";
-    let elementMaxLength: number | undefined;
+    let elementMaxLength: number | string | undefined;
     if (elementTypeNode) {
       const elemChildren = elementTypeNode.children as CstChildren;
       const elemName = getDataTypeName(elemChildren);
@@ -2218,7 +2218,7 @@ export class ASTBuilder {
       // The element's own declared length — `STRING(23)` in
       // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
       const length = this.buildTypeReference(elementTypeNode).maxLength;
-      if (typeof length === "number") elementMaxLength = length;
+      if (length !== undefined) elementMaxLength = length;
     }
 
     // Create synthetic name based on whether it's VLA or fixed
@@ -2263,9 +2263,11 @@ export class ASTBuilder {
     if (arrayDimensions) {
       result.arrayDimensions = arrayDimensions;
       result.elementTypeName = elementTypeName;
-      if (elementMaxLength !== undefined) {
-        result.elementMaxLength = elementMaxLength;
-      }
+    }
+    // An ARRAY[*] OF STRING(n) keeps its element's length too: the element
+    // type is in its name only, its length nowhere else.
+    if ((arrayDimensions || isVLA) && elementMaxLength !== undefined) {
+      result.elementMaxLength = elementMaxLength;
     }
     // Also on an ARRAY[*], whose element type is otherwise only in its name.
     const elementChain = this.elementReferenceChain(elementTypeNode);

@@ -42,7 +42,10 @@ import type {
   VariableSymbol,
 } from "./symbol-table.js";
 import { libraryBlockMember } from "./symbol-table.js";
-import type { StdFunctionRegistry } from "./std-function-registry.js";
+import type {
+  StdFunctionDescriptor,
+  StdFunctionRegistry,
+} from "./std-function-registry.js";
 import type { CompileError } from "../types.js";
 import {
   ELEMENTARY_TYPES,
@@ -296,7 +299,30 @@ export interface AnalyzerRules {
   incompleteCalls?: boolean;
 }
 
+/**
+ * The type of a call whose result is the type of its first input: that of the
+ * first input given of the same kind, as an input a formal call leaves out
+ * takes the type the others give it (IEC 61131-3 6.6.1.4.2).
+ */
+function firstGivenType(
+  expr: FunctionCallExpression,
+  desc: StdFunctionDescriptor,
+): IECType | undefined {
+  const userArgs = stripEnEno(expr.arguments);
+  const first = desc.params[0];
+  for (let i = 0; i < userArgs.length; i++) {
+    const arg = userArgs[i]!;
+    if (arg.defaulted === true) continue;
+    const param = desc.params[Math.min(i, desc.params.length - 1)];
+    if (i > 0 && param?.constraint !== first?.constraint) continue;
+    if (arg.value.resolvedType) return arg.value.resolvedType;
+  }
+  return undefined;
+}
+
 export class TypeChecker {
+  /** The call of the FunctionCallStatement being checked: a call that is a statement, not a value. */
+  private statementCall: Expression | undefined;
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
   private ast: CompilationUnit | undefined;
@@ -1506,8 +1532,10 @@ export class TypeChecker {
     expr: FunctionCallExpression,
     scope: Scope,
   ): IECType | undefined {
-    // Resolve argument expressions
+    // Resolve argument expressions; an input a formal call leaves out has no
+    // expression of its own: it takes the type the call gives it
     for (const arg of expr.arguments) {
+      if (arg.defaulted === true) continue;
       this.resolveExprType(arg.value, scope);
     }
     this.validateReferenceArguments(expr, scope);
@@ -1538,6 +1566,19 @@ export class TypeChecker {
     if (funcSymbol !== undefined) {
       // A function of this unit: an omitted in-out is refused, as for a
       // method (a library function's declaration is a placeholder).
+      // a function without function result (IEC 61131-3 Table 20 3) is
+      // called as a statement: it has no value
+      if (
+        funcSymbol.declaration?.returnType.name.toUpperCase() === "VOID" &&
+        this.statementCall !== expr
+      ) {
+        this.addError(
+          `'${nameUpper}' has no result: call it as a statement and read its outputs with '=>'`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
       if (
         funcSymbol.declaration !== undefined &&
         this.ast?.functions.includes(funcSymbol.declaration) === true
@@ -1558,8 +1599,7 @@ export class TypeChecker {
       if (returnType && isGenericGroupType(returnType) && this.stdRegistry) {
         const desc = this.stdRegistry.lookup(nameUpper);
         if (desc?.returnMatchesFirstParam) {
-          const userArgs = stripEnEno(expr.arguments);
-          const firstArgType = userArgs[0]?.value.resolvedType;
+          const firstArgType = firstGivenType(expr, desc);
           if (firstArgType) returnType = firstArgType;
         }
       }
@@ -1605,13 +1645,10 @@ export class TypeChecker {
         // Return matches first parameter (skipping EN/ENO — they're not part
         // of the declared signature).
         if (desc.returnMatchesFirstParam) {
-          const userArgs = stripEnEno(expr.arguments);
-          if (userArgs.length > 0) {
-            const firstArgType = userArgs[0]!.value.resolvedType;
-            if (firstArgType) {
-              expr.resolvedType = firstArgType;
-              return firstArgType;
-            }
+          const firstArgType = firstGivenType(expr, desc);
+          if (firstArgType) {
+            expr.resolvedType = firstArgType;
+            return firstArgType;
           }
         }
       }
@@ -2548,7 +2585,9 @@ export class TypeChecker {
 
       case "FunctionCallStatement": {
         // resolveExprType already validates function call args
+        this.statementCall = stmt.call;
         this.resolveExprType(stmt.call, scope);
+        this.statementCall = undefined;
         break;
       }
 
@@ -3333,6 +3372,7 @@ export class TypeChecker {
     for (let i = 0; i < userArgs.length && i < desc.params.length; i++) {
       const arg = userArgs[i]!;
       const param = desc.params[i]!;
+      if (arg.defaulted === true) continue;
       let argType = arg.value.resolvedType;
 
       // An enumerated value takes only SEL, MUX, EQ and NE (Table 38); a value

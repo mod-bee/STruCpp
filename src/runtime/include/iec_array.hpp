@@ -545,6 +545,12 @@ public:
     int64_t lower_bound(int = 1) const noexcept { return lower_; }
     int64_t upper_bound(int = 1) const noexcept { return upper_; }
     int64_t length() const noexcept { return upper_ - lower_ + 1; }
+
+    // Every element set to v: a function's VAR_OUTPUT ARRAY[*] at the start
+    // of each call (IEC 61131-3 6.6.2.1: a function stores no output).
+    void fill(const T& v) {
+        for (int64_t i = 0; i < length(); ++i) data_[i] = v;
+    }
 };
 
 // 2D ArrayView - type-erased wrapper for ARRAY[*, *] OF T
@@ -608,6 +614,12 @@ public:
 
     int64_t lower_bound(int dim) const noexcept { return dim == 1 ? lower1_ : lower2_; }
     int64_t upper_bound(int dim) const noexcept { return dim == 1 ? upper1_ : upper2_; }
+
+    // Every element set to v, as ArrayView1D::fill.
+    void fill(const T& v) {
+        const int64_t n = (upper1_ - lower1_ + 1) * dim2_;
+        for (int64_t i = 0; i < n; ++i) data_[i] = v;
+    }
 };
 
 /**

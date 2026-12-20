@@ -129,7 +129,7 @@ export interface LibraryVarType {
   /** Declared length of a `STRING(n)` / `WSTRING(n)`; absent when unqualified. */
   maxLength?: number;
   /** Declared length of an inline array's `STRING(n)` element. */
-  elementMaxLength?: number;
+  elementMaxLength?: number | string;
   /**
    * `R_EDGE` / `F_EDGE` on a BOOL input (IEC 61131-3 6.6.3.2 item 13, Annex A
    * `Edge_Decl`): the block acts on the input's rising / falling edge. The

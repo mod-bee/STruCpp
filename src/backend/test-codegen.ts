@@ -131,7 +131,11 @@ export class TestCodeGenerator extends CodeGenerator {
     params: string[];
   } {
     return {
-      returnType: this.mapTypeRefToCpp(func.returnType),
+      // a function without function result (IEC 61131-3 Table 20 3) is void
+      returnType:
+        func.returnType.name.toUpperCase() === "VOID"
+          ? "void"
+          : this.mapTypeRefToCpp(func.returnType),
       params: this.generateFunctionParams(func),
     };
   }

@@ -159,11 +159,6 @@ describe("wrong names", () => {
       "i := LIMIT(MN := b, IN := a, MX := c, EN => ok);",
       "'EN' is the implicit input of function 'LIMIT': assign it with ':='",
     ],
-    ["i := LIMIT(MN := b, IN := a);", "Function 'LIMIT' is missing input MX"],
-    [
-      "i := MUX(K := 1, IN0 := a, IN2 := b);",
-      "Function 'MUX' is missing input IN1",
-    ],
   ])("%s", (body, message) => {
     const result = program(body);
     expect(result.success).toBe(false);

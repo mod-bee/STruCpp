@@ -158,7 +158,7 @@ interface TypeShape {
   arrayDimensions?: Array<{ start: number; end: number }>;
   elementTypeName?: string;
   /** Declared length of an inline array's ELEMENT — `ARRAY [0..3] OF STRING(23)`. */
-  elementMaxLength?: number;
+  elementMaxLength?: number | string;
   elementReferenceChain?: ReferenceKind[];
 }
 
@@ -898,6 +898,8 @@ export class CodeGenerator {
 
   /** UPPER names of the functions declared without a return value. */
   private voidFunctions: Set<string> = new Set();
+  /** Whether the function being generated has a result (IEC 61131-3 Table 20 3: it may have none). */
+  private currentFunctionHasResult = true;
 
   /** Code that stands in for an argument expression while a call that binds
    *  a shared global by reference is rendered (see renderGlobalByRefCall). */
@@ -1139,6 +1141,15 @@ export class CodeGenerator {
               typeRef.elementMaxLength,
             );
       baseType = formatArrayType(elemCpp, typeRef.arrayDimensions);
+    } else if (
+      typeRef.elementMaxLength !== undefined &&
+      !typeRef.elementReferenceChain &&
+      VLA_TYPE_NAME.test(typeRef.name)
+    ) {
+      // ARRAY[*] OF STRING(n): a view over elements of that length, the
+      // caller's array's own (a 254-character view does not bind to them).
+      const [, ndims, elem] = VLA_TYPE_NAME.exec(typeRef.name)!;
+      baseType = `ArrayView${ndims}D<${this.mapVarTypeToCpp(elem!, typeRef.elementMaxLength)}>`;
     } else if (
       typeRef.elementReferenceChain &&
       VLA_TYPE_NAME.test(typeRef.name)
@@ -3906,7 +3917,7 @@ export class CodeGenerator {
     this.emitHeaderLineDirective(func.sourceSpan.startLine);
     const declLine = this.currentHeaderLine;
     this.emitHeader(
-      `${this.mapTypeRefToCpp(func.returnType)} ${func.name}(${params.join(", ")});`,
+      `${this.functionCppResult(func)} ${func.name}(${params.join(", ")});`,
     );
     this.recordHeaderLineMapping(func.sourceSpan.startLine, declLine);
   }
@@ -3957,9 +3968,16 @@ export class CodeGenerator {
       } else if (block.blockType === "VAR_OUTPUT") {
         // By pointer, NULL for an output the call omits: the function binds
         // its own slot then (functionParamBindings), so a call site builds
-        // no temporary for it — as a method's outputs.
+        // no temporary for it — as a method's outputs. An ARRAY [*] is a view
+        // onto the caller's array, which IEC 61131-3 6.6.2.3 requires.
         for (const decl of block.declarations) {
           for (const name of decl.names) {
+            if (VLA_TYPE_NAME.test(decl.type.name)) {
+              params.push(
+                `${this.mapTypeRefToCpp(decl.type)} ${this.functionVarName(name, decl.type.name)}`,
+              );
+              continue;
+            }
             params.push(
               `${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}* ${this.functionVarName(name, decl.type.name)}${METHOD_OUTPUT_SUFFIX}`,
             );
@@ -4031,13 +4049,50 @@ export class CodeGenerator {
       if (block.blockType !== "VAR_OUTPUT") continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(decl.type));
-          const cppName = this.functionVarName(name, decl.type.name);
           lines.push(
-            `    strucpp::OutSlot<${cppType}> ${cppName}__slot; ${cppType}& ${cppName} = ${cppName}__slot.bind(${cppName}${METHOD_OUTPUT_SUFFIX}); (void)${cppName};`,
+            ...this.outputBinding(
+              decl,
+              this.functionVarName(name, decl.type.name),
+            ),
           );
         }
       }
+    }
+    return lines;
+  }
+
+  /**
+   * A function's or method's VAR_OUTPUT at the top of its body: bound to the
+   * caller's variable (or a slot of its own when the call leaves it out), then
+   * set to its initial value. A function stores nothing from one call to the
+   * next, its outputs neither (IEC 61131-3 6.6.2.1, 6.6.2.3; a method's
+   * variables likewise, 6.6.5.4.4 rule 9): an output the body does not write
+   * has its initial value after the call, not what the caller's variable held.
+   * An ARRAY [*] is the caller's array, each element set to the element type's.
+   */
+  private outputBinding(decl: VarDeclaration, cppName: string): string[] {
+    if (VLA_TYPE_NAME.test(decl.type.name)) {
+      const elem = VLA_TYPE_NAME.exec(decl.type.name)![2]!;
+      const elemCpp = this.isUserDefinedType(elem)
+        ? elem
+        : this.mapVarTypeToCpp(elem, decl.type.elementMaxLength);
+      const init =
+        decl.elementInitialValue !== undefined
+          ? `${elemCpp}(${this.generateInitializer(decl.elementInitialValue, elemCpp, elem)})`
+          : `${elemCpp}{}`;
+      return this.isFBType(elem) ? [] : [`    ${cppName}.fill(${init});`];
+    }
+    const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(decl.type));
+    const lines = [
+      `    strucpp::OutSlot<${cppType}> ${cppName}__slot; ${cppType}& ${cppName} = ${cppName}__slot.bind(${cppName}${METHOD_OUTPUT_SUFFIX}); (void)${cppName};`,
+    ];
+    const direct =
+      !decl.type.referenceKind || decl.type.referenceKind === "none";
+    if (direct && !this.isFBType(decl.type.name)) {
+      const fullType = this.mapTypeRefToCpp(decl.type);
+      lines.push(
+        `    { ${fullType} ${cppName}__init${this.localInitializer(decl, fullType)}; ${cppName} = ${cppName}__init; }`,
+      );
     }
     return lines;
   }
@@ -4275,18 +4330,25 @@ export class CodeGenerator {
             // mapTypeRefToCpp preserves arrayDimensions / elementTypeName
             // (so inline ARRAY params emit Array1D<...>) while
             // toParamTypeRef strips STRING/WSTRING maxLength so any
-            // string size binds to the &-reference.
+            // string size binds to the &-reference. An ARRAY [*] is a view,
+            // reference-like itself, made from the caller's array.
             params.push(
-              `${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}& ${name}`,
+              VLA_TYPE_NAME.test(decl.type.name)
+                ? `${this.mapTypeRefToCpp(decl.type)} ${name}`
+                : `${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}& ${name}`,
             );
           }
         }
       } else if (block.blockType === "VAR_OUTPUT") {
         // By pointer, NULL for an output the call omits: the method binds
         // its own slot then (methodOutputBindings), so a call site builds no
-        // temporary for it.
+        // temporary for it. An ARRAY [*] is a view onto the caller's array.
         for (const decl of block.declarations) {
           for (const name of decl.names) {
+            if (VLA_TYPE_NAME.test(decl.type.name)) {
+              params.push(`${this.mapTypeRefToCpp(decl.type)} ${name}`);
+              continue;
+            }
             params.push(
               `${this.mapTypeRefToCpp(this.toParamTypeRef(decl.type))}* ${name}${METHOD_OUTPUT_SUFFIX}`,
             );
@@ -4325,10 +4387,7 @@ export class CodeGenerator {
       if (block.blockType !== "VAR_OUTPUT") continue;
       for (const decl of block.declarations) {
         for (const name of decl.names) {
-          const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(decl.type));
-          lines.push(
-            `    strucpp::OutSlot<${cppType}> ${name}__slot; ${cppType}& ${name} = ${name}__slot.bind(${name}${METHOD_OUTPUT_SUFFIX}); (void)${name};`,
-          );
+          lines.push(...this.outputBinding(decl, name));
         }
       }
     }
@@ -4786,13 +4845,15 @@ export class CodeGenerator {
     func: CompilationUnit["functions"][0],
   ): void {
     const params = this.generateFunctionParams(func);
-    const retType = this.mapTypeRefToCpp(func.returnType);
+    const retType = this.functionCppResult(func);
+    const hasResult = retType !== "void";
 
     // Helper to emit local variable declarations (VAR/VAR_TEMP) and body
     const emitFunctionBody = (funcName: string) => {
       for (const line of this.functionParamBindings(func)) this.emit(line);
-      this.emit(`    ${retType} ${funcName}_result;`);
+      if (hasResult) this.emit(`    ${retType} ${funcName}_result;`);
       this.currentFunctionName = func.name;
+      this.currentFunctionHasResult = hasResult;
       this.enterScope(func.varBlocks);
       // VAR_EXTERNAL (IEC 61131-3 Ed.3 6.6.2.2): the body reaches the global
       // through its GlobalVar, locked like a PROGRAM's or a block's access.
@@ -4838,7 +4899,7 @@ export class CodeGenerator {
       this.globalRefs = savedRefs;
       this.exitScope();
       this.currentFunctionName = undefined;
-      this.emit(`    return ${funcName}_result;`);
+      if (hasResult) this.emit(`    return ${funcName}_result;`);
     };
 
     if (this.options.isTestBuild) {
@@ -4874,6 +4935,13 @@ export class CodeGenerator {
       this.emit("");
       this.recordLineMapping(func.sourceSpan.startLine, funcImplLine);
     }
+  }
+
+  /** The C++ result type of a function: void for one without function result (IEC 61131-3 Table 20 3). */
+  private functionCppResult(func: CompilationUnit["functions"][0]): string {
+    return func.returnType.name.toUpperCase() === "VOID"
+      ? "void"
+      : this.mapTypeRefToCpp(func.returnType);
   }
 
   /**
@@ -6587,7 +6655,7 @@ export class CodeGenerator {
    * In programs/FBs: return;
    */
   private generateReturnStatement(indent: string): void {
-    if (this.currentFunctionName) {
+    if (this.currentFunctionName && this.currentFunctionHasResult) {
       this.emit(`${indent}return ${this.currentFunctionName}_result;`);
     } else {
       this.emit(`${indent}return;`);
@@ -7584,7 +7652,10 @@ export class CodeGenerator {
         if (passing?.kind === "string") return `strucpp::str_arg(${code})`;
         return code;
       }
-      if (param?.kind === "VAR_OUTPUT") {
+      if (
+        param?.kind === "VAR_OUTPUT" &&
+        !VLA_TYPE_NAME.test(param.type.name)
+      ) {
         const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(param.type));
         return `strucpp::out_ptr<${cppType}>(${code})`;
       }
@@ -7613,6 +7684,8 @@ export class CodeGenerator {
         : code;
     }
     if (param?.kind !== "VAR_OUTPUT") return code;
+    // An ARRAY [*] output: the view made from the caller's array.
+    if (VLA_TYPE_NAME.test(param.type.name)) return code;
     const cppType = this.mapTypeRefToCpp(this.toParamTypeRef(param.type));
     // NOT o => v: the callee writes a copy, stored negated into v after the call.
     if (negated) return `strucpp::neg_out<${cppType}>(${code})`;
@@ -8165,30 +8238,102 @@ export class CodeGenerator {
    * deduction succeeds. Casts literals to the dominant variable type, or widens
    * all args to the widest type if variables differ.
    */
+  /**
+   * An input a formal call leaves out: the default value of its data type
+   * (IEC 61131-3 6.6.1.4.2) — of the type it names, or of the type an input
+   * of the same kind is given with; an untyped 0 when none is given.
+   */
+  private defaultedStdArg(
+    argExprs: FunctionCallExpression["arguments"],
+    idx: number,
+    stdFunc: { params: Array<{ constraint: string; specificType?: string }> },
+  ): string {
+    const paramAt = (i: number) =>
+      stdFunc.params[Math.min(i, stdFunc.params.length - 1)];
+    const param = paramAt(idx);
+    if (param?.constraint === "specific" && param.specificType)
+      return `${this.typeCodeGen.mapTypeToCpp(param.specificType.toUpperCase())}{}`;
+    if (param?.constraint === "BOOL") return "IEC_BOOL{}";
+    const of = (name: string) => `${this.typeCodeGen.mapTypeToCpp(name)}{}`;
+    let literal: string | undefined;
+    for (let i = 0; i < argExprs.length; i++) {
+      const other = argExprs[i]!;
+      if (i === idx || other.defaulted === true || other.isOutput) continue;
+      if (paramAt(i)?.constraint !== param?.constraint) continue;
+      if (other.value.kind === "LiteralExpression") {
+        // a literal's own C++ is a raw value: its IEC type names the default
+        literal ??= other.value.typePrefix ?? other.value.literalType;
+        continue;
+      }
+      return `std::decay_t<decltype(${this.generateExpression(other.value)})>{}`;
+    }
+    const kind = literal?.toUpperCase();
+    if (kind === "STRING" || kind === "WSTRING" || kind === "BOOL")
+      return of(kind);
+    if (
+      kind === "TIME" ||
+      kind === "DATE" ||
+      kind === "TIME_OF_DAY" ||
+      kind === "DATE_AND_TIME"
+    )
+      return of(kind);
+    if (kind === undefined && param?.constraint === "ANY_STRING")
+      return of("STRING");
+    return "0";
+  }
+
   private harmonizeStdFuncArgs(
     args: string[],
     argExprs: FunctionCallExpression["arguments"],
     stdFunc: { params: Array<{ constraint: string }> },
     typeOverrides: Array<string | undefined> = [],
   ): void {
-    // Only harmonize when all params share the same generic constraint
     if (stdFunc.params.length === 0) return;
-    const firstConstraint = stdFunc.params[0]!.constraint;
-    if (firstConstraint === "specific" || firstConstraint === "BOOL") return;
-    const allSame = stdFunc.params.every(
-      (p) => p.constraint === firstConstraint,
-    );
-    if (!allSame) return;
-
     // Infer types for all arguments
     const argTypes: (string | undefined)[] = argExprs.map(
       (a, i) => typeOverrides[i] ?? this.inferExprType(a.value),
     );
+    // The inputs of one generic kind share one type (IEC 61131-3 6.4.2: all
+    // of a generic function's inputs of one generic type are of the same
+    // type): LIMIT's three, SEL's IN0 and IN1, MUX's IN0..INn — harmonized
+    // apart from a selector (G, K) or a shift count (N) of another kind.
+    const indices = argExprs.map((_, i) => i).filter((i) => i < args.length);
+    const first = stdFunc.params[0]!.constraint;
+    if (stdFunc.params.every((p) => p.constraint === first)) {
+      if (first !== "specific" && first !== "BOOL")
+        this.harmonizeGroup(args, argExprs, indices, argTypes);
+      return;
+    }
+    const groups = new Map<string, number[]>();
+    for (let i = 0; i < argExprs.length && i < args.length; i++) {
+      const constraint =
+        stdFunc.params[Math.min(i, stdFunc.params.length - 1)]!.constraint;
+      if (constraint === "specific" || constraint === "BOOL") continue;
+      const group = groups.get(constraint) ?? [];
+      group.push(i);
+      groups.set(constraint, group);
+    }
+    const isString = (t: string | undefined) =>
+      t !== undefined && /^W?STRING\b/i.test(t);
+    for (const group of groups.values()) {
+      if (group.length < 2) continue;
+      // a string goes to the runtime's own string overloads
+      if (group.some((i) => isString(argTypes[i]))) continue;
+      this.harmonizeGroup(args, argExprs, group, argTypes);
+    }
+  }
 
+  /** Cast the arguments at `indices` to the one type they share. */
+  private harmonizeGroup(
+    args: string[],
+    argExprs: FunctionCallExpression["arguments"],
+    indices: number[],
+    argTypes: (string | undefined)[],
+  ): void {
     // Separate variable types from literal types
     const varTypes: string[] = [];
     const literalIndices: number[] = [];
-    for (let i = 0; i < argExprs.length && i < args.length; i++) {
+    for (const i of indices) {
       const expr = argExprs[i]!.value;
       const t = argTypes[i];
       if (!t) continue;
@@ -8265,7 +8410,7 @@ export class CodeGenerator {
     }
 
     // Cast variable args that need widening to dominant type
-    for (let i = 0; i < args.length && i < argExprs.length; i++) {
+    for (const i of indices) {
       if (literalIndices.includes(i)) continue;
       const t = argTypes[i];
       if (t && t !== dominant && this.canImplicitWiden(t, dominant)) {
@@ -8551,6 +8696,8 @@ export class CodeGenerator {
         }
       }
       const args = expr.arguments.map((arg, idx) => {
+        if (arg.defaulted === true)
+          return this.defaultedStdArg(expr.arguments, idx, stdFunc);
         let generated = this.generateExpression(arg.value);
         // For the bare `TO_xxx(temporal_var)` spelling, `nameUpper` is
         // a registered std function (not a `*_TO_*` form) so the source
@@ -9839,6 +9986,15 @@ export class CodeGenerator {
   ): FunctionCallExpression | undefined {
     const obj = call.object;
     if (obj.kind !== "VariableExpression") return undefined;
+    // a method of the object is called as a method (fbs[1].Draw())
+    const root = this.currentScopeVarTypeRefs.get(obj.name.toUpperCase());
+    const objType =
+      root !== undefined
+        ? resolveAccessType(root, obj, this.accessLookup)
+        : undefined;
+    if (this.findMethodDecl(objType?.name, call.methodName) !== undefined) {
+      return undefined;
+    }
     const instance: VariableExpression = {
       ...obj,
       fieldAccess: [...obj.fieldAccess, call.methodName],
