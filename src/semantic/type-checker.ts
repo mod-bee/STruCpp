@@ -1631,6 +1631,12 @@ export class TypeChecker {
     if (globalSymbol?.kind === "functionBlock") {
       return undefined; // FB invocation, no direct return type
     }
+    // A program called by name (CODESYS, TwinCAT: `Prg(in := 1, out => x)`),
+    // which an external code generator gives the one set of values the program
+    // has; its arguments are checked there.
+    if (globalSymbol?.kind === "program" && this.rules.externalCodegen) {
+      return undefined;
+    }
 
     // `inst.M()` reaches here as one FunctionCallExpression named "INST.M"
     // rather than as a MethodCallExpression, so the dotted form is resolved

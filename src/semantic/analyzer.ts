@@ -1143,7 +1143,11 @@ export class SemanticAnalyzer {
     // temporaries (IEC 61131-3 6.5.2.1, 6.6.3.2, 6.6.5.5-6.6.5.10, 6.6.7.2)
     const isFbType = (name: string): boolean =>
       this.symbolTables.lookupFunctionBlock(name) !== undefined;
-    for (const e of checkFunctionBlockRules(ast, isFbType)) {
+    for (const e of checkFunctionBlockRules(
+      ast,
+      isFbType,
+      this.rules.externalCodegen === true,
+    )) {
       const { startLine, startCol, file } = e.span;
       if (e.warning) this.addWarning(e.message, startLine, startCol, file);
       else this.addError(e.message, startLine, startCol, file);
@@ -1827,6 +1831,9 @@ export class SemanticAnalyzer {
               stmt.target,
               symbol.declaration?.type.name,
             );
+          } else if (symbol?.kind === "program" && this.rules.externalCodegen) {
+            // a program's variables by its name (CODESYS, TwinCAT)
+            this.checkConstantMemberWrite(stmt.target, symbol.name);
           }
         }
       }
@@ -1903,7 +1910,12 @@ export class SemanticAnalyzer {
       const fieldUpper = step.name.toUpperCase();
       let member: { block: VarBlock; decl: VarDeclaration } | undefined;
       const seen = new Set<string>();
-      let fb = this.symbolTables.lookupFunctionBlock(typeName)?.declaration;
+      let fb =
+        this.symbolTables.lookupFunctionBlock(typeName)?.declaration ??
+        (this.rules.externalCodegen
+          ? (this.symbolTables.lookupProgram(typeName)
+              ?.declaration as unknown as FunctionBlockDeclaration | undefined)
+          : undefined);
       while (
         fb !== undefined &&
         member === undefined &&
@@ -5669,7 +5681,10 @@ export class SemanticAnalyzer {
 
     let noun: string | null = null;
     if (sym.kind === "functionBlock") noun = "function block";
-    else if (sym.kind === "program") noun = "program";
+    // a program's values by its name (CODESYS, TwinCAT: `x := Prg.out`), given
+    // by an external code generator
+    else if (sym.kind === "program" && !this.rules.externalCodegen)
+      noun = "program";
     // Enum TYPEs intentionally allow `EnumType.Member` qualified
     // access — that's how the language disambiguates a member
     // shared between two enums.  Only flag non-enum type symbols

@@ -60,6 +60,8 @@ interface BodyContext {
   own: Map<string, VarDeclaration>;
   /** Declared type of every name in reach, upper case. */
   types: Map<string, string>;
+  /** The program whose body this is, upper case. */
+  program?: string;
 }
 
 const LOOPS = new Set(["ForStatement", "WhileStatement", "RepeatStatement"]);
@@ -69,9 +71,22 @@ class Family {
   /** The blocks a linked library declares (from its manifest). */
   readonly fromLibrary = new Set<FunctionBlockDeclaration>();
 
-  constructor(ast: CompilationUnit) {
+  constructor(ast: CompilationUnit, programsByName = false) {
     for (const fb of ast.functionBlocks)
       this.fbs.set(fb.name.toUpperCase(), fb);
+    // A program reached by its name (CODESYS, TwinCAT: `Prg.out`) is one
+    // instance of itself, with a block's access rules for its variables.
+    if (programsByName) {
+      for (const prog of ast.programs) {
+        if (this.fbs.has(prog.name.toUpperCase())) continue;
+        this.fbs.set(prog.name.toUpperCase(), {
+          ...prog,
+          kind: "FunctionBlockDeclaration",
+          methods: [],
+          properties: [],
+        } as unknown as FunctionBlockDeclaration);
+      }
+    }
     for (const fb of ast.libraryFunctionBlocks ?? []) {
       if (this.fbs.has(fb.name.toUpperCase())) continue;
       this.fbs.set(fb.name.toUpperCase(), fb);
@@ -173,20 +188,32 @@ function ownNames(blocks: readonly VarBlock[]): Map<string, VarDeclaration> {
   return map;
 }
 
-function bodies(ast: CompilationUnit, family: Family): BodyContext[] {
+function bodies(
+  ast: CompilationUnit,
+  family: Family,
+  programsByName = false,
+): BodyContext[] {
   const out: BodyContext[] = [];
+  // the programs, each the type of its own name, unless a variable takes it
+  const named = (): Map<string, string> =>
+    new Map(
+      programsByName
+        ? ast.programs.map((p) => [p.name.toUpperCase(), p.name.toUpperCase()])
+        : [],
+    );
   for (const prog of ast.programs) {
-    const types = new Map<string, string>();
+    const types = named();
     addNames(types, prog.varBlocks);
     out.push({
       pou: "program",
       stmts: prog.body,
       own: ownNames(prog.varBlocks),
       types,
+      program: prog.name.toUpperCase(),
     });
   }
   for (const func of ast.functions) {
-    const types = new Map<string, string>();
+    const types = named();
     addNames(types, func.varBlocks);
     out.push({
       pou: "function",
@@ -196,7 +223,7 @@ function bodies(ast: CompilationUnit, family: Family): BodyContext[] {
     });
   }
   for (const fb of ast.functionBlocks) {
-    const fbTypes = new Map<string, string>();
+    const fbTypes = named();
     for (const owner of family.lineage(fb).reverse())
       addNames(fbTypes, owner.varBlocks);
     out.push({
@@ -288,13 +315,14 @@ const accessName = (v: Visibility): string => v;
 export function checkFunctionBlockRules(
   ast: CompilationUnit,
   isFunctionBlockType: (name: string) => boolean,
+  programsByName = false,
 ): FbRuleError[] {
   const errors: FbRuleError[] = [];
   const err = (message: string, span: SourceSpan, warning?: true): void => {
     errors.push(warning ? { message, span, warning } : { message, span });
   };
-  const family = new Family(ast);
-  const contexts = bodies(ast, family);
+  const family = new Family(ast, programsByName);
+  const contexts = bodies(ast, family, programsByName);
 
   checkSectionQualifiers(ast, err);
   checkDeclarations(ast, family, isFunctionBlockType, err);
@@ -663,7 +691,9 @@ function checkMemberAccess(
       const access = hit.block.access ?? "PROTECTED";
       if (
         hit.block.blockType === "VAR" &&
-        !allowed(caller, hit.owner, access)
+        !allowed(caller, hit.owner, access) &&
+        // a program's own variables by its own name, in its body
+        hit.owner.name.toUpperCase() !== ctx.program
       ) {
         err(
           `'${name}' is a ${access}${hit.block.access === undefined ? " (the default)" : ""} variable of '${hit.owner.name}' and cannot be accessed from ${caller ? `'${caller.name}'` : "here"} (IEC 61131-3 6.6.5.10)`,
