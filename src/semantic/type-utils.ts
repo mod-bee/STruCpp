@@ -371,7 +371,7 @@ export interface PartialAccess {
   /** Which part, counting from the least significant. */
   index: number;
   /** The type the access yields. */
-  resultType: "BOOL" | "BYTE" | "WORD" | "DWORD";
+  resultType: "BOOL" | "BYTE" | "WORD" | "DWORD" | "LWORD";
 }
 
 const PARTIAL_ACCESS_SIZES: Record<string, PartialAccess["resultType"]> = {
@@ -379,6 +379,7 @@ const PARTIAL_ACCESS_SIZES: Record<string, PartialAccess["resultType"]> = {
   B: "BYTE",
   W: "WORD",
   D: "DWORD",
+  L: "LWORD",
 };
 
 const PARTIAL_ACCESS_WIDTHS: Record<PartialAccess["resultType"], number> = {
@@ -386,6 +387,7 @@ const PARTIAL_ACCESS_WIDTHS: Record<PartialAccess["resultType"], number> = {
   BYTE: 8,
   WORD: 16,
   DWORD: 32,
+  LWORD: 64,
 };
 
 /**
@@ -398,7 +400,7 @@ export function parsePartialAccess(field: string): PartialAccess | undefined {
   if (/^\d+$/.test(field)) {
     return { widthBits: 1, index: parseInt(field, 10), resultType: "BOOL" };
   }
-  const match = /^%([XBWD])(\d+)$/i.exec(field);
+  const match = /^%([XBWDL])(\d+)$/i.exec(field);
   if (!match) return undefined;
   const resultType = PARTIAL_ACCESS_SIZES[match[1]!.toUpperCase()]!;
   return {

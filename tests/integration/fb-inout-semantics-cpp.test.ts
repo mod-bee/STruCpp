@@ -126,7 +126,7 @@ VAR
   two : TwoIo; v : INT;
   mover : MoveIndex; k : INT; arr : ARRAY[1..3] OF INT;
   outerFb : Outer; recv : Rec;
-  setb : SetBit; w : WORD;
+  setb : SetBit; w : WORD; bx : BOOL;
   grow : Grow; s5 : STRING(254);
   adder : Add1; f : INT;
 END_VAR
@@ -136,7 +136,7 @@ END_VAR
   mover(i := k, el := arr[k]);
   recv.n := 1; recv.txt := 'a';
   outerFb(r := recv);
-  setb(b := w.3);          (* a bit: copied in and back *)
+  setb(b := bx); w.3 := bx; (* a bit has no address: a BOOL in-out, the bit set from it *)
   s5 := 'ab';
   grow(s := s5);           (* a longer string: copied in and back *)
   adder(x := f);
@@ -529,14 +529,14 @@ PROGRAM Main
     t : Touch; local : Rec;
     tg : Touch;
     pr : Pair; v : INT;
-    sb : SetBit; w : WORD;
+    sb : SetBit; w : WORD; bx : BOOL;
     gr : Grow; s5 : STRING(254);
     again : Pair;
   END_VAR
   t(r := local);
   tg(r := g);             (* under g's lock, bound to g itself *)
   pr(a := g2, b := g.n);  (* under the call lock: g2 and g both held, bound *)
-  sb(b := w.3);           (* a bit: a copy beside the call *)
+  sb(b := bx); w.3 := bx; (* a bit has no address: a BOOL in-out, bound to it *)
   s5 := 'ab';
   gr(s := s5);            (* a longer string: a copy beside the call *)
   again(a := v, b := v);   (* one variable on two in-outs *)
@@ -578,11 +578,11 @@ int main() {
     );
     // g.n: tg +1, pr +2; v: again +1+2 (both in-outs on v). TG.R, PR.A and
     // PR.B stay bound to the globals themselves (PR.B under the call lock);
-    // SB.B and GR.S were the call's copies: unbound after it, so the debugger
-    // has no value for them. (A shorter string is refused by the analyzer:
+    // SB.B stays bound to bx; GR.S was the call's copy: unbound after it, so
+    // the debugger has no value for it. (A shorter string is refused by the analyzer:
     // the block could write 20 characters into it.)
     expect(out).toBe(
-      "local=1,10,hello,100,1 dbg=1,10,100,1 tag=hello g=3,3 v=3 g2=1 pr=1,3 w=8 sb=-1 s5=abxyz gr=1 bound=1,1",
+      "local=1,10,hello,100,1 dbg=1,10,100,1 tag=hello g=3,3 v=3 g2=1 pr=1,3 w=8 sb=1 s5=abxyz gr=1 bound=1,1",
     );
   });
 });

@@ -655,7 +655,9 @@ int main() {
 }`,
     );
     // Bound to the global's own storage, inside the shared instance's lock: no copy.
-    expect(result.cppCode).toMatch(/__fbi\.REFDATA\.bind\(\*&IO->value\.MAPIN\);/);
+    expect(result.cppCode).toMatch(
+      /__fbi\.REFDATA\.bind\(\*&IO->value\.MAPIN\);/,
+    );
     expect(result.cppCode).not.toMatch(/__fbi\.REFDATA = /);
     expect(result.cppCode).toContain("R.bind(G2->value);");
     expect(result.cppCode).toContain("P = &(G3->value);");
@@ -762,7 +764,7 @@ int main() {
     );
   }, 120000);
 
-  it("binds outputs, bits, FB instances and indexed elements of globals by reference", () => {
+  it("binds outputs, FB instances and indexed elements of globals by reference", () => {
     const source = `
       FUNCTION_BLOCK Counter
         VAR_OUTPUT n : DINT; END_VAR
@@ -797,12 +799,14 @@ int main() {
       END_FUNCTION
       PROGRAM Main
         VAR_EXTERNAL dev : Plant; gCnt : Counter; gArr : ARRAY[0..3] OF DINT; gIdx : INT; gQ : BOOL; END_VAR
-        VAR ut : UseCounter; fl : Flip; ok : BOOL; x : INT; END_VAR
+        VAR ut : UseCounter; fl : Flip; ok : BOOL; x : INT; b2, b3 : BOOL; END_VAR
         ut(c := gCnt, go := TRUE, q => gQ);
         ut(c := dev.c, go := gQ, q => ok);
         ok := SetOut(o => dev.last);
-        ok := SetBit(dev.flags.3);
-        fl(b := dev.flags.2);
+        ok := SetBit(b3);
+        dev.flags.3 := b3;
+        fl(b := b2);
+        dev.flags.2 := b2;
         ok := BumpV(gArr[gIdx]);
         IF x <> 0 THEN
           x := 1;

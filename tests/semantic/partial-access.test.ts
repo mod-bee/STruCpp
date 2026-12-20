@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Autonomy / OpenPLC Project
 /**
- * Partial access: one part of a bit-field variable.
+ * Partial access: one part of a bit-field variable (IEC 61131-3 6.6.1.3,
+ * Table 17; CODESYS "Partial variable access" and "Bit access in variables").
  *
- * `X`/`B`/`W`/`D` is the width and the index counts from the least significant
- * end, so `Do.%B3` is a DWORD's most significant byte. `%X` is optional, so
- * `Wo.3` and `Wo.%X3` are one access.
+ * `X`/`B`/`W`/`D`/`L` is the width and the index counts from the least
+ * significant end, so `Do.%B3` is a DWORD's most significant byte. `%X` is
+ * optional, so `Wo.3` and `Wo.%X3` are one access.
  *
- * A part exists only where it is strictly narrower than the variable: there is
- * no `WORD.%W0`. The integer types are accepted too, and warn — see
- * BIT_ACCESSIBLE_TYPES.
+ * A part may be as wide as the variable (CODESYS: `%B0` of a BYTE, `%L0` of an
+ * LWORD), never wider. A bit numbered by a literal or a constant is CODESYS's
+ * bit access, which it documents for the integer types too; a sized part of an
+ * integer is accepted and warns — see BIT_ACCESSIBLE_TYPES. A single bit has
+ * no address: it cannot be passed to a VAR_IN_OUT, ADR or REF.
  */
 
 import { describe, expect, it } from "vitest";
@@ -56,12 +59,31 @@ describe("the parts each type has", () => {
     expect(build(body).errors).toEqual([]);
   });
 
-  // A part must be strictly narrower than the variable it comes from.
+  // A part as wide as the variable is the variable (CODESYS).
   it.each([
-    ["a WORD has no word", "wo := wo.%W0;", "Word access is not valid"],
-    ["a BYTE has no byte", "b8 := b8.%B0;", "Byte access is not valid"],
-    ["a DWORD has no dword", "dwo := dwo.%D0;", "Dword access is not valid"],
+    ["wo.%W0", "wo := wo.%W0;"],
+    ["b8.%B0", "b8 := b8.%B0;"],
+    ["dwo.%D0", "dwo := dwo.%D0;"],
+    ["lo.%L0", "lo := lo.%L0;"],
+  ])("accepts %s, a part as wide as the variable", (_label, body) => {
+    expect(build(body).errors).toEqual([]);
+  });
+
+  // A part wider than the variable does not exist, and a BOOL has no parts.
+  it.each([
     ["a WORD has no dword", "dwo := wo.%D0;", "Dword access is not valid"],
+    ["a BYTE has no word", "wo := b8.%W0;", "Word access is not valid"],
+    ["a DWORD has no lword", "lo := dwo.%L0;", "Lword access is not valid"],
+    [
+      "an LWORD has one lword",
+      "lo := lo.%L1;",
+      "Lword index 1 is out of range",
+    ],
+    [
+      "a BOOL has no bit",
+      "bo := bo.%X0;",
+      "Bit access is not valid on type BOOL",
+    ],
   ])("refuses %s", (_label, body, expected) => {
     expect(errorText(body)).toContain(expected);
   });
@@ -158,24 +180,33 @@ describe("the part's type", () => {
   });
 
   // A part assigned to its own type is exact, so nothing is reported.
-  it.each([
-    ["b8 := wo.%B1;"],
-    ["wo := dwo.%W1;"],
-    ["dwo := lo.%D1;"],
-  ])("reports nothing for an exact match: %s", (body) => {
-    const result = build(body);
-    expect(result.errors).toEqual([]);
-    expect(result.warnings).toEqual([]);
-  });
+  it.each([["b8 := wo.%B1;"], ["wo := dwo.%W1;"], ["dwo := lo.%D1;"]])(
+    "reports nothing for an exact match: %s",
+    (body) => {
+      const result = build(body);
+      expect(result.errors).toEqual([]);
+      expect(result.warnings).toEqual([]);
+    },
+  );
 });
 
 describe("the integer extension, accepted and reported", () => {
-  // A part of an integer compiles and warns, so an existing program keeps
-  // working and a new one is told it is outside the bit-field set.
+  // CODESYS "Bit access in variables" documents `v.3` on every integer type.
   it.each(["SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"])(
-    "accepts a bit of %s but warns",
+    "accepts a bit of %s, as CODESYS documents, without a warning",
     (type) => {
       const result = build("bo := v.3;", `bo : BOOL; v : ${type};`);
+      expect(result.errors).toEqual([]);
+      expect(result.warnings).toEqual([]);
+    },
+  );
+
+  // A sized part of an integer is neither IEC nor CODESYS: it compiles and
+  // warns, so an existing program keeps working and is told so.
+  it.each(["SINT", "INT", "DINT", "LINT", "USINT", "UINT", "UDINT", "ULINT"])(
+    "accepts %X0 of %s but warns",
+    (type) => {
+      const result = build("bo := v.%X0;", `bo : BOOL; v : ${type};`);
       expect(result.errors).toEqual([]);
       expect(result.warnings.map((w) => w.message).join("\n")).toContain(
         `Partial access on type ${type} is an extension`,
@@ -192,17 +223,18 @@ describe("the integer extension, accepted and reported", () => {
     },
   );
 
-  // Five flagged accesses in one program, and the BYTE one clean.
-  it("flags every integer access and leaves the bit-field one alone", () => {
+  // Five flagged sized parts in one program, and the bit numbers clean.
+  it("flags every sized part of an integer and leaves bit numbers alone", () => {
     const result = compile(
       `PROGRAM main
 VAR iTemp1 : INT; diTemp3 : DINT; uliTemp4 : ULINT; siTemp5 : SINT; usiTemp6 : USINT; byTemp2 : BYTE; END_VAR
-iTemp1.3 := TRUE;
-diTemp3.4 := TRUE;
-uliTemp4.18 := FALSE;
-siTemp5.2 := FALSE;
-usiTemp6.3 := TRUE;
+iTemp1.%B1 := 0;
+diTemp3.%W1 := 0;
+uliTemp4.%D1 := 0;
+siTemp5.%X2 := FALSE;
+usiTemp6.%B0 := 3;
 byTemp2.5 := FALSE;
+iTemp1.3 := TRUE;
 END_PROGRAM`,
       { programName: "main" },
     );
@@ -228,9 +260,12 @@ describe("direct variables", () => {
   // here, so the form cannot be written at all.
   it("cannot use a direct variable in an expression", () => {
     expect(
-      compile(`PROGRAM main VAR f : BOOL; END_VAR f := %IB10.%X0; END_PROGRAM`, {
-        programName: "main",
-      }).success,
+      compile(
+        `PROGRAM main VAR f : BOOL; END_VAR f := %IB10.%X0; END_PROGRAM`,
+        {
+          programName: "main",
+        },
+      ).success,
     ).toBe(false);
   });
 
@@ -242,6 +277,106 @@ describe("direct variables", () => {
         `PROGRAM main VAR b AT %IB10 : BYTE; f : BOOL; END_VAR f := b.%X0; END_PROGRAM`,
         { programName: "main" },
       ).errors,
+    ).toEqual([]);
+  });
+});
+
+describe("a bit numbered by a constant (CODESYS)", () => {
+  it("reads and writes the bit a global constant numbers", () => {
+    const result = compile(
+      `VAR_GLOBAL CONSTANT gc_usiENABLE : USINT := 2; END_VAR
+PROGRAM main VAR iX : INT; bo : BOOL; END_VAR
+iX.gc_usiENABLE := TRUE; bo := iX.gc_usiENABLE;
+END_PROGRAM`,
+      { programName: "main" },
+    );
+    expect(result.errors).toEqual([]);
+    expect(result.cppCode).toContain("<< 2");
+  });
+
+  it("follows a local constant through another", () => {
+    expect(
+      build(
+        "bo := wo.K;",
+        "bo : BOOL; wo : WORD; END_VAR VAR CONSTANT A : INT := 1; K : INT := A + 2;",
+      ).errors,
+    ).toEqual([]);
+  });
+
+  it("checks the constant's range", () => {
+    expect(
+      errorText(
+        "bo := wo.K;",
+        "bo : BOOL; wo : WORD; END_VAR VAR CONSTANT K : INT := 16;",
+      ),
+    ).toContain("Bit index 16 is out of range");
+  });
+
+  it("does not take a variable hiding a constant as a bit number", () => {
+    const result = compile(
+      `VAR_GLOBAL CONSTANT K : INT := 2; END_VAR
+PROGRAM main VAR K : INT := 1; wo : WORD; bo : BOOL; END_VAR
+bo := wo.K;
+END_PROGRAM`,
+      { programName: "main" },
+    );
+    expect(result.errors.map((e) => e.message).join("\n")).toContain(
+      "'K' is not a member of WORD",
+    );
+  });
+});
+
+describe("a part of a part", () => {
+  it("takes a byte of a word of a DWORD", () => {
+    expect(build("b8 := dwo.%W1.%B1; dwo.%W0.%B0 := 0;").errors).toEqual([]);
+  });
+
+  it("checks the inner part against the outer part's type", () => {
+    expect(errorText("b8 := dwo.%W1.%B2;")).toContain(
+      "Byte index 2 is out of range for type WORD",
+    );
+  });
+});
+
+describe("a single bit has no address", () => {
+  const FN = `FUNCTION F : INT VAR_IN_OUT x : BOOL; END_VAR x := TRUE; END_FUNCTION
+FUNCTION G : INT VAR_IN_OUT x : BYTE; END_VAR x := 1; END_FUNCTION
+FUNCTION_BLOCK FB VAR_IN_OUT x : BOOL; END_VAR x := TRUE; END_FUNCTION_BLOCK
+`;
+  const errs = (body: string, vars: string) =>
+    compile(`${FN}PROGRAM main VAR ${vars} END_VAR ${body} END_PROGRAM`, {
+      programName: "main",
+    }).errors.map((e) => e.message);
+
+  it.each([
+    [
+      "a function's in-out",
+      "F(x := wo.3);",
+      "A bit access cannot be assigned to in-out 'X'",
+    ],
+    [
+      "a block's in-out",
+      "fb(x := wo.%X3);",
+      "A bit access cannot be assigned to in-out 'X'",
+    ],
+    ["ADR", "p := ADR(wo.3);", "ADR() cannot take a single bit"],
+    ["REF", "r := REF(wo.3);", "REF() cannot take a single bit"],
+    ["REF=", "rr REF= wo.3;", "REF= cannot refer to a single bit"],
+  ])("refuses a bit to %s", (_label, body, expected) => {
+    expect(
+      errs(
+        body,
+        "wo : WORD; fb : FB; p : POINTER TO BOOL; r : REF_TO BOOL; rr : REFERENCE TO BOOL;",
+      ).join("\n"),
+    ).toContain(expected);
+  });
+
+  it("passes a byte part to an in-out and to ADR", () => {
+    expect(
+      errs(
+        "G(x := wo.%B1); pb := ADR(wo.%B1);",
+        "wo : WORD; pb : POINTER TO BYTE;",
+      ),
     ).toEqual([]);
   });
 });

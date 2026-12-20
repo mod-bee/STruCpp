@@ -738,12 +738,12 @@ export const Caret = createToken({ name: "Caret", pattern: /\^/ });
 export const Ampersand = createToken({ name: "Ampersand", pattern: /&/ });
 
 // Partial access to a bit-field variable: `Wo.%X15`, `Do.%B3`, `Lo.%W3`,
-// `Lo.%D1`. X/B/W/D is the width, the index counts from the least significant
+// `Lo.%D1`, `Lo.%L0` (CODESYS). X/B/W/D/L is the width, the index counts from the least significant
 // part. Unambiguous against DirectAddress, which needs an I/Q/M letter after
 // the `%`, but must still be listed BEFORE it.
 export const PartialAccess = createToken({
   name: "PartialAccess",
-  pattern: /%[XBWD][0-9]+/i,
+  pattern: /%[XBWDL][0-9]+/i,
 });
 
 // Located variable prefix

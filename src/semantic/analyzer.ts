@@ -46,7 +46,7 @@ import type {
   VariableSymbol,
 } from "./symbol-table.js";
 import { TypeChecker, type AnalyzerRules } from "./type-checker.js";
-import { constantScopes } from "./string-lengths.js";
+import { constantScopes, evalConstantInteger } from "./string-lengths.js";
 import {
   interfaceClosure,
   interfaceExtendsItself,
@@ -525,6 +525,9 @@ export class SemanticAnalyzer {
 
     // Initial values hold constants' values, not references to them.
     this.foldConstantInitializers(ast);
+
+    // `w.K`, a bit of w numbered by the constant K (CODESYS), is `w.<value of K>` from here on.
+    this.bindConstantBitIndices(ast);
 
     this.checkGlobalNamesAgainstStdFunctions(ast);
 
@@ -3059,6 +3062,16 @@ export class SemanticAnalyzer {
     while (value.kind === "ParenthesizedExpression") value = value.expression;
     const span = value.sourceSpan;
 
+    if (this.isBitPart(value)) {
+      this.addError(
+        `A bit access cannot be assigned to in-out '${slotName}' of '${callee}': a single bit has no address to refer to (CODESYS "Partial variable access"); pass a BOOL variable`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+      return;
+    }
+
     if (target.constant === true) {
       this.checkConstantInOutActual(callee, target, value, scope);
       return;
@@ -4691,6 +4704,14 @@ export class SemanticAnalyzer {
         stmt.kind === "RefAssignStatement" ||
         stmt.kind === "AssignmentAttemptStatement"
       ) {
+        if (stmt.kind === "RefAssignStatement" && this.isBitPart(stmt.source)) {
+          this.addError(
+            `REF= cannot refer to a single bit: a bit has no address (CODESYS "Partial variable access")`,
+            stmt.source.sourceSpan.startLine,
+            stmt.source.sourceSpan.startCol,
+            stmt.source.sourceSpan.file,
+          );
+        }
         this.validateExpression(stmt.target, varTypeMap, ast);
         this.validateExpression(stmt.source, varTypeMap, ast);
       } else if (stmt.kind === "FunctionCallStatement") {
@@ -4806,7 +4827,31 @@ export class SemanticAnalyzer {
       }
     } else if (expr.kind === "ParenthesizedExpression") {
       this.validateExpression(expr.expression, varTypeMap, ast);
+    } else if (expr.kind === "RefExpression") {
+      if (this.isBitPart(expr.operand)) {
+        this.addError(
+          `REF() cannot take a single bit: a bit has no address (CODESYS "Partial variable access")`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
+      this.validateExpression(expr.operand, varTypeMap, ast);
     }
+  }
+
+  /** A single bit of a variable (`w.3`, `w.%X3`), which has no address of its own. */
+  private isBitPart(expr: Expression): boolean {
+    while (expr.kind === "ParenthesizedExpression") expr = expr.expression;
+    if (expr.kind !== "VariableExpression") return false;
+    const chain = expr.accessChain;
+    const last =
+      chain === undefined || chain.length === 0
+        ? expr.fieldAccess[expr.fieldAccess.length - 1]
+        : chain[chain.length - 1]!.kind === "field"
+          ? (chain[chain.length - 1] as { name: string }).name
+          : undefined;
+    return last !== undefined && parsePartialAccess(last)?.widthBits === 1;
   }
 
   /**
@@ -5021,6 +5066,13 @@ export class SemanticAnalyzer {
       if (!this.isLValue(arg)) {
         this.addError(
           `${nameUpper}() requires a variable reference, not an expression`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      } else if (this.isBitPart(arg)) {
+        this.addError(
+          `${nameUpper}() cannot take a single bit: a bit has no address (CODESYS "Partial variable access"; BITADR gives a bit's offset)`,
           expr.sourceSpan.startLine,
           expr.sourceSpan.startCol,
           expr.sourceSpan.file,
@@ -5423,9 +5475,12 @@ export class SemanticAnalyzer {
       // Walk intermediate fields to resolve the type
       for (let j = 0; j < i; j++) {
         const intermediateField = expr.fieldAccess[j]!;
-        // An earlier partial access — nothing further can be resolved from it.
-        if (parsePartialAccess(intermediateField)) return;
-        typeName = resolveFieldType(typeName, intermediateField, ast);
+        // An earlier partial access: a part of it is taken of its type
+        // (`d.%W1.%B1`, CODESYS "Partial variable access").
+        const earlier = parsePartialAccess(intermediateField);
+        typeName = earlier
+          ? earlier.resultType
+          : resolveFieldType(typeName, intermediateField, ast);
         if (!typeName) return;
       }
 
@@ -5443,10 +5498,12 @@ export class SemanticAnalyzer {
       }
 
       // A part exists only where it is strictly narrower than the variable: a
-      // WORD has bytes and bits but no words, and nothing has a part as wide
-      // as itself. The count of parts follows from the widths.
+      // WORD has bytes and bits but no double words. A part as wide as the
+      // variable is the variable (CODESYS "Partial variable access": %B0 of a
+      // BYTE, %L0 of an LWORD); a BOOL has no parts. The count of parts
+      // follows from the widths.
       const parts = Math.floor(bits / part.widthBits);
-      if (parts <= 1) {
+      if (parts < 1 || typeUpper === "BOOL") {
         this.addError(
           `${partLabel(part)} access is not valid on type ${typeName}, which is ${bits} bits wide`,
           expr.sourceSpan.startLine,
@@ -5468,7 +5525,7 @@ export class SemanticAnalyzer {
       // Well formed, but on an integer rather than a bit-field type: accepted,
       // and reported. After the bounds checks, so a malformed access gets one
       // clear error rather than an error and an aside.
-      if (!isStandardPartialAccessType(typeUpper)) {
+      if (!isStandardPartialAccessType(typeUpper) && !/^\d+$/.test(field)) {
         this.addWarning(
           `Partial access on type ${typeName} is an extension — the standard set is BYTE, WORD, DWORD and LWORD`,
           expr.sourceSpan.startLine,
@@ -5476,7 +5533,118 @@ export class SemanticAnalyzer {
           expr.sourceSpan.file,
         );
       }
-      return; // Only check the first partial access
+      // A part of this part is checked in the next turn.
+    }
+  }
+
+  /**
+   * A bit numbered by a constant (CODESYS "Bit access in variables": `xFlag := wVar.gc_ENABLE;`): the member of an
+   * integer or bit-string variable that names no member but an integer constant in scope is the bit with that
+   * number. Written into the access as the number, so the checks and both back ends see an ordinary `w.2`.
+   * A part of a part (CODESYS "Partial variable access": `d.%W1.%B1`) is likewise written as the one part it is.
+   */
+  private bindConstantBitIndices(ast: CompilationUnit): void {
+    const globals = new Map<string, Expression>();
+    for (const block of [
+      ...ast.globalVarBlocks,
+      ...ast.configurations.flatMap((c) => c.varBlocks),
+    ]) {
+      if (!block.isConstant) continue;
+      for (const d of block.declarations)
+        if (d.initialValue)
+          for (const n of d.names) globals.set(n.toUpperCase(), d.initialValue);
+    }
+    const bind = (blocks: VarBlock[], roots: ASTNode[]): void => {
+      // A local declaration hides a global constant of the name; a local constant replaces it.
+      const constants = new Map(globals);
+      for (const block of blocks)
+        for (const d of block.declarations)
+          for (const n of d.names) {
+            if (block.isConstant && d.initialValue)
+              constants.set(n.toUpperCase(), d.initialValue);
+            else constants.delete(n.toUpperCase());
+          }
+      const varTypeMap = this.buildVarTypeMap(blocks);
+      for (const root of roots)
+        walkAST(root, (node) => {
+          if (node.kind !== "VariableExpression") return;
+          const expr = node as VariableExpression;
+          if (expr.fieldAccess.length === 0) return;
+          let typeName = varTypeMap.get(expr.name.toUpperCase());
+          const chain = expr.accessChain ?? [];
+          let fieldNo = 0;
+          for (let i = 0; i < chain.length && typeName; i++) {
+            const step = chain[i]!;
+            if (step.kind === "dereference") return;
+            if (step.kind === "subscript") {
+              typeName = resolveArrayElementType(typeName, ast);
+              continue;
+            }
+            const part = parsePartialAccess(step.name);
+            if (part) {
+              // A part of this part (CODESYS `d.%W1.%B1`) is one part of the
+              // variable: written as that part, so both back ends take a single
+              // part. One that does not fit the outer part is left for
+              // checkBitAccess to report against the outer part's type.
+              const next = chain[i + 1];
+              const inner =
+                next?.kind === "field"
+                  ? parsePartialAccess(next.name)
+                  : undefined;
+              if (
+                inner &&
+                inner.widthBits <= part.widthBits &&
+                (inner.index + 1) * inner.widthBits <= part.widthBits
+              ) {
+                const index =
+                  (part.index * part.widthBits) / inner.widthBits + inner.index;
+                const letter = {
+                  BOOL: "X",
+                  BYTE: "B",
+                  WORD: "W",
+                  DWORD: "D",
+                  LWORD: "L",
+                }[inner.resultType];
+                step.name = `%${letter}${index}`;
+                chain.splice(i + 1, 1);
+                expr.fieldAccess.splice(fieldNo, 2, step.name);
+                i--;
+                continue;
+              }
+              return;
+            }
+            const width = getBitAccessWidth(typeName);
+            const upper = step.name.toUpperCase();
+            if (width !== undefined && width > 1 && constants.has(upper)) {
+              const index = evalConstantInteger(
+                constants.get(upper),
+                constants,
+              );
+              if (index === undefined || index < 0) return;
+              step.name = String(index);
+              expr.fieldAccess[fieldNo] = String(index);
+              return;
+            }
+            if (ELEMENTARY_TYPES[typeName.toUpperCase()] !== undefined) {
+              this.addError(
+                `'${step.name}' is not a member of ${typeName}: a value of an elementary type has no members, and a bit of it is numbered by a literal or a constant (${expr.name}.3, ${expr.name}.%X3)`,
+                expr.sourceSpan.startLine,
+                expr.sourceSpan.startCol,
+                expr.sourceSpan.file,
+              );
+              return;
+            }
+            typeName = resolveFieldType(typeName, step.name, ast);
+            fieldNo++;
+          }
+        });
+    };
+    for (const prog of ast.programs) bind(prog.varBlocks, prog.body);
+    for (const func of ast.functions) bind(func.varBlocks, func.body);
+    for (const fb of ast.functionBlocks) {
+      bind(fb.varBlocks, fb.body);
+      for (const m of fb.methods)
+        bind([...fb.varBlocks, ...m.varBlocks], m.body);
     }
   }
 
