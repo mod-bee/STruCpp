@@ -3,7 +3,9 @@
  * shape:
  *
  *   - an initializer's nesting must match the array's rank
- *   - an initializer must not supply more values than the array (or a row) holds
+ *   - an initializer that supplies more values than the array (or a row) holds
+ *     has the excess ignored, with a warning, and one that supplies fewer has
+ *     a warning (IEC 61131-3 6.4.4.5.2)
  *   - a subscript must supply one index per dimension
  *
  * All three used to escape the compiler: a nesting or rank mistake surfaced as a
@@ -18,10 +20,18 @@
  */
 
 import { describe, it, expect } from "vitest";
-import { compile } from "../../src/index.js";
+import { analyze, compile } from "../../src/index.js";
 
 function errorsFor(source: string): string[] {
   return compile(source).errors.map((e) => e.message);
+}
+
+function warningsFor(source: string): string[] {
+  const r = compile(source);
+  expect(r.errors.map((e) => e.message)).toEqual([]);
+  return r.warnings
+    .map((w) => w.message)
+    .filter((m) => /Initializer for/.test(m));
 }
 
 function expectClean(source: string): void {
@@ -41,53 +51,64 @@ END_PROGRAM
 `;
 }
 
-describe("array initializer: over-long", () => {
-  it("rejects more values than a 1D array holds", () => {
-    const errors = errorsFor(
+describe("array initializer: over-long (IEC 61131-3 6.4.4.5.2: excess ignored, with a warning)", () => {
+  it("warns about and ignores more values than a 1D array holds", () => {
+    const warnings = warningsFor(
       prog("    a : ARRAY[0..2] OF INT := [1,2,3,4,5,6];"),
     );
-    expect(errors).toHaveLength(1);
-    expect(errors[0]).toContain("has 6 values but the array holds 3");
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("has 6 values but the array holds 3");
   });
 
-  it("rejects a repetition group that expands past the array", () => {
-    const errors = errorsFor(prog("    a : ARRAY[0..2] OF INT := [10(7)];"));
-    expect(errors[0]).toContain("has 10 values but the array holds 3");
+  it("warns about and ignores a repetition group that expands past the array", () => {
+    const warnings = warningsFor(
+      prog("    a : ARRAY[0..2] OF INT := [10(7)];"),
+    );
+    expect(warnings[0]).toContain("has 10 values but the array holds 3");
   });
 
-  it("rejects a flat list longer than a multi-dimensional array", () => {
-    const errors = errorsFor(
+  it("warns about and ignores a flat list longer than a multi-dimensional array", () => {
+    const warnings = warningsFor(
       prog("    m : ARRAY[0..1, 0..1] OF INT := [1,2,3,4,5];"),
     );
-    expect(errors[0]).toContain("has 5 values but the array holds 4");
+    expect(warnings[0]).toContain("has 5 values but the array holds 4");
   });
 
-  it("rejects a row longer than its dimension", () => {
+  it("warns about and ignores a row longer than its dimension", () => {
     // Silently truncated before: `3` and `6` were dropped.
-    const errors = errorsFor(
+    const warnings = warningsFor(
       prog("    m : ARRAY[0..1, 0..1] OF INT := [[1,2,3],[4,5,6]];"),
     );
-    expect(errors[0]).toContain("has 3 values but the array holds 2");
+    expect(warnings[0]).toContain(
+      "has 3 values at nesting level 2 but the array holds 2",
+    );
   });
 
-  it("rejects more rows than the first dimension holds", () => {
-    const errors = errorsFor(
+  it("warns about and ignores more rows than the first dimension holds", () => {
+    const warnings = warningsFor(
       prog("    m : ARRAY[0..1, 0..1] OF INT := [[1,2],[3,4],[5,6]];"),
     );
-    expect(errors[0]).toContain("has 3 entries");
-    expect(errors[0]).toContain("that dimension holds 2");
+    expect(warnings[0]).toContain("has 3 entries");
+    expect(warnings[0]).toContain("that dimension holds 2");
   });
 
-  it("reports one diagnostic per declaration, not one per row", () => {
-    const errors = errorsFor(
+  it("warns once per row that is too long", () => {
+    const warnings = warningsFor(
       prog("    m : ARRAY[0..1, 0..1] OF INT := [[1,2,3],[4,5,6]];"),
     );
-    expect(errors).toHaveLength(1);
+    expect(warnings).toHaveLength(2);
   });
 
-  it("accepts fewer values than the array holds", () => {
-    // A partial initializer is legal — the remainder keeps its default.
-    expectClean(prog("    a : ARRAY[0..9] OF INT := [1,2,3];"));
+  it("accepts fewer values than the array holds, with a warning", () => {
+    // A partial initializer is legal — the remainder keeps its default; the
+    // standard wants the user warned (6.4.4.5.2).
+    const warnings = warningsFor(
+      prog("    a : ARRAY[0..9] OF INT := [1,2,3];"),
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain(
+      "the other 7 keep their type's initial value",
+    );
   });
 
   it("accepts exactly as many values as the array holds", () => {
@@ -176,13 +197,12 @@ END_PROGRAM
 });
 
 describe("array subscripts: index count", () => {
-  it("rejects too few indices", () => {
+  it("takes too few indices for a row, which is not an element", () => {
+    // IEC 61131-3 6.5.3: m[0] is a row of m, an ARRAY [0..1] OF INT
     const errors = errorsFor(
       prog("    m : ARRAY[0..1, 0..1] OF INT;", "  dummy := m[0];"),
     );
-    expect(errors).toHaveLength(1);
-    // strucpp uppercases identifiers, as its other diagnostics do.
-    expect(errors[0]).toBe("'M' has 2 dimensions but is indexed with 1 index.");
+    expect(errors).toEqual(["Cannot assign ARRAY [0..1] OF INT to INT"]);
   });
 
   it("rejects too many indices", () => {
@@ -267,37 +287,47 @@ PROGRAM Main
   dummy := g[0];
 END_PROGRAM
 `);
-    expect(errors[0]).toContain("has 2 dimensions but is indexed with 1");
+    expect(errors.join()).toContain("Cannot assign ARRAY [0..1] OF INT to INT");
   });
 
   it("checks a function block member and a method local", () => {
-    const errors = errorsFor(`
+    // m[0] is a row of m, an ARRAY [0..1] OF INT (IEC 61131-3 6.5.3). The
+    // type check stops the compile before the subscript check, so the method
+    // local is checked in a program of its own.
+    expect(
+      errorsFor(`
 FUNCTION_BLOCK FB
   VAR m : ARRAY[0..1, 0..1] OF INT; out : INT; END_VAR
+  out := m[0];
+END_FUNCTION_BLOCK
+`),
+    ).toEqual(["Cannot assign ARRAY [0..1] OF INT to INT"]);
+    expect(
+      errorsFor(`
+FUNCTION_BLOCK FB
+  VAR out : INT; END_VAR
   METHOD Mth : INT
     VAR n : ARRAY[0..2] OF INT; END_VAR
     Mth := n[0,1];
   END_METHOD
-  out := m[0];
 END_FUNCTION_BLOCK
-`);
-    expect(errors.some((e) => e.includes("'M' has 2 dimensions"))).toBe(true);
-    expect(errors.some((e) => e.includes("'N' has 1 dimension"))).toBe(true);
+`),
+    ).toEqual(["'N' has 1 dimension but is indexed with 2 indices."]);
   });
 });
 
 describe("array shape validation: declarations everywhere", () => {
   it("checks a file-level VAR_GLOBAL initializer", () => {
-    const errors = errorsFor(`
+    const warnings = warningsFor(`
 VAR_GLOBAL
   g : ARRAY[0..1] OF INT := [1,2,3];
 END_VAR
 `);
-    expect(errors[0]).toContain("has 3 values but the array holds 2");
+    expect(warnings[0]).toContain("has 3 values but the array holds 2");
   });
 
   it("checks a CONFIGURATION VAR_GLOBAL initializer", () => {
-    const errors = errorsFor(`
+    const warnings = warningsFor(`
 PROGRAM Main
   VAR dummy : INT; END_VAR
   dummy := 0;
@@ -312,22 +342,22 @@ CONFIGURATION Cfg
   END_RESOURCE
 END_CONFIGURATION
 `);
-    expect(errors[0]).toContain("has 3 values but the array holds 2");
+    expect(warnings[0]).toContain("has 3 values but the array holds 2");
   });
 
   it("checks a STRUCT element default", () => {
-    const errors = errorsFor(`
+    const warnings = warningsFor(`
 TYPE
   Buf : STRUCT
     data : ARRAY[0..1] OF INT := [1,2,3];
   END_STRUCT;
 END_TYPE
 `);
-    expect(errors[0]).toContain("has 3 values but the array holds 2");
+    expect(warnings[0]).toContain("has 3 values but the array holds 2");
   });
 
   it("checks a FUNCTION_BLOCK member and a FUNCTION local", () => {
-    const errors = errorsFor(`
+    const warnings = warningsFor(`
 FUNCTION_BLOCK FB
   VAR a : ARRAY[0..1] OF INT := [1,2,3]; out : INT; END_VAR
   out := 0;
@@ -337,7 +367,35 @@ FUNCTION F : INT
   F := 0;
 END_FUNCTION
 `);
-    expect(errors).toHaveLength(2);
+    expect(warnings).toHaveLength(2);
+  });
+
+  it("checks the arrays inside structure and block initial values", () => {
+    const warnings = warningsFor(`
+TYPE S : STRUCT arr : ARRAY[0..1] OF INT; END_STRUCT; END_TYPE
+FUNCTION_BLOCK FB VAR_INPUT buf : ARRAY[0..2] OF INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main
+  VAR
+    s : S := (arr := [1, 2, 3]);
+    f : FB := (buf := [1]);
+    list : ARRAY[0..1] OF S := [(arr := [4, 5, 6]), (arr := [7, 8])];
+  END_VAR
+END_PROGRAM
+`);
+    expect(warnings).toHaveLength(3);
+    expect(
+      warnings.some((w) =>
+        /'s\.arr' has 3 values .* the last 1 are ignored/i.test(w),
+      ),
+    ).toBe(true);
+    expect(
+      warnings.some((w) =>
+        /'f\.buf' has 1 values .* the other 2 keep/i.test(w),
+      ),
+    ).toBe(true);
+    expect(warnings.some((w) => /'list\.arr' has 3 values/i.test(w))).toBe(
+      true,
+    );
   });
 
   it("leaves a scalar initializer on an array alone", () => {
@@ -350,5 +408,39 @@ TYPE
   END_STRUCT;
 END_TYPE
 `);
+  });
+});
+
+describe("a row of a multi-dimensional array (IEC 61131-3 6.5.3 Example 2)", () => {
+  const src = (body: string) => `
+FUNCTION SUM : INT
+  VAR_IN_OUT A : ARRAY [*] OF INT; END_VAR
+  SUM := A[LOWER_BOUND(A, 1)];
+END_FUNCTION
+PROGRAM Main
+  VAR A2 : ARRAY [1..20, -2..2] OF INT; row : ARRAY [-2..2] OF INT; s : INT; r : ARRAY[-2..2] OF REAL; END_VAR
+  ${body}
+END_PROGRAM
+`;
+  const errors = (body: string) =>
+    analyze(src(body), { externalCodegen: true }).errors.map((e) => e.message);
+
+  it("passes A2[2] to ARRAY [*], assigns it and indexes it again", () => {
+    expect(
+      errors("s := SUM(A2[2]); row := A2[3]; A2[4] := row; s := A2[2][1];"),
+    ).toEqual([]);
+  });
+
+  it("still refuses more subscripts than dimensions, and another element type", () => {
+    expect(errors("s := A2[1, 2, 3];")[0]).toContain(
+      "has 2 dimensions but is indexed with 3 indices",
+    );
+    expect(errors("r := A2[2];").join()).toMatch(/Cannot assign/);
+  });
+
+  it("is refused by the C++ code generator", () => {
+    expect(errorsFor(src("s := SUM(A2[2]);")).join()).toMatch(
+      /names a row of it .* the C\+\+ code generator does not support/,
+    );
   });
 });

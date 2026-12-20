@@ -1256,8 +1256,14 @@ export function typeName(type: IECType): string {
   switch (type.typeKind) {
     case "elementary":
       return (type as ElementaryType).name;
-    case "array":
-      return "ARRAY";
+    case "array": {
+      // a row of a multi-dimensional array carries its bounds (6.5.3)
+      const a = type as ArrayType;
+      const dims = a.dimensions
+        .map((d) => (d.end < d.start ? "*" : `${d.start}..${d.end}`))
+        .join(", ");
+      return dims ? `ARRAY [${dims}] OF ${typeName(a.elementType)}` : "ARRAY";
+    }
     case "struct":
       return (type as StructType).name;
     case "enum":

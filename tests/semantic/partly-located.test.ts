@@ -249,6 +249,22 @@ describe("VAR_CONFIG (IEC 61131-3 6.8.1, Table 62 11a 11b)", () => {
     ).toEqual(["PLC_PRG", "GRID", "[2]", "C"]);
   });
 
+  it("checks the arrays in a VAR_CONFIG initial value (IEC 61131-3 6.4.4.5.2)", () => {
+    const r = analyze(
+      `TYPE S : STRUCT arr : ARRAY[0..1] OF INT; END_STRUCT; END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM
+VAR_CONFIG Main.s : S := (arr := [9, 9, 9, 9]); END_VAR
+`,
+      { externalCodegen: true },
+    );
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      expect.stringMatching(
+        /'Main\.s\.ARR' has 4 values but the array holds 2: the last 2 are ignored/,
+      ),
+    ]);
+  });
+
   it("wants a full address", () => {
     const m = messages("VAR_CONFIG\n  P.x AT %I* : BOOL;\nEND_VAR\n");
     expect(m.join("\n")).toMatch(

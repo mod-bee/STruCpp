@@ -753,7 +753,9 @@ export class STParser extends CstParser {
    *
    * IEC 61131-3 Annex A: Array_Elem_Init : Array_Elem_Init_Value |
    * Unsigned_Int '(' Array_Elem_Init_Value ? ')'. The repeated value may be
-   * left out (`3()`: the elements keep their initial value), be itself a
+   * left out (`3()`: the elements keep their initial value), be a list (the
+   * text of 6.4.4.5.2: "[2(1, 2, 3)] is equivalent to the initialization
+   * sequence 1, 2, 3, 1, 2, 3", which the grammar's one value does not cover), be itself a
    * repetition (`[20(5(1))]`, the example of 6.4.4.5.1), or be the elements
    * of a structure initializer, whose parentheses the repetition's stand for
    * (`[50(PT := T#100ms)]`, Table 11 5b).
@@ -774,7 +776,14 @@ export class STParser extends CstParser {
                     DEF: () => this.SUBRULE(this.structElementInitializer),
                   }),
               },
-              { ALT: () => this.SUBRULE(this.arrayInitialElements) },
+              {
+                // a list: [2(1, 2, 3)] is 1, 2, 3, 1, 2, 3 (6.4.4.5.2's example)
+                ALT: () =>
+                  this.AT_LEAST_ONE_SEP2({
+                    SEP: tokens.Comma,
+                    DEF: () => this.SUBRULE(this.arrayInitialElements),
+                  }),
+              },
             ]);
           });
           this.CONSUME(tokens.RParen);

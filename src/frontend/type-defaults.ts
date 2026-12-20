@@ -238,6 +238,8 @@ export function applyTypeDefaults(
       if (els[i]!.kind === "DefaultValueExpression") els[i] = element;
       else mergeStructDefault(els[i]!, element);
     }
+    if (count !== undefined && els.length < count)
+      value.sourceCount ??= els.length;
     while (count !== undefined && els.length < count) els.push(element);
   };
   for (const td of unit.types) {

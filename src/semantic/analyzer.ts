@@ -68,6 +68,7 @@ import {
   isVarInfoType,
   isDeclarableGenericType,
   isStandardPartialAccessType,
+  MAX_TYPE_ALIAS_DEPTH,
   parsePartialAccess,
   resolveArrayElementType,
   resolveArrayShape,
@@ -1496,6 +1497,24 @@ export class SemanticAnalyzer {
         this.checkDeclarationInitializer(field, ast);
       }
     }
+    // VAR_CONFIG's instance-specific initial values (6.8.1)
+    for (const block of [
+      ...(ast.varConfigBlocks ?? []),
+      ...ast.configurations.flatMap((c) => c.varConfigBlocks ?? []),
+    ]) {
+      for (const entry of block.entries) {
+        if (entry.declaration.initialValue)
+          this.checkInitializerValue(
+            entry.declaration.initialValue,
+            entry.declaration.type,
+            entry.path
+              .map((st) => ("name" in st ? st.declaredName : "[...]"))
+              .join("."),
+            ast,
+            0,
+          );
+      }
+    }
 
     // Per-POU: initializers plus the subscript counts in its body.
     const checkPou = (blocks: VarBlock[], bodies: Statement[][]): void => {
@@ -1538,16 +1557,97 @@ export class SemanticAnalyzer {
     ast: CompilationUnit,
   ): void {
     if (!decl.initialValue) return;
-    if (decl.initialValue.kind !== "ArrayLiteralExpression") return;
-    const shape = resolveArrayShape(decl.type, ast);
-    if (!shape) return;
-    this.checkArrayLiteralShape(
+    this.checkInitializerValue(
       decl.initialValue,
-      shape,
+      decl.type,
       decl.names.join(", "),
       ast,
       0,
     );
+  }
+
+  /**
+   * Check an initial value against its type, the array literals inside a
+   * structure or function block initializer (`s : S := (arr := [1, 2, 3])`) and
+   * the structures inside an array (`[2((arr := [1]))]`) included.
+   */
+  private checkInitializerValue(
+    init: Expression,
+    type: {
+      name: string;
+      arrayDimensions?: Array<{ start: number; end: number }>;
+      elementTypeName?: string;
+    },
+    label: string,
+    ast: CompilationUnit,
+    depth: number,
+  ): void {
+    if (depth > MAX_TYPE_ALIAS_DEPTH) return;
+    if (init.kind === "ArrayLiteralExpression") {
+      const shape = resolveArrayShape(type, ast);
+      if (!shape) return;
+      if (this.checkArrayLiteralShape(init, shape, label, ast, 0)) return;
+      // the structures among its elements, at whatever nesting the list has
+      const leaves = (e: Expression): Expression[] =>
+        e.kind === "ArrayLiteralExpression" ? e.elements.flatMap(leaves) : [e];
+      for (const leaf of init.elements.flatMap(leaves)) {
+        if (leaf.kind === "StructInitializerExpression")
+          this.checkInitializerValue(
+            leaf,
+            { name: shape.elementTypeName },
+            label,
+            ast,
+            depth + 1,
+          );
+      }
+      return;
+    }
+    if (init.kind !== "StructInitializerExpression") return;
+    const fields = this.memberDeclarations(type.name, ast);
+    for (const el of init.elements) {
+      const field = fields.get(el.name.toUpperCase());
+      if (field)
+        this.checkInitializerValue(
+          el.value,
+          field,
+          `${label}.${el.name}`,
+          ast,
+          depth + 1,
+        );
+    }
+  }
+
+  /** The members of a structure type (through aliases) or of a function block (with its bases). */
+  private memberDeclarations(
+    typeName: string,
+    ast: CompilationUnit,
+  ): Map<string, TypeReference> {
+    const out = new Map<string, TypeReference>();
+    let name = typeName.toUpperCase();
+    for (let hop = 0; hop < MAX_TYPE_ALIAS_DEPTH && name; hop++) {
+      const td = ast.types.find((t) => t.name.toUpperCase() === name);
+      if (td) {
+        const def = td.definition;
+        if (def.kind === "StructDefinition") {
+          for (const f of def.fields)
+            for (const n of f.names) out.set(n.toUpperCase(), f.type);
+          return out;
+        }
+        if (def.kind === "TypeReference") {
+          name = def.name.toUpperCase();
+          continue;
+        }
+        return out;
+      }
+      const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === name);
+      if (!fb) return out;
+      for (const block of fb.varBlocks)
+        for (const d of block.declarations)
+          for (const n of d.names)
+            if (!out.has(n.toUpperCase())) out.set(n.toUpperCase(), d.type);
+      name = fb.extends?.toUpperCase() ?? "";
+    }
+    return out;
   }
 
   /**
@@ -1557,6 +1657,41 @@ export class SemanticAnalyzer {
    * has been reported, so one mistaken declaration yields one diagnostic rather
    * than one per row.
    */
+  /**
+   * IEC 61131-3 6.4.4.5.2: "If the number of initial values given in the
+   * initialization list exceeds the number of array entries, the excess
+   * (rightmost) initial values shall be ignored. If the number of initial values
+   * is less than the number of array entries, the remaining array entries shall
+   * be filled with the default initial values for the corresponding data type.
+   * In either case, the user shall be warned of this condition during
+   * preparation of the program for execution." The excess values are dropped
+   * here, so every back end sees the list the standard means.
+   */
+  private fitArrayLiteral(
+    literal: ArrayLiteralExpression,
+    size: number | undefined,
+    declName: string,
+    what: string,
+    holds: string,
+    where: string,
+  ): void {
+    // the count the source gave, before type defaults filled the rest
+    const n = literal.sourceCount ?? literal.elements.length;
+    if (size === undefined || n === size) return;
+    const span = literal.sourceSpan;
+    this.addWarning(
+      n > size
+        ? `Initializer for '${declName}' has ${n} ${what}${where} but ${holds} ${size}: ` +
+            `the last ${n - size} are ignored (IEC 61131-3 6.4.4.5.2)`
+        : `Initializer for '${declName}' has ${n} ${what}${where} but ${holds} ${size}: ` +
+            `the other ${size - n} keep their type's initial value (IEC 61131-3 6.4.4.5.2)`,
+      span.startLine,
+      span.startCol,
+      span.file,
+    );
+    if (n > size) literal.elements.length = size;
+  }
+
   private checkArrayLiteralShape(
     literal: ArrayLiteralExpression,
     shape: ArrayShape,
@@ -1598,16 +1733,14 @@ export class SemanticAnalyzer {
         return true;
       }
       const total = arrayTotalSize(shape.dims);
-      if (total !== undefined && literal.elements.length > total) {
-        this.addError(
-          `Initializer for '${declName}' has ${literal.elements.length} values ` +
-            `but the array holds ${total}. The extra values would be discarded.`,
-          span.startLine,
-          span.startCol,
-          span.file,
-        );
-        return true;
-      }
+      this.fitArrayLiteral(
+        literal,
+        total,
+        declName,
+        "values",
+        "the array holds",
+        where,
+      );
       return false;
     }
 
@@ -1615,17 +1748,14 @@ export class SemanticAnalyzer {
     // dimension remains, the nesting can only be meant for an element type that
     // is itself an array.
     const outerSize = arrayDimSize(shape.dims[0] ?? null);
-    if (outerSize !== undefined && literal.elements.length > outerSize) {
-      this.addError(
-        `Initializer for '${declName}' has ${literal.elements.length} entries` +
-          `${where} but that dimension holds ${outerSize}. ` +
-          `The extra entries would be discarded.`,
-        span.startLine,
-        span.startCol,
-        span.file,
-      );
-      return true;
-    }
+    this.fitArrayLiteral(
+      literal,
+      outerSize,
+      declName,
+      "entries",
+      "that dimension holds",
+      where,
+    );
 
     let innerShape: ArrayShape;
     if (shape.dims.length > 1) {
@@ -1708,10 +1838,45 @@ export class SemanticAnalyzer {
 
     let currentTypeName: string | undefined = declared.name;
     let currentShape = resolveArrayShape(declared, ast);
+    // after a row (fewer subscripts than dimensions): how many it had and got
+    let row: { dims: number; given: number } | undefined;
+    // a row, which the C++ code generator cannot make: reported once the path
+    // has shown no other mistake
+    let cxxRow: { dims: number; given: number } | undefined;
 
     for (const step of chain) {
+      if (step.kind !== "subscript" && row) {
+        // a row is an array: it has no members and is not a reference
+        this.addError(
+          `'${expr.name}' has ${row.dims} dimensions but is indexed with ${row.given} ` +
+            `${row.given === 1 ? "index" : "indices"}: that is a row of it, an array, ` +
+            `which has no ${step.kind === "field" ? `member '${step.name}'` : "dereference"}`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+        return;
+      }
       if (step.kind === "subscript") {
         if (!currentShape) return; // not a known array — nothing to check
+        // Fewer subscripts name a row (an array of the remaining dimensions):
+        // IEC 61131-3 6.5.3 Example 2 passes `A2[2]` of an
+        // `ARRAY [1..20, -2..2]` to `ARRAY [*]`.
+        if (step.indices.length < currentShape.dims.length) {
+          if (this.rules.externalCodegen !== true)
+            cxxRow ??= {
+              dims: currentShape.dims.length,
+              given: step.indices.length,
+            };
+          row = { dims: currentShape.dims.length, given: step.indices.length };
+          currentShape = {
+            dims: currentShape.dims.slice(step.indices.length),
+            elementTypeName: currentShape.elementTypeName,
+          };
+          currentTypeName = undefined;
+          continue;
+        }
+        row = undefined;
         if (step.indices.length !== currentShape.dims.length) {
           this.addError(
             `'${expr.name}' has ${currentShape.dims.length} dimension` +
@@ -1739,6 +1904,15 @@ export class SemanticAnalyzer {
         return;
       }
     }
+    if (cxxRow)
+      this.addError(
+        `'${expr.name}' has ${cxxRow.dims} dimensions; with ${cxxRow.given} ` +
+          `${cxxRow.given === 1 ? "index" : "indices"} it names a row of it ` +
+          `(IEC 61131-3 6.5.3), which the C++ code generator does not support`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
   }
 
   /**

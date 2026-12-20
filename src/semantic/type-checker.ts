@@ -22,6 +22,7 @@ import type {
   MethodCallExpression,
   IECType,
   ElementaryType,
+  ArrayType,
   EnumType,
   ReferenceType,
   StructType,
@@ -56,6 +57,9 @@ import {
   getCommonType,
   resolveFieldType,
   resolveArrayElementType,
+  resolveArrayShape,
+  resolveArrayShapeByName,
+  type ArrayShape,
   typeName as typeNameUtil,
   isGenericGroupType,
   parsePartialAccess,
@@ -1137,6 +1141,24 @@ export class TypeChecker {
   /**
    * Infer type of a variable expression, including access chain resolution.
    */
+  /** The element type's name of a row, an inline array or a named array type. */
+  private arrayElementName(t: IECType): string | undefined {
+    if (t.typeKind === "array") {
+      const e = (t as ArrayType).elementType;
+      return "name" in e
+        ? String((e as { name: string }).name).toUpperCase()
+        : undefined;
+    }
+    if (t.typeKind !== "elementary" || !this.ast) return undefined;
+    const name = (t as ElementaryType).name;
+    const inline = /^__INLINE_ARRAY_(.+)$/i.exec(name);
+    if (inline) return inline[1]!.toUpperCase();
+    return resolveArrayShapeByName(
+      name,
+      this.ast,
+    )?.elementTypeName.toUpperCase();
+  }
+
   private inferVariableType(
     expr: VariableExpression,
     scope: Scope,
@@ -1189,8 +1211,41 @@ export class TypeChecker {
     // Resolve access chain (accessChain is the preferred path)
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
       let bitMember = false;
+      // the array's shape along the path, for a row (fewer subscripts than
+      // dimensions, IEC 61131-3 6.5.3 Example 2: `A2[2]`)
+      let shape: ArrayShape | undefined = symbol.declaration?.type
+        ? resolveArrayShape(symbol.declaration.type, this.ast)
+        : undefined;
       for (const step of expr.accessChain) {
-        if (!currentTypeName) break;
+        if (step.kind === "subscript" && shape) {
+          for (const idx of step.indices) this.resolveExprType(idx, scope);
+          if (step.indices.length < shape.dims.length) {
+            shape = {
+              dims: shape.dims.slice(step.indices.length),
+              elementTypeName: shape.elementTypeName,
+            };
+            const element = this.resolveNamedType(shape.elementTypeName);
+            currentType =
+              element &&
+              ({
+                typeKind: "array",
+                elementType: element,
+                dimensions: shape.dims.map((d) => d ?? { start: 0, end: -1 }),
+              } as ArrayType);
+            currentTypeName = undefined;
+            continue;
+          }
+          currentTypeName = shape.elementTypeName;
+          currentType = this.resolveNamedType(shape.elementTypeName);
+          shape = resolveArrayShapeByName(shape.elementTypeName, this.ast);
+          bitMember = false;
+          continue;
+        }
+        if (!currentTypeName) {
+          // a member or dereference of a row: the analyzer says what is wrong
+          if (currentType?.typeKind === "array") currentType = undefined;
+          break;
+        }
         bitMember = false;
 
         if (step.kind === "field") {
@@ -1213,6 +1268,9 @@ export class TypeChecker {
             currentTypeName,
             step.name,
           );
+          shape = fieldType
+            ? resolveArrayShapeByName(fieldType, this.ast)
+            : undefined;
           if (fieldType) {
             currentTypeName = fieldType;
             currentType = this.resolveNamedType(fieldType);
@@ -1243,6 +1301,7 @@ export class TypeChecker {
             this.resolveExprType(idx, scope);
           }
         } else if (step.kind === "dereference") {
+          shape = undefined;
           if (currentType?.typeKind === "reference") {
             currentType = (currentType as ReferenceType).referencedType;
             if (currentType.typeKind === "elementary") {
@@ -2712,6 +2771,17 @@ export class TypeChecker {
         : (targetType as ElementaryType).name === "WCHAR" &&
           value.literalType === "WSTRING") &&
       characterCount(String(value.rawValue)) === 1
+    ) {
+      return;
+    }
+
+    // A row of a multi-dimensional array (6.5.3): its element type has to be
+    // the other array's; the bounds are the code generator's to check, as for
+    // any inline array (whose type here names its element type only)
+    if (
+      (targetType.typeKind === "array" || valueType.typeKind === "array") &&
+      this.arrayElementName(targetType) !== undefined &&
+      this.arrayElementName(targetType) === this.arrayElementName(valueType)
     ) {
       return;
     }

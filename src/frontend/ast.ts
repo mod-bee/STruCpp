@@ -1128,6 +1128,12 @@ export interface NewExpression extends TypedNode {
 export interface ArrayLiteralExpression extends TypedNode {
   kind: "ArrayLiteralExpression";
   elements: Expression[];
+  /**
+   * How many values the source gave, when type defaults filled the rest of the
+   * list (applyTypeDefaults), so the analyzer can still warn about a short
+   * initializer (IEC 61131-3 6.4.4.5.2).
+   */
+  sourceCount?: number;
 }
 
 /**

@@ -83,6 +83,43 @@ describe("array repetition initializer — parsing and expansion", () => {
     ]);
   });
 
+  it("repeats a list, as the text of 6.4.4.5.2 has it", () => {
+    // "A: ARRAY [0..5] OF INT:= [2(1, 2, 3)] is equivalent to the
+    // initialization sequence 1, 2, 3, 1, 2, 3."
+    const ast = parseOk(`
+      PROGRAM Main
+        VAR A : ARRAY [0..5] OF INT := [2(1, 2, 3)];
+            B : ARRAY [0..9] OF INT := [2(1, 2), 3(5), 2(3(4), 7)];
+        END_VAR
+      END_PROGRAM
+    `);
+    expect(elementLiterals(programVar(ast, 0).initialValue)).toEqual([
+      "1",
+      "2",
+      "3",
+      "1",
+      "2",
+      "3",
+    ]);
+    expect(elementLiterals(programVar(ast, 1).initialValue)).toEqual([
+      "1",
+      "2",
+      "1",
+      "2",
+      "5",
+      "5",
+      "5",
+      "4",
+      "4",
+      "4",
+      "7",
+      "4",
+      "4",
+      "4",
+      "7",
+    ]);
+  });
+
   it("mixes repetition groups with single values", () => {
     const ast = parseOk(`
       PROGRAM Main
