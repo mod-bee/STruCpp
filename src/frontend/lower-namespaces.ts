@@ -346,6 +346,37 @@ export function lowerNamespaces(unit: CompilationUnit): CompileError[] {
         const parts = name.split(".");
         const r = resolve(parts, scope, span);
         if (r && r.used === parts.length) o.functionName = r.member.name;
+        else if (!r && parts.length === 1) {
+          // A conversion naming a type of a namespace in scope (CODESYS):
+          // TO_<E>, <E>_TO_<T>, <T>_TO_<E>, written inside the namespace or
+          // under USING. Each _TO_ in the name is tried as the split.
+          const asType = (t: string): string | undefined => {
+            const m = resolve([t], { ...scope, locals: new Set() }, span, [
+              "type",
+            ]);
+            return m && m.used === 1 ? m.member.name : undefined;
+          };
+          const upper = name.toUpperCase();
+          if (upper.startsWith("TO_")) {
+            const t = asType(name.slice(3));
+            if (t) o.functionName = `TO_${t}`;
+          } else {
+            for (
+              let i = upper.indexOf("_TO_");
+              i > 0;
+              i = upper.indexOf("_TO_", i + 1)
+            ) {
+              const from = name.slice(0, i),
+                to = name.slice(i + 4);
+              const f = asType(from),
+                t = asType(to);
+              if (f || t) {
+                o.functionName = `${f ?? from}_TO_${t ?? to}`;
+                break;
+              }
+            }
+          }
+        }
         const head = fold(parts[0]!);
         if (
           !r &&
