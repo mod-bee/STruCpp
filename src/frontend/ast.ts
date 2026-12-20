@@ -780,6 +780,10 @@ export interface AssignmentAttemptStatement extends ASTNode {
   kind: "AssignmentAttemptStatement";
   target: Expression;
   source: Expression;
+  /** Set by the type checker: the block, when the target is a REF_TO one (Table 52 feature 2). */
+  targetRefTo?: string | undefined;
+  /** Set by the type checker: the block, when the source is a REF_TO one. */
+  sourceRefTo?: string | undefined;
 }
 
 /**

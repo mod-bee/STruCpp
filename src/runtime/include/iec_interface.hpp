@@ -129,6 +129,18 @@ private:
 };
 
 /**
+ * Assignment attempt to a REF_TO a block (6.6.6.7, Table 52 feature 2): a
+ * reference to the instance `source` points at when that instance is a D (or
+ * derived from one), else NULL. `source` is a reference to a base of D or an
+ * interface; the instance answers through __iec_query, without RTTI.
+ */
+template<typename D, typename S>
+IEC_REF_TO<D> iec_ref_attempt(S* source) noexcept {
+    if (source == nullptr) return IEC_REF_TO<D>();
+    return IEC_REF_TO<D>(static_cast<D*>(source->__iec_query(IEC_TYPE_ID<D>::get())));
+}
+
+/**
  * The id __iec_query answers with the instance's own address (CODESYS
  * __QUERYPOINTER).
  */

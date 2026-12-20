@@ -562,6 +562,8 @@ export class CodeGenerator {
   /** UPPER names of the function blocks some block EXTENDS: the project's
    *  and the libraries'. */
   private extendedFbNames: Set<string> = new Set();
+  /** The block each library block EXTENDS, by upper-case name. */
+  private libraryFbExtends: Map<string, string> = new Map();
 
   private options: CodeGenOptions;
 
@@ -1325,7 +1327,10 @@ export class CodeGenerator {
   registerLibraryArchives(archives: StlibArchive[]): void {
     for (const archive of archives) {
       for (const fb of archive.manifest.functionBlocks) {
-        if (fb.extends) this.extendedFbNames.add(fb.extends.toUpperCase());
+        if (fb.extends) {
+          this.extendedFbNames.add(fb.extends.toUpperCase());
+          this.libraryFbExtends.set(fb.name.toUpperCase(), fb.extends);
+        }
       }
       this.registerLibraryFBTypes(
         archive.manifest.functionBlocks.map((fb) => {
@@ -3842,14 +3847,25 @@ export class CodeGenerator {
       );
     }
 
-    // Assignment attempt (6.6.6.7): this instance as one of its interfaces.
-    if (fb.implements && fb.implements.length > 0) {
+    // Assignment attempt (6.6.6.7): this instance as one of its interfaces,
+    // as its own type or as a type it EXTENDS (a downcast of a reference,
+    // Table 52 feature 2). Without RTTI (boards build with -fno-rtti) each
+    // block answers __iec_query(id) for the ids it has; a derived block asks
+    // its base for the rest.
+    if (this.hasTypeQuery(fb)) {
+      const own = fb.implements ?? [];
       this.emitHeader("");
       this.emitHeader("public:");
+      // The root of a chain that implements no interface declares it.
       this.emitHeader(
-        "    void* __iec_query(const void* id) noexcept override {",
+        fb.extends || this.fbImplementsInterfaces(fb.name)
+          ? "    void* __iec_query(const void* id) noexcept override {"
+          : "    virtual void* __iec_query(const void* id) noexcept {",
       );
-      for (const name of this.interfaceClosure(fb.implements)) {
+      this.emitHeader(
+        `        if (id == IEC_TYPE_ID<${fb.name}>::get()) return static_cast<${fb.name}*>(this);`,
+      );
+      for (const name of own.length > 0 ? this.interfaceClosure(own) : []) {
         const cls = interfaceClassName(name);
         this.emitHeader(
           `        if (id == IEC_TYPE_ID<${cls}>::get()) return static_cast<${cls}*>(this);`,
@@ -3859,9 +3875,8 @@ export class CodeGenerator {
       this.emitHeader(
         `        if (id == IEC_TYPE_ID<strucpp::IEC_INSTANCE_ADDRESS>::get()) return static_cast<void*>(this);`,
       );
-
       this.emitHeader(
-        fb.extends && this.fbImplementsInterfaces(fb.extends)
+        fb.extends
           ? `        return ${fb.extends}::__iec_query(id);`
           : "        return nullptr;",
       );
@@ -6151,11 +6166,49 @@ export class CodeGenerator {
     stmt: AssignmentAttemptStatement,
     indent: string,
   ): void {
-    const targetType = this.expressionTypeName(stmt.target) ?? "";
+    const targetType =
+      stmt.targetRefTo ?? this.expressionTypeName(stmt.target) ?? "";
     const source = stmt.source;
+    // A reference's type is recorded as its target's: tell them apart here.
+    const targetIsRef = stmt.targetRefTo !== undefined;
+    const sourceIsRef = stmt.sourceRefTo !== undefined;
     let value: string;
     if (source.kind === "LiteralExpression" && source.literalType === "NULL") {
       value = "IEC_NULL";
+    } else if (targetIsRef) {
+      // Table 52 feature 2: a REF_TO a block from a reference or an interface.
+      const sourceType = stmt.sourceRefTo ?? this.expressionTypeName(source);
+      const code = this.generateExpression(source);
+      const ref = `IEC_REF_TO<${targetType}>`;
+      if (sourceType === undefined) {
+        value = "IEC_NULL";
+      } else if (!sourceIsRef) {
+        // an interface: ask the instance behind it
+        value = `strucpp::iec_ref_attempt<${targetType}>(${code}.get())`;
+      } else if (this.fbIsOrExtends(sourceType, targetType)) {
+        // the same type or an upcast: always the instance itself
+        value = `${ref}(${code}.get())`;
+      } else if (this.fbIsOrExtends(targetType, sourceType)) {
+        // a downcast: valid only when the instance is of the target type
+        value = `strucpp::iec_ref_attempt<${targetType}>(${code}.get())`;
+      } else {
+        // unrelated blocks: no instance is of both types
+        value = "IEC_NULL";
+      }
+    } else if (sourceIsRef) {
+      // an interface from a REF_TO a block: ask the instance it refers to
+      const sourceType = stmt.sourceRefTo;
+      const code = this.generateExpression(source);
+      const decl =
+        sourceType !== undefined
+          ? this.ast?.functionBlocks.find(
+              (f) => f.name.toUpperCase() === sourceType.toUpperCase(),
+            )
+          : undefined;
+      value =
+        sourceType === undefined || (decl && !this.hasTypeQuery(decl))
+          ? "IEC_NULL"
+          : `${targetType}::attempt(${code}.get())`;
     } else {
       const sourceType = this.expressionTypeName(source);
       const code = this.generateExpression(source);
@@ -9445,6 +9498,47 @@ export class CodeGenerator {
     return this.ast
       ? implementsInterface(this.ast, typeName, ifaceName)
       : false;
+  }
+
+  /**
+   * Whether a block answers __iec_query: it implements an interface (or a
+   * block it EXTENDS does), it EXTENDS a block, a block EXTENDS it, or it is a
+   * library block another program may extend.
+   */
+  private hasTypeQuery(fb: CompilationUnit["functionBlocks"][0]): boolean {
+    if (fb.extends || this.fbImplementsInterfaces(fb.name)) return true;
+    const name = fb.name.toUpperCase();
+    if (
+      this.extendedFbNames.has(name) ||
+      this.ast?.functionBlocks.some(
+        (other) => other.extends?.toUpperCase() === name,
+      )
+    ) {
+      return true;
+    }
+    return this.options.libraryCompile === true && fb.isFinal !== true;
+  }
+
+  /** The block `name` EXTENDS, a program's or a library's. */
+  private fbParent(name: string): string | undefined {
+    const upper = name.toUpperCase();
+    const own = this.ast?.functionBlocks.find(
+      (f) => f.name.toUpperCase() === upper,
+    );
+    return own ? own.extends : this.libraryFbExtends.get(upper);
+  }
+
+  /** Whether the block `derived` is `base` or EXTENDS it. */
+  private fbIsOrExtends(derived: string, base: string): boolean {
+    const wanted = base.toUpperCase();
+    const seen = new Set<string>();
+    let current: string | undefined = derived;
+    while (current !== undefined && !seen.has(current.toUpperCase())) {
+      if (current.toUpperCase() === wanted) return true;
+      seen.add(current.toUpperCase());
+      current = this.fbParent(current);
+    }
+    return false;
   }
 
   /** Whether the FB `name`, or one it EXTENDS, IMPLEMENTS an interface. */

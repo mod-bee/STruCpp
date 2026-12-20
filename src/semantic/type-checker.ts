@@ -38,6 +38,7 @@ import type {
 } from "../frontend/ast.js";
 import type {
   AnySymbol,
+  FunctionBlockSymbol,
   SymbolTables,
   Scope,
   VariableSymbol,
@@ -538,10 +539,12 @@ export class TypeChecker {
   }
 
   /**
-   * Assignment attempt `target ?= source` (IEC 61131-3 6.6.6.7, Table 52
-   * feature 1): the target is an interface variable; the source an interface
-   * variable, a block instance or NULL. A reference target (feature 2) is not
-   * supported.
+   * Assignment attempt `target ?= source` (IEC 61131-3 6.6.6.7, Table 52).
+   * Feature 1: the target is an interface variable; the source an interface
+   * variable, a block instance, a REF_TO a block or NULL. Feature 2: the
+   * target is a REF_TO a block (a downcast from a reference to a base, or a
+   * safe cast from an interface); the source a REF_TO a block, an interface
+   * variable or NULL. The result is NULL when the instance is not of the type.
    */
   private checkAssignmentAttempt(
     stmt: AssignmentAttemptStatement,
@@ -549,20 +552,39 @@ export class TypeChecker {
   ): void {
     const targetType = this.resolveExprType(stmt.target, scope);
     const sourceType = this.resolveExprType(stmt.source, scope);
+    const source = stmt.source;
+    const isNull =
+      source.kind === "LiteralExpression" && source.literalType === "NULL";
+    stmt.targetRefTo = this.refToBlock(stmt.target, scope);
+    stmt.sourceRefTo = this.refToBlock(source, scope);
+    if (stmt.targetRefTo !== undefined) {
+      if (
+        isNull ||
+        (source.kind === "VariableExpression" &&
+          (stmt.sourceRefTo !== undefined ||
+            this.interfaceOf(sourceType) !== undefined))
+      ) {
+        return;
+      }
+      this.addError(
+        `The source of an assignment attempt ?= to a reference must be a REF_TO a function block, an interface variable or NULL (IEC 61131-3 6.6.6.7)`,
+        source.sourceSpan.startLine,
+        source.sourceSpan.startCol,
+        source.sourceSpan.file,
+      );
+      return;
+    }
     if (this.interfaceOf(targetType) === undefined) {
       this.addError(
-        `The target of an assignment attempt ?= must be an interface variable (IEC 61131-3 6.6.6.7); ` +
-          `an assignment attempt to a reference is not supported`,
+        `The target of an assignment attempt ?= must be an interface variable or a REF_TO a function block (IEC 61131-3 6.6.6.7, Table 52)`,
         stmt.target.sourceSpan.startLine,
         stmt.target.sourceSpan.startCol,
         stmt.target.sourceSpan.file,
       );
       return;
     }
-    const source = stmt.source;
-    if (source.kind === "LiteralExpression" && source.literalType === "NULL") {
-      return;
-    }
+    if (isNull) return;
+    if (stmt.sourceRefTo !== undefined) return;
     const sourceName = sourceType ? typeNameUtil(sourceType) : undefined;
     const isInstance =
       sourceName !== undefined &&
@@ -586,11 +608,21 @@ export class TypeChecker {
       return;
     }
     this.addError(
-      `The source of an assignment attempt ?= must be an interface variable, a function block instance or NULL (IEC 61131-3 6.6.6.7)`,
+      `The source of an assignment attempt ?= must be an interface variable, a function block instance, a REF_TO a function block or NULL (IEC 61131-3 6.6.6.7)`,
       source.sourceSpan.startLine,
       source.sourceSpan.startCol,
       source.sourceSpan.file,
     );
+  }
+
+  /** The block a REF_TO (one level) refers to, when `expr` is one; else undefined. */
+  private refToBlock(expr: Expression, scope: Scope): string | undefined {
+    if (expr.kind !== "VariableExpression") return undefined;
+    const shape = this.declaredReferenceShape(expr, scope);
+    if (shape?.chain.length !== 1 || shape.chain[0] !== "ref_to") {
+      return undefined;
+    }
+    return this.symbolTables.lookupFunctionBlock(shape.base)?.name;
   }
 
   /** The interface a type is, by its declared name; else undefined. */
@@ -2178,6 +2210,57 @@ export class TypeChecker {
     return false;
   }
 
+  /** Whether the function block `derived` EXTENDS `base`, through library blocks too. */
+  private blockExtends(derived: string, base: string): boolean {
+    return this.blockLineage(derived, base) !== undefined;
+  }
+
+  /**
+   * The blocks from `derived` up to, not including, `base`, nearest first;
+   * undefined when `derived` does not EXTEND `base`.
+   */
+  private blockLineage(
+    derived: string,
+    base: string,
+  ): FunctionBlockSymbol[] | undefined {
+    const wanted = base.toUpperCase();
+    const lineage: FunctionBlockSymbol[] = [];
+    let current = this.symbolTables.lookupFunctionBlock(derived);
+    while (current && !lineage.includes(current)) {
+      lineage.push(current);
+      const parent: string | undefined =
+        current.declaration.extends ?? current.libraryExtends;
+      if (parent === undefined || parent === "") return undefined;
+      if (parent.toUpperCase() === wanted) return lineage;
+      current = this.symbolTables.lookupFunctionBlock(parent);
+    }
+    return undefined;
+  }
+
+  /** The first in-out a block derived from `base` adds over it, if any. */
+  private addedInOut(derived: string, base: string): string | undefined {
+    for (const block of this.blockLineage(derived, base) ?? []) {
+      const blocks = block.declaration.varBlocks;
+      if (blocks.length > 0) {
+        const own = blocks.find((b) => b.blockType === "VAR_IN_OUT");
+        if (own?.declarations[0]) return own.declarations[0].names[0];
+        continue;
+      }
+      // A library block lists its inherited in-outs with its own.
+      const parent = block.libraryExtends
+        ? this.symbolTables.lookupFunctionBlock(block.libraryExtends)
+        : undefined;
+      const inherited = new Set(
+        (parent?.inouts ?? []).map((v) => v.name.toUpperCase()),
+      );
+      const own = block.inouts.find(
+        (v) => !inherited.has(v.name.toUpperCase()),
+      );
+      if (own) return own.name;
+    }
+    return undefined;
+  }
+
   /** A variable of a block the current block EXTENDS, nearest first. */
   private inheritedVariable(name: string): AnySymbol | undefined {
     const seen = new Set<string>();
@@ -2939,11 +3022,30 @@ export class TypeChecker {
     const sameLevels =
       t.chain.length === v.chain.length &&
       t.chain.every((kind, i) => kind === v.chain[i]);
+    // A derived type stands for its base at the first level only: through a
+    // REF_TO REF_TO Base a REF_TO Base could be written into a REF_TO Derived.
+    const derived =
+      t.chain.length === 1 &&
+      (this.structExtends(v.base, t.base) || this.blockExtends(v.base, t.base));
     const sameBase =
       canonicalElementaryName(t.base.toUpperCase()) ===
-        canonicalElementaryName(v.base.toUpperCase()) ||
-      this.structExtends(v.base, t.base);
-    if (sameLevels && sameBase) return;
+        canonicalElementaryName(v.base.toUpperCase()) || derived;
+    if (sameLevels && sameBase) {
+      // 6.6.8.4: "if the derived function block type has no additional in-out
+      // variables"; additional inputs and outputs are Implementer specific,
+      // and are allowed (as for an in-out, 6.6.8.3).
+      const added = derived ? this.addedInOut(v.base, t.base) : undefined;
+      if (added !== undefined) {
+        this.addError(
+          `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: ${v.base} has the in-out '${added}', ` +
+            `which ${t.base} does not have (IEC 61131-3 6.6.8.4)`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+      }
+      return;
+    }
     this.addError(
       `Cannot assign ${describeReferenceShape(v)} to ${describeReferenceShape(t)}: a REF_TO can only hold a reference to its declared type`,
       value.sourceSpan.startLine,
