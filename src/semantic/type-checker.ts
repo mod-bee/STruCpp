@@ -2139,6 +2139,25 @@ export class TypeChecker {
     );
   }
 
+  /** Whether `value` is a POINTER TO variable (or member) and `targetType` __XWORD, perhaps through aliases. */
+  private isPointerIntoAddress(
+    value: Expression,
+    targetType: IECType | undefined,
+    scope: Scope,
+  ): boolean {
+    if (targetType?.typeKind !== "elementary") return false;
+    let name = (targetType as ElementaryType).name.toUpperCase();
+    for (let i = 0; i < 8 && name !== "__XWORD"; i++) {
+      const def = this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (def?.kind !== "TypeReference" || def.referenceKind !== "none") break;
+      name = def.name.toUpperCase();
+    }
+    return (
+      name === "__XWORD" &&
+      this.declaredTypeRefOf(value, scope)?.referenceKind === "pointer_to"
+    );
+  }
+
   /**
    * Whether `target` is a POINTER TO variable (or member) and `valueType` an
    * address (__XWORD, what ADR gives) or an integer (an address and an offset). The checker types a pointer variable as
@@ -2311,6 +2330,10 @@ export class TypeChecker {
           this.warnUnrelatedBlockAddress(stmt.target, stmt.value, scope);
           break;
         }
+        // and the other way: a POINTER TO variable's address into an address
+        // variable (__XWORD, or an alias of it such as CAA.HANDLE), whatever
+        // it points to; the checker typed the pointer as its target type
+        if (this.isPointerIntoAddress(stmt.value, targetType, scope)) break;
         const errorsBefore = this.errors.length;
         this.validateAssignment(
           targetType,
