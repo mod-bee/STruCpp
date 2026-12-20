@@ -2259,6 +2259,9 @@ export class SemanticAnalyzer {
     const sym = scope.lookup(name);
     if (sym?.kind !== "variable") return undefined;
     if (!sym.isInput && !sym.isInOut && !sym.isExternal) return undefined;
+    // a POINTER TO / REFERENCE TO / REF_TO a block is not a block instance
+    if ((sym.declaration.type.referenceKind ?? "none") !== "none")
+      return undefined;
     const fb = this.symbolTables.lookupFunctionBlock(sym.declaration.type.name);
     return fb ? { fb, isInput: sym.isInput } : undefined;
   }
