@@ -124,6 +124,8 @@ export interface VarExternalDeclaration {
   elementReferenceChain?: ReferenceKind[];
   referenceKind?: string;
   referenceChain?: ReferenceKind[];
+  /** Declared in VAR_EXTERNAL CONSTANT. */
+  isConstant?: boolean;
   /** Location of the declaration, so a "no matching VAR_GLOBAL" diagnostic can
    *  point at the offending line instead of being emitted file-less. */
   sourceSpan?: SourceSpan;
@@ -613,7 +615,10 @@ export class ProjectModelBuilder {
             // mapVarTypeToCpp's IEC_${name} default.
             this.addVarExternal(
               varExternal,
-              this.convertVarExternal(varName, decl),
+              {
+                ...this.convertVarExternal(varName, decl),
+                isConstant: block.isConstant,
+              },
               `program '${prog.name}'`,
             );
           }
@@ -707,7 +712,10 @@ export class ProjectModelBuilder {
           for (const varName of decl.names) {
             this.addVarExternal(
               varExternal,
-              this.convertVarExternal(varName, decl),
+              {
+                ...this.convertVarExternal(varName, decl),
+                isConstant: block.isConstant,
+              },
               `function block '${fb.name}'`,
             );
           }
@@ -999,6 +1007,7 @@ export class ProjectModelBuilder {
       varExternal.push(ext);
       return;
     }
+    this.checkExternalConstant(ext, fileScope.isConstant, ownerLabel);
     if (fileScope.typeName.toUpperCase() !== ext.typeName.toUpperCase()) {
       this.addError(
         `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${fileScope.typeName}' but found '${ext.typeName}'`,
@@ -1016,7 +1025,7 @@ export class ProjectModelBuilder {
     // Build a map of all global variables across all configurations
     const globalVarMap = new Map<
       string,
-      { typeName: string; configName: string }
+      { typeName: string; configName: string; isConstant?: boolean }
     >();
 
     for (const config of this.configurations) {
@@ -1039,6 +1048,7 @@ export class ProjectModelBuilder {
           globalVarMap.set(key, {
             typeName: globalVar.typeName,
             configName: config.name,
+            isConstant: globalVar.isConstant,
           });
         }
       }
@@ -1068,15 +1078,35 @@ export class ProjectModelBuilder {
    * emitting a diagnostic anchored at each declaration (so the editor can flag
    * the offending line) when a global is missing or its type disagrees.
    */
+  /** IEC 61131-3 Figure 8: a VAR_GLOBAL CONSTANT is linked only by a VAR_EXTERNAL CONSTANT. */
+  private checkExternalConstant(
+    ext: VarExternalDeclaration,
+    globalConstant: boolean | undefined,
+    ownerLabel: string,
+  ): void {
+    if (!globalConstant || ext.isConstant) return;
+    this.addError(
+      `VAR_EXTERNAL '${ext.name}' in ${ownerLabel} refers to a VAR_GLOBAL CONSTANT: declare it VAR_EXTERNAL CONSTANT (IEC 61131-3 Figure 8)`,
+      ext.sourceSpan?.startLine ?? 0,
+      ext.sourceSpan?.startCol ?? 0,
+      ext.sourceSpan?.file,
+    );
+  }
+
   private checkVarExternalReferences(
     externals: VarExternalDeclaration[],
     ownerLabel: string,
-    globalVarMap: Map<string, { typeName: string; configName: string }>,
+    globalVarMap: Map<
+      string,
+      { typeName: string; configName: string; isConstant?: boolean }
+    >,
   ): void {
     for (const ext of externals) {
       const globalVar = globalVarMap.get(ext.name.toUpperCase());
       const span = ext.sourceSpan;
 
+      if (globalVar)
+        this.checkExternalConstant(ext, globalVar.isConstant, ownerLabel);
       if (!globalVar) {
         this.addError(
           `VAR_EXTERNAL '${ext.name}' in ${ownerLabel} has no matching VAR_GLOBAL declaration`,

@@ -95,14 +95,16 @@ export type { TypeCategory } from "./type-utils.js";
 /** True when the operand type is one of the absolute-time types. */
 function isInstantType(t: IECType): boolean {
   if (t.typeKind !== "elementary") return false;
-  const name = (t as ElementaryType).name;
-  return name === "DT" || name === "DATE" || name === "TOD";
+  // a literal's type keeps its long name (TOD#… is a TIME_OF_DAY)
+  const name = canonicalElementaryName((t as ElementaryType).name);
+  return ["DT", "DATE", "TOD", "LDT", "LDATE", "LTOD"].includes(name);
 }
 
 /** True when the operand type is the duration type (TIME). */
 function isDurationType(t: IECType): boolean {
   if (t.typeKind !== "elementary") return false;
-  return (t as ElementaryType).name === "TIME";
+  const name = canonicalElementaryName((t as ElementaryType).name);
+  return name === "TIME" || name === "LTIME";
 }
 
 /** Standard functions that are overloaded for durations and dates, and their operators. */
@@ -131,7 +133,10 @@ function isDateTimeArithmetic(
   // instant - instant → TIME (duration). Both must be the same instant
   // type per the standard (DT - TOD is meaningless).
   if (op === "-" && leftIsInstant && rightIsInstant) {
-    return (left as ElementaryType).name === (right as ElementaryType).name;
+    return (
+      canonicalElementaryName((left as ElementaryType).name) ===
+      canonicalElementaryName((right as ElementaryType).name)
+    );
   }
   // instant ± duration → instant (offset)
   if (leftIsInstant && rightIsTime) return true;
@@ -151,7 +156,10 @@ function resolveDateTimeArithmetic(
   const rightIsInstant = isInstantType(right);
 
   if (op === "-" && leftIsInstant && rightIsInstant) {
-    return ELEMENTARY_TYPES["TIME"];
+    const long = canonicalElementaryName(
+      (left as ElementaryType).name,
+    ).startsWith("L");
+    return ELEMENTARY_TYPES[long ? "LTIME" : "TIME"];
   }
   // instant ± duration: result keeps the instant type.
   if (leftIsInstant) return left;

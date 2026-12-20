@@ -18,7 +18,8 @@ FUNCTION_BLOCK Holder
 END_FUNCTION_BLOCK
 
 PROGRAM One
-  VAR_EXTERNAL dev : Plant; h : Holder; hs : ARRAY[1..2] OF Holder; SLOT : INT; END_VAR
+  VAR_EXTERNAL dev : Plant; h : Holder; hs : ARRAY[1..2] OF Holder; END_VAR
+  VAR_EXTERNAL CONSTANT SLOT : INT; END_VAR
   h(Data := dev.a);
   hs[1](Data := dev.out[SLOT]);
   hs[2](Data := dev.out[3]);
