@@ -421,8 +421,11 @@ export interface VarDeclaration extends ASTNode {
    *
    * Consumers that need a compilable location must check this: an alias is
    * accepted by the parser for the editor's benefit, never by a compile.
+   *
+   * `"relative"` is a structure member's place in its structure (IEC 61131-3
+   * 6.4.4.7): `%B2` or `%X3.0`, in {@link address} without spaces.
    */
-  addressKind?: "direct" | "alias";
+  addressKind?: "direct" | "alias" | "relative";
   /**
    * Span of the `AT` operand itself, so a caller can read it back from the
    * original source. The lexer upper-cases identifiers, so {@link address}
@@ -528,6 +531,11 @@ export interface StructDefinition extends ASTNode {
   extends?: string;
   /** CODESYS's UNION: every member at offset 0, the size of the largest. */
   union?: boolean;
+  /**
+   * `STRUCT OVERLAP` (IEC 61131-3 6.4.4.7): members with relative locations
+   * may share memory, and the structure cannot be initialized explicitly.
+   */
+  overlap?: true;
 }
 
 /**
@@ -1001,6 +1009,11 @@ export interface VariableExpression extends TypedNode {
   name: string;
   subscripts: Expression[];
   fieldAccess: string[];
+  /**
+   * Set by the type checker when the last step names a BOOL member that is one
+   * bit of a byte (`AT %X3.0` in its structure, IEC 61131-3 6.4.4.7).
+   */
+  bitMember?: true;
   isDereference: boolean;
   /** Ordered access chain preserving interleaving of fields, subscripts, deref */
   accessChain?: AccessStep[];

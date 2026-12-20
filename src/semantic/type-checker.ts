@@ -1188,10 +1188,26 @@ export class TypeChecker {
 
     // Resolve access chain (accessChain is the preferred path)
     if (expr.accessChain && expr.accessChain.length > 0 && this.ast) {
+      let bitMember = false;
       for (const step of expr.accessChain) {
         if (!currentTypeName) break;
+        bitMember = false;
 
         if (step.kind === "field") {
+          // A BOOL member that is one bit of a byte (AT %Xn.b, IEC 61131-3
+          // 6.4.4.7): like a bit of a variable, it has no address of its own.
+          const def =
+            this.symbolTables.lookupType(currentTypeName)?.declaration
+              ?.definition;
+          if (def?.kind === "StructDefinition") {
+            const key = step.name.toUpperCase();
+            const member = def.fields.find((f) =>
+              f.names.some((n) => n.toUpperCase() === key),
+            );
+            bitMember =
+              member?.addressKind === "relative" &&
+              /^%X/i.test(member.address ?? "");
+          }
           // Resolve struct/FB field (local AST + dependency-library FB members)
           const fieldType = this.resolveFieldTypeAnywhere(
             currentTypeName,
@@ -1238,6 +1254,8 @@ export class TypeChecker {
           }
         }
       }
+      if (bitMember) expr.bitMember = true;
+      else delete expr.bitMember;
     } else if (this.ast) {
       // Fallback: use legacy fieldAccess + subscripts
       // Resolve subscripts (array indexing on the base variable)

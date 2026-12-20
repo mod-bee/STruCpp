@@ -1347,12 +1347,14 @@ export class ASTBuilder {
       fields.push(this.buildVarDeclaration(varDeclNode));
     }
     const union = children.UNION !== undefined;
+    const overlap = children.overlap !== undefined;
 
     return {
       kind: "StructDefinition",
       sourceSpan: nodeToSourceSpan(node),
       fields,
       ...(union && { union }),
+      ...(overlap && { overlap: true as const }),
     };
   }
 
@@ -2015,12 +2017,20 @@ export class ASTBuilder {
 
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
     let address: string | undefined;
-    let addressKind: "direct" | "alias" | undefined;
+    let addressKind: "direct" | "alias" | "relative" | undefined;
     let addressSpan: SourceSpan | undefined;
     const atToken = getFirstToken(children.AT);
     if (atToken) {
       const directAddrToken = getFirstToken(children.DirectAddress);
-      if (directAddrToken) {
+      const relNode = getFirstNode(children.relativeLocation);
+      if (relNode) {
+        const rc = relNode.children as CstChildren;
+        const part = getFirstToken(rc.PartialAccess)!;
+        const bit = getFirstToken(rc.IntegerLiteral);
+        address = (part.image + (bit ? `.${bit.image}` : "")).toUpperCase();
+        addressKind = "relative";
+        addressSpan = nodeToSourceSpan(relNode);
+      } else if (directAddrToken) {
         address = directAddrToken.image;
         addressKind = "direct";
         addressSpan = tokenToSourceSpan(directAddrToken);

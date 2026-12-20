@@ -99,6 +99,7 @@ import {
 } from "./std-function-registry.js";
 import { checkFunctionBlockRules } from "./fb-rules.js";
 import { checkFbLifecycleRules } from "./fb-lifecycle.js";
+import { checkStructLayouts } from "./struct-layout.js";
 
 import { checkDeclarationNames } from "./declaration-names.js";
 import { bindOwnPropertyAccess } from "./own-property-access.js";
@@ -329,6 +330,12 @@ export interface SemanticAnalysisResult {
  * path while the POU path had already been taught better.
  */
 export function unusableAddressMessage(decl: VarDeclaration): string {
+  if (decl.addressKind === "relative") {
+    return (
+      `${decl.address} is a relative location, the place of a member in its structure (IEC 61131-3 6.4.4.7); ` +
+      `a variable takes a direct address such as %M${decl.address?.slice(1)}`
+    );
+  }
   if (decl.addressKind === "alias") {
     // The parser accepts `AT Motor_Start` so the OpenPLC Editor can read its own
     // declarations with this parser. A compile is a different matter: an alias
@@ -1212,6 +1219,16 @@ export class SemanticAnalyzer {
 
     // Validate array initializer shape/size and subscript counts
     this.validateArrayShapes(ast);
+
+    // Relative locations of structure members and STRUCT OVERLAP (6.4.4.7)
+    for (const e of checkStructLayouts(
+      ast,
+      (name) => this.symbolTables.lookupType(name)?.declaration,
+      this.rules.externalCodegen === true,
+    )) {
+      const { startLine, startCol, file } = e.span;
+      this.addError(e.message, startLine, startCol, file);
+    }
 
     // Validate that structure initializers only appear where IEC allows them
     this.validateStructInitializerPlacement(ast);
@@ -3568,10 +3585,24 @@ export class SemanticAnalyzer {
       }
 
       const compatibleTypes = getCompatibleTypes(locVar.parsed.size);
+      // A derived type is its base type here: `TYPE Lamp : BOOL := TRUE;` at
+      // %QX0.2 is a BOOL with an initial value of its own (IEC 61131-3 6.4.4.1).
+      let elementType = shape.elementTypeName.toUpperCase();
+      for (let depth = 0; depth < 32; depth++) {
+        const def =
+          this.symbolTables.lookupType(elementType)?.declaration?.definition;
+        if (
+          def?.kind !== "TypeReference" ||
+          (def.referenceKind !== undefined && def.referenceKind !== "none") ||
+          def.arrayDimensions !== undefined
+        )
+          break;
+        elementType = def.name.toUpperCase();
+      }
       // A bit holds a BOOL whatever the back end (Table 16, 4a/4b).
       if (
         (slotBound || locVar.parsed.size === "X") &&
-        !compatibleTypes.includes(shape.elementTypeName.toUpperCase())
+        !compatibleTypes.includes(elementType)
       ) {
         // For an array the mismatch is in the ELEMENT type, so say so —
         // "Type 'ARRAY [0..66] OF STRING'" would point at the wrong half of
@@ -4873,6 +4904,7 @@ export class SemanticAnalyzer {
   private isBitPart(expr: Expression): boolean {
     while (expr.kind === "ParenthesizedExpression") expr = expr.expression;
     if (expr.kind !== "VariableExpression") return false;
+    if (expr.bitMember) return true; // AT %Xn.b in its structure
     const chain = expr.accessChain;
     const last =
       chain === undefined || chain.length === 0

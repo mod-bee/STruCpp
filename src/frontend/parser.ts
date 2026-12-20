@@ -639,6 +639,8 @@ export class STParser extends CstParser {
       this.OR2([
         { ALT: () => this.CONSUME(tokens.DirectAddress) },
         { ALT: () => this.CONSUME(tokens.Identifier) },
+        // A member's place in its structure (IEC 61131-3 6.4.4.7): `AT %B2`, `AT %X3.0`.
+        { ALT: () => this.SUBRULE(this.relativeLocation) },
       ]);
     });
     this.CONSUME(tokens.Colon);
@@ -880,6 +882,18 @@ export class STParser extends CstParser {
   });
 
   /**
+   * Location of a structure member relative to the start of the structure
+   * (IEC 61131-3 6.4.4.7): `%B2` a byte offset, `%X3.0` a byte and a bit.
+   */
+  public relativeLocation = this.RULE("relativeLocation", () => {
+    this.CONSUME(tokens.PartialAccess);
+    this.OPTION(() => {
+      this.CONSUME(tokens.Dot);
+      this.CONSUME(tokens.IntegerLiteral);
+    });
+  });
+
+  /**
    * Structure type definition
    */
   public structType = this.RULE("structType", () => {
@@ -887,6 +901,18 @@ export class STParser extends CstParser {
       {
         ALT: () => {
           this.CONSUME(tokens.STRUCT);
+          // `STRUCT OVERLAP`: members with relative locations may share memory
+          // (IEC 61131-3 6.4.4.7, Struct_Decl). OVERLAP is no reserved word, so
+          // a member may still be called that: `OVERLAP : INT;`.
+          this.OPTION({
+            GATE: () =>
+              this.LA(1).tokenType === tokens.Identifier &&
+              this.LA(1).image.toUpperCase() === "OVERLAP" &&
+              ![tokens.Colon, tokens.Comma, tokens.AT].includes(
+                this.LA(2).tokenType,
+              ),
+            DEF: () => this.CONSUME(tokens.Identifier, { LABEL: "overlap" }),
+          });
           this.MANY(() => {
             this.SUBRULE(this.varDeclaration);
           });
