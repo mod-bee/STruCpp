@@ -96,7 +96,7 @@ describe("incompleteCalls option (IEC 61131-3 6.6.1.4.2)", () => {
 });
 
 describe("an output of a function block is read-only outside it (IEC 61131-3 6.6.7.2.6)", () => {
-  const fbs = `FUNCTION_BLOCK Inner VAR_INPUT en : BOOL; END_VAR VAR_OUTPUT q : BOOL; n : INT; END_VAR q := en; THIS^.n := 1; END_FUNCTION_BLOCK
+  const fbs = `FUNCTION_BLOCK Inner VAR_INPUT go : BOOL; END_VAR VAR_OUTPUT q : BOOL; n : INT; END_VAR q := go; THIS^.n := 1; END_FUNCTION_BLOCK
 FUNCTION_BLOCK Outer VAR_INPUT a : Inner; END_VAR VAR_OUTPUT b : Inner; END_VAR END_FUNCTION_BLOCK
 FUNCTION_BLOCK Child EXTENDS Inner END_FUNCTION_BLOCK
 `;
@@ -111,17 +111,17 @@ FUNCTION_BLOCK Child EXTENDS Inner END_FUNCTION_BLOCK
     expect(prog("c.n := 2;").length).toBe(1);
   });
   it("a part of an output is read-only too", () => {
-    expect(prog("o.b.en := TRUE;").length).toBe(1);
+    expect(prog("o.b.go := TRUE;").length).toBe(1);
   });
   it("inputs are written, outputs read, through the path", () => {
-    expect(prog("o.a.en := TRUE; x := o.a.q; x := o.b.q; c.en := x;")).toEqual(
+    expect(prog("o.a.go := TRUE; x := o.a.q; x := o.b.q; c.go := x;")).toEqual(
       [],
     );
   });
   it("the block writes its own outputs", () => {
     expect(
       messages(
-        `${fbs}PROGRAM Main VAR i : Inner; END_VAR i(en := TRUE); END_PROGRAM`,
+        `${fbs}PROGRAM Main VAR i : Inner; END_VAR i(go := TRUE); END_PROGRAM`,
       ),
     ).toEqual([]);
   });

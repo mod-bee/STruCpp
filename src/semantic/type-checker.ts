@@ -29,6 +29,9 @@ import type {
   CompilationUnit,
   FunctionBlockDeclaration,
   FunctionDeclaration,
+  RefExpression,
+  AssignmentStatement,
+  RefAssignStatement,
   Statement,
   VarBlock,
   MethodDeclaration,
@@ -75,7 +78,12 @@ import {
   type AccessType,
   parseConversionName,
 } from "./type-utils.js";
-import { stripEnEno } from "../ast-utils.js";
+import { stripEnEno, walkAST } from "../ast-utils.js";
+import {
+  exactIntegerLiteralValue,
+  IEC_INTEGER_MAX,
+  IEC_INTEGER_MIN,
+} from "../literal-utils.js";
 
 import {
   fbInterfaces,
@@ -270,7 +278,11 @@ function untypedIntegerFits(expr: Expression, type: ElementaryType): boolean {
     return false;
   }
   if (expr.literalType !== "INT") return false;
-  const range = INTEGER_RANGES[type.name.toUpperCase()];
+  // 0 and 1 are also BOOL literals (IEC 61131-3 Table 5, 7): SEL(G := 0, ...) (Table 32 EXAMPLE 1)
+  const range =
+    type.name.toUpperCase() === "BOOL"
+      ? ([0n, 1n] as const)
+      : INTEGER_RANGES[type.name.toUpperCase()];
   if (range === undefined) return false;
   let value: bigint;
   try {
@@ -325,6 +337,22 @@ function firstGivenType(
   return undefined;
 }
 
+/**
+ * A block whose variables are temporary (IEC 61131-3 6.4.4.10.3): VAR_TEMP
+ * anywhere, and in a function or method (`transient`) its own variables,
+ * inputs and outputs, though not an in-out (the caller's variable), an
+ * external (a global) or CODESYS's static VAR_STAT and VAR_INST.
+ */
+function isTemporaryBlock(block: VarBlock, transient: boolean): boolean {
+  if (block.blockType === "VAR_TEMP") return true;
+  return (
+    transient &&
+    (block.blockType === "VAR" ||
+      block.blockType === "VAR_INPUT" ||
+      block.blockType === "VAR_OUTPUT")
+  );
+}
+
 export class TypeChecker {
   /** The call of the FunctionCallStatement being checked: a call that is a statement, not a value. */
   private statementCall: Expression | undefined;
@@ -358,6 +386,14 @@ export class TypeChecker {
     this.errors = [];
     this.warnings = [];
     this.ast = ast;
+    this.constantDecls = new WeakSet();
+    walkAST(ast, (node) => {
+      if (node.kind === "VarBlock" && (node as VarBlock).isConstant) {
+        for (const d of (node as VarBlock).declarations) {
+          this.constantDecls.add(d);
+        }
+      }
+    });
 
     // Walk all programs
     for (const prog of ast.programs) {
@@ -365,6 +401,7 @@ export class TypeChecker {
       if (scope) {
         this.checkVarBlocks(prog.varBlocks, scope);
         this.checkStatements(prog.body, scope);
+        this.checkRefOfTemporaries(prog.body, prog.varBlocks, false);
       }
     }
 
@@ -374,6 +411,7 @@ export class TypeChecker {
       if (scope) {
         this.checkVarBlocks(func.varBlocks, scope, true);
         this.checkStatements(func.body, scope);
+        this.checkRefOfTemporaries(func.body, func.varBlocks, true, func.name);
       }
     }
 
@@ -385,6 +423,7 @@ export class TypeChecker {
         // FB body
         this.checkVarBlocks(fb.varBlocks, scope);
         this.checkStatements(fb.body, scope);
+        this.checkRefOfTemporaries(fb.body, fb.varBlocks, false);
 
         // Method bodies (use method scope for local variable resolution)
         for (const method of fb.methods) {
@@ -394,6 +433,12 @@ export class TypeChecker {
           );
           this.checkVarBlocks(method.varBlocks, methodScope ?? scope, true);
           this.checkStatements(method.body, methodScope ?? scope);
+          this.checkRefOfTemporaries(
+            method.body,
+            method.varBlocks,
+            true,
+            method.name,
+          );
         }
 
         // Property getter/setter bodies
@@ -2066,9 +2111,11 @@ export class TypeChecker {
       return;
     }
     const temp = (b: VarBlock): boolean => b.blockType === "VAR_TEMP";
-    // A function's or method's variables live for one call (6.4.4.10.3).
-    const inFunction = transient && owner.blockType !== "VAR_STAT";
-    if (outerKind === "ref_to" && (temp(owner) || inFunction)) {
+    if (
+      outerKind === "ref_to" &&
+      !this.rules.codesys &&
+      isTemporaryBlock(owner, transient)
+    ) {
       fail(
         `REF() cannot take the temporary variable '${operand.name}' (IEC 61131-3 6.4.4.10.3)`,
       );
@@ -2078,6 +2125,146 @@ export class TypeChecker {
       fail(
         `${op}() in an initial value cannot take the VAR_TEMP '${operand.name}': it would outlive it`,
       );
+    }
+  }
+
+  /**
+   * IEC 61131-3 6.4.4.10.3: "Applying the REF() operator to a temporary
+   * variable (e.g. variables of any VAR_TEMP section and any variables inside
+   * functions) is not permitted." A method's variables and result are
+   * temporary "like the variables of a function" (6.6.5.3, rule 9). Nor may
+   * it take EN or ENO (6.6.1.5, rule 8). The initial values of declarations
+   * are checked in checkAddressInitializer.
+   *
+   * CODESYS compiles REF= and ADR() of a function's or method's variable;
+   * its static analysis flags only the address carried out of the call, to a
+   * variable that outlives it (SA0021, "Transporting the address of a
+   * temporary variable"). With the `codesys` rule that is a warning, and the
+   * address kept in another temporary is accepted.
+   */
+  private checkRefOfTemporaries(
+    body: readonly Statement[],
+    blocks: readonly VarBlock[],
+    transient: boolean,
+    resultName?: string,
+  ): void {
+    const temporaries = new Set<string>();
+    const own = new Set<string>();
+    for (const block of blocks) {
+      for (const decl of block.declarations) {
+        for (const n of decl.names) {
+          own.add(n.toUpperCase());
+          if (isTemporaryBlock(block, transient))
+            temporaries.add(n.toUpperCase());
+        }
+      }
+    }
+    if (transient && resultName !== undefined) {
+      const upper = resultName.toUpperCase();
+      if (!own.has(upper)) temporaries.add(upper);
+    }
+    if (this.rules.codesys) {
+      this.checkTemporaryAddressEscapes(body, blocks, transient, temporaries);
+    }
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        if (node.kind !== "RefExpression") return;
+        const operand = (node as RefExpression).operand;
+        if (operand.kind !== "VariableExpression" || operand.isDereference)
+          return;
+        if ((operand.accessChain ?? []).some((s) => s.kind === "dereference"))
+          return;
+        const upper = operand.name.toUpperCase();
+        const bare =
+          operand.fieldAccess.length === 0 &&
+          (operand.accessChain ?? []).length === 0;
+        if (bare && (upper === "EN" || upper === "ENO")) {
+          this.addError(
+            `REF() cannot take '${operand.name}' (IEC 61131-3 6.6.1.5, rule 8)`,
+            node.sourceSpan.startLine,
+            node.sourceSpan.startCol,
+            node.sourceSpan.file,
+          );
+          return;
+        }
+        if (!temporaries.has(upper) || this.rules.codesys) return;
+        this.addError(
+          `REF() cannot take the temporary variable '${operand.name}' (IEC 61131-3 6.4.4.10.3)`,
+          node.sourceSpan.startLine,
+          node.sourceSpan.startCol,
+          node.sourceSpan.file,
+        );
+      });
+    }
+  }
+
+  /**
+   * CODESYS SA0021: the address of a temporary variable, `REF(t)` or
+   * `ADR(t)`, assigned with `:=` or `REF=` to a variable that outlives the
+   * call (a global, an in-out, an output, the result, an instance's
+   * variable): after the call it points at memory another call reuses.
+   */
+  private checkTemporaryAddressEscapes(
+    body: readonly Statement[],
+    blocks: readonly VarBlock[],
+    transient: boolean,
+    temporaries: ReadonlySet<string>,
+  ): void {
+    // Variables the address may be kept in: those that end with the call.
+    const shortLived = new Set<string>();
+    for (const block of blocks) {
+      const lives =
+        block.blockType === "VAR_TEMP" ||
+        (transient &&
+          (block.blockType === "VAR" || block.blockType === "VAR_INPUT"));
+      if (!lives) continue;
+      for (const decl of block.declarations) {
+        for (const n of decl.names) shortLived.add(n.toUpperCase());
+      }
+    }
+    const addressOf = (e: Expression): VariableExpression | undefined => {
+      let operand: Expression | undefined;
+      if (e.kind === "RefExpression") operand = e.operand;
+      else if (
+        e.kind === "FunctionCallExpression" &&
+        e.functionName.toUpperCase() === "ADR" &&
+        e.arguments.length === 1
+      ) {
+        operand = e.arguments[0]!.value;
+      }
+      if (operand?.kind !== "VariableExpression" || operand.isDereference)
+        return undefined;
+      if ((operand.accessChain ?? []).some((s) => s.kind === "dereference"))
+        return undefined;
+      return temporaries.has(operand.name.toUpperCase()) ? operand : undefined;
+    };
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        let target: Expression;
+        let value: Expression;
+        if (node.kind === "AssignmentStatement") {
+          ({ target, value } = node as AssignmentStatement);
+        } else if (node.kind === "RefAssignStatement") {
+          const r = node as RefAssignStatement;
+          target = r.target;
+          value = r.source;
+        } else return;
+        const operand = addressOf(value);
+        if (operand === undefined || target.kind !== "VariableExpression")
+          return;
+        if (
+          shortLived.has(target.name.toUpperCase()) &&
+          !target.isDereference &&
+          !(target.accessChain ?? []).some((s) => s.kind === "dereference")
+        )
+          return;
+        this.addWarning(
+          `The address of the temporary variable '${operand.name}' is kept in '${target.name}', which outlives the call (CODESYS SA0021; IEC 61131-3 6.4.4.10.3 does not permit REF() of a temporary)`,
+          value.sourceSpan.startLine,
+          value.sourceSpan.startCol,
+          value.sourceSpan.file,
+        );
+      });
     }
   }
 
@@ -2139,7 +2326,12 @@ export class TypeChecker {
           continue;
         }
         const targetType = ELEMENTARY_TYPES[decl.type.name.toUpperCase()];
-        if (!targetType) continue; // Non-elementary types — handled elsewhere
+        // An elementary one is checked as an assignment (below); any other
+        // element by element (checkInitializerValues).
+        if (!targetType || decl.type.arrayDimensions !== undefined) {
+          this.checkInitializerValues(decl.type, decl.initialValue, scope);
+          continue;
+        }
         const valueType = this.resolveExprType(decl.initialValue, scope);
         if (!valueType) continue;
         this.validateAssignment(
@@ -2774,6 +2966,243 @@ export class TypeChecker {
   // Validation Helpers
   // ===========================================================================
 
+  /** The declarations of CONSTANT variables, whose initial values a constant expression may read. */
+  private constantDecls = new WeakSet<VarDeclaration>();
+
+  /**
+   * The value of a constant integer expression: integer literals, CONSTANT
+   * variables, unary minus and + - * / MOD of them; undefined for anything
+   * else, or a division by zero.
+   */
+  private constantInteger(
+    e: Expression,
+    scope: Scope | undefined,
+    depth = 0,
+  ): bigint | undefined {
+    if (depth > 32) return undefined;
+    switch (e.kind) {
+      case "LiteralExpression":
+        // a typed literal (SINT#16#FF) is its type's value, not checked here
+        if (e.literalType !== "INT" || e.typePrefix !== undefined) {
+          return undefined;
+        }
+        return exactIntegerLiteralValue(e.rawValue);
+      case "ParenthesizedExpression":
+        return this.constantInteger(e.expression, scope, depth + 1);
+      case "UnaryExpression": {
+        const v = this.constantInteger(e.operand, scope, depth + 1);
+        if (v === undefined) return undefined;
+        return e.operator === "-" ? -v : e.operator === "+" ? v : undefined;
+      }
+      case "BinaryExpression": {
+        const l = this.constantInteger(e.left, scope, depth + 1);
+        const r = this.constantInteger(e.right, scope, depth + 1);
+        if (l === undefined || r === undefined) return undefined;
+        switch (e.operator) {
+          case "+":
+            return l + r;
+          case "-":
+            return l - r;
+          case "*":
+            return l * r;
+          case "/":
+            return r === 0n ? undefined : l / r;
+          case "MOD":
+            return r === 0n ? undefined : l % r;
+          default:
+            return undefined;
+        }
+      }
+      case "VariableExpression": {
+        if (
+          e.fieldAccess.length > 0 ||
+          e.subscripts.length > 0 ||
+          e.isDereference
+        ) {
+          return undefined;
+        }
+        // a CONSTANT (not a VAR_INPUT CONSTANT parameter, whose value the call gives)
+        const sym = scope?.lookup(e.name);
+        const decl =
+          sym?.kind === "constant" && !sym.parameter
+            ? sym.declaration
+            : sym?.kind === "variable" &&
+                this.constantDecls.has(sym.declaration)
+              ? sym.declaration
+              : undefined;
+        if (!decl?.initialValue) return undefined;
+        return this.constantInteger(decl.initialValue, scope, depth + 1);
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /**
+   * The range of values of an integer or bit string type, of a subrange type
+   * (its limits) or of a type derived from one; undefined for other types.
+   */
+  private integerRange(
+    type: IECType,
+  ): { lo: bigint; hi: bigint; shown: string } | undefined {
+    const shown = typeNameUtil(type);
+    let current: IECType = namedValuesBase(type) ?? type;
+    for (let i = 0; i < 16 && current.typeKind === "elementary"; i++) {
+      const name = (current as ElementaryType).name.toUpperCase();
+      const own = INTEGER_RANGES[name];
+      if (own) return { lo: own[0], hi: own[1], shown };
+      const def = this.symbolTables.lookupType(name)?.declaration?.definition;
+      if (def?.kind === "SubrangeDefinition") {
+        const lo = this.constantInteger(def.lowerBound, undefined);
+        const hi = this.constantInteger(def.upperBound, undefined);
+        if (lo === undefined || hi === undefined) return undefined;
+        // an inline subrange, a : INT(0..10), shows as it is written
+        const inline = /^__INLINE_SUBRANGE_/i.test(name);
+        return {
+          lo,
+          hi,
+          shown: inline ? `${def.baseType.name}(${lo}..${hi})` : shown,
+        };
+      }
+      const ref =
+        def?.kind === "TypeReference" && def.referenceKind === "none"
+          ? def
+          : undefined;
+      if (!ref) return undefined;
+      const base: IECType | undefined =
+        ELEMENTARY_TYPES[ref.name.toUpperCase()] ??
+        this.symbolTables.lookupType(ref.name)?.resolvedType;
+      if (!base) return undefined;
+      current = base;
+    }
+    return undefined;
+  }
+
+  /**
+   * A constant integer outside the range of the type it is assigned to is an
+   * error: IEC 61131-3 6.6.1.6 ("It is an error if the value of a subrange
+   * type falls outside the specified range of values"), Table 71's operator
+   * errors ("The result of a numerical operation exceeds the range of values
+   * for its data type"). Reports it and returns true.
+   */
+  private constantOutOfRange(
+    targetType: IECType,
+    value: Expression,
+    scope: Scope | undefined,
+  ): boolean {
+    const range = this.integerRange(targetType);
+    if (!range) return false;
+    const v = this.constantInteger(value, scope);
+    if (v === undefined || (v >= range.lo && v <= range.hi)) return false;
+    // Outside every integer type: the analyzer reports the literal itself.
+    if (v > IEC_INTEGER_MAX || v < IEC_INTEGER_MIN) return true;
+    const limits = range.shown.endsWith(")")
+      ? ""
+      : ` (${range.lo}..${range.hi})`;
+    this.addError(
+      `${v} is outside the range of ${range.shown}${limits}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /**
+   * An initial value against the type it initialises: each element of an
+   * array initializer, each member of a structure or block initializer, the
+   * value of anything else. A constant must be in the type's range; a value of
+   * an enumerated type must be one an assignment could give it.
+   */
+  private checkInitializerValues(
+    type: TypeReference,
+    init: Expression,
+    scope: Scope | undefined,
+    depth = 0,
+  ): void {
+    if (depth > 16) return;
+    if ((type.referenceKind ?? "none") !== "none") return;
+    if (type.arrayDimensions !== undefined) {
+      if (init.kind !== "ArrayLiteralExpression") return;
+      // an inline ARRAY[..] OF T is named __INLINE_ARRAY_T, its elements' type T
+      const element: TypeReference = {
+        ...type,
+        name: type.elementTypeName ?? type.name,
+      };
+      delete element.arrayDimensions;
+      for (const e of init.elements) {
+        this.checkInitializerValues(element, e, scope, depth + 1);
+      }
+      return;
+    }
+    const def = ELEMENTARY_TYPES[type.name.toUpperCase()]
+      ? undefined
+      : this.symbolTables.lookupType(type.name)?.declaration?.definition;
+    if (def?.kind === "ArrayDefinition") {
+      if (init.kind !== "ArrayLiteralExpression") return;
+      for (const e of init.elements) {
+        this.checkInitializerValues(def.elementType, e, scope, depth + 1);
+      }
+      return;
+    }
+    if (init.kind === "StructInitializerExpression") {
+      const fields: VarDeclaration[] =
+        def?.kind === "StructDefinition"
+          ? def.fields
+          : this.ast
+            ? (findFunctionBlock(this.ast, type.name)?.varBlocks.flatMap(
+                (b) => b.declarations,
+              ) ?? [])
+            : [];
+      for (const element of init.elements) {
+        const field = fields.find((f) =>
+          f.names.some((n) => n.toUpperCase() === element.name.toUpperCase()),
+        );
+        if (field) {
+          this.checkInitializerValues(
+            field.type,
+            element.value,
+            scope,
+            depth + 1,
+          );
+        }
+      }
+      return;
+    }
+    if (init.kind === "ArrayLiteralExpression") return;
+    const named = {
+      typeKind: "elementary",
+      name: type.name,
+      sizeBits: 0,
+    } as ElementaryType;
+    const resolved = this.symbolTables.lookupType(type.name)?.resolvedType;
+    if (resolved?.typeKind === "enum") {
+      // An element of an enumerated type "can only take one of the values
+      // given in the associated list" (IEC 61131-3 6.4.4.2.1); an initial
+      // value is held to what an assignment of it would be.
+      this.validateAssignment(
+        resolved,
+        this.resolveExprType(init, scope ?? this.symbolTables.globalScope),
+        {
+          kind: "VariableExpression",
+          sourceSpan: init.sourceSpan,
+          name: type.name,
+          fieldAccess: [],
+          subscripts: [],
+          isDereference: false,
+        },
+        init,
+        scope,
+      );
+      return;
+    }
+    this.constantOutOfRange(
+      this.integerRange(named) || !resolved ? named : resolved,
+      init,
+      scope,
+    );
+  }
+
   private validateAssignment(
     targetType: IECType | undefined,
     valueType: IECType | undefined,
@@ -2793,6 +3222,7 @@ export class TypeChecker {
       return;
     }
     if (!targetType || !valueType) return;
+    if (this.constantOutOfRange(targetType, value, scope)) return;
 
     // A data type with named values is checked as its base type (IEC 61131-3
     // Ed.3 6.4.4.3), the messages naming the declared types.
@@ -3626,6 +4056,11 @@ export class TypeChecker {
             }
           }
         }
+      } else if (
+        param.constraint === "BOOL" &&
+        untypedIntegerFits(arg.value, ELEMENTARY_TYPES["BOOL"]!)
+      ) {
+        continue;
       } else if (!matchesConstraint(argTypeName, param.constraint)) {
         // Allow implicit widening: INT→REAL for ANY_REAL constraints, etc.
         // Check if the argument type can be implicitly widened to a type in the constraint category

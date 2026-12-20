@@ -73,7 +73,8 @@ describe("structure initializer placement — rejected in statements", () => {
       ${POINT}
       FUNCTION_BLOCK Sink
         VAR_INPUT p : Point; END_VAR
-        p.x := p.x;
+        VAR_OUTPUT x : REAL; END_VAR
+        x := p.x;
       END_FUNCTION_BLOCK
       PROGRAM Main
         VAR s : Sink; END_VAR
@@ -254,25 +255,37 @@ END_PROGRAM`;
   it("reports an element of a nested structure named at the outer level, with its position", () => {
     const r = compile(prog("d : RATE_DATA := (unit := PER_MIN);"));
     expect(r.errors).toHaveLength(1);
-    expect(r.errors[0]!.message).toMatch(/Structure 'RATE_DATA' has no element 'UNIT'.*SET, RATE/);
+    expect(r.errors[0]!.message).toMatch(
+      /Structure 'RATE_DATA' has no element 'UNIT'.*SET, RATE/,
+    );
     expect(r.errors[0]!.line).toBe(10);
   });
 
   it("follows nested initializers, arrays and aliases", () => {
-    expect(errorsFor(prog("d : RATE_DATA := (set := (units := PER_MIN));"))[0]).toMatch(
-      /Structure 'RATE_SET' has no element 'UNITS'/,
-    );
-    expect(errorsFor(prog("a : ARRAY[1..2] OF RATE_DATA := [(rate := 1.0), (rat := 2.0)];"))[0]).toMatch(
-      /has no element 'RAT'/,
-    );
-    expect(errorsFor(prog("d : RATE_ALIAS := (sett := (unit := PER_MIN));"))[0]).toMatch(
-      /has no element 'SETT'/,
-    );
+    expect(
+      errorsFor(prog("d : RATE_DATA := (set := (units := PER_MIN));"))[0],
+    ).toMatch(/Structure 'RATE_SET' has no element 'UNITS'/);
+    expect(
+      errorsFor(
+        prog("a : ARRAY[1..2] OF RATE_DATA := [(rate := 1.0), (rat := 2.0)];"),
+      )[0],
+    ).toMatch(/has no element 'RAT'/);
+    expect(
+      errorsFor(prog("d : RATE_ALIAS := (sett := (unit := PER_MIN));"))[0],
+    ).toMatch(/has no element 'SETT'/);
   });
 
   it("accepts the correct nesting", () => {
-    expectClean(prog("d : RATE_DATA := (set := (unit := PER_MIN, scale := 2.0), rate := 3.0);"));
-    expectClean(prog("a : ARRAY[1..2] OF RATE_DATA := [(rate := 1.0), (set := (unit := PER_SEC))];"));
+    expectClean(
+      prog(
+        "d : RATE_DATA := (set := (unit := PER_MIN, scale := 2.0), rate := 3.0);",
+      ),
+    );
+    expectClean(
+      prog(
+        "a : ARRAY[1..2] OF RATE_DATA := [(rate := 1.0), (set := (unit := PER_SEC))];",
+      ),
+    );
   });
 });
 
@@ -285,10 +298,15 @@ PROGRAM Main VAR x : T1; END_VAR ; END_PROGRAM`);
       /Data type 'T1' is already declared/,
     );
     expect(one.errors[0]!.line).toBe(2);
-    const two = compile(`TYPE T1 : INT; END_TYPE
-PROGRAM Main VAR x : T1; END_VAR ; END_PROGRAM`, {
-      additionalSources: [{ fileName: "b.st", source: "TYPE t1 : DINT; END_TYPE" }],
-    });
+    const two = compile(
+      `TYPE T1 : INT; END_TYPE
+PROGRAM Main VAR x : T1; END_VAR ; END_PROGRAM`,
+      {
+        additionalSources: [
+          { fileName: "b.st", source: "TYPE t1 : DINT; END_TYPE" },
+        ],
+      },
+    );
     const dup = two.errors.find((e) => /already declared/.test(e.message))!;
     expect(dup.file).toBe("b.st");
   });

@@ -462,9 +462,9 @@ describe("Error Handling Tests", () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(false);
-      expect(
-        result.errors.some((e) => e.message.includes("Type mismatch")),
-      ).toBe(true);
+      expect(result.errors.map((e) => e.message)).toContain(
+        "The VAR_EXTERNAL 'globalVar' is declared BOOL, its VAR_GLOBAL INT: the types shall agree (IEC 61131-3 6.5.2.2)",
+      );
     });
   });
 

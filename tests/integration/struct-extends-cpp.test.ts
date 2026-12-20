@@ -23,8 +23,10 @@ import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { hasGpp, runE2ETestPipeline } from "./test-helpers.js";
 
 const describeIfGpp = hasGpp ? describe : describe.skip;
+// The source takes REF() of a function's variable: CODESYS compiles it, IEC
+// 61131-3 6.4.4.10.3 does not permit it.
 const errorsOf = (src: string): string[] =>
-  compile(src).errors.map((e) => e.message);
+  compile(src, { codesys: true }).errors.map((e) => e.message);
 
 const SOURCE = `
 TYPE ST_MotorSet EXTENDS ST_EquipmentSet : STRUCT
@@ -80,6 +82,9 @@ END_TEST
 `,
       testFileName: "test_struct_extends.st",
       tempDirPrefix: "strucpp-struct-extends-",
+      // REF() of a function's variable: CODESYS compiles it, IEC 61131-3
+      // 6.4.4.10.3 does not permit it.
+      compileOptions: { codesys: true },
     });
     expect(stdout).toContain("[PASS] extended structures");
     expect(exitCode).toBe(0);
@@ -92,7 +97,8 @@ describe("STRUCT EXTENDS rules", () => {
   });
 
   it("lists each member once in the debug table, the base's first", () => {
-    const result = compile(`${SOURCE}
+    const result = compile(
+      `${SOURCE}
 PROGRAM P VAR v : ST_VsdSet; END_VAR END_PROGRAM
 CONFIGURATION C
   RESOURCE R ON PLC
@@ -100,7 +106,9 @@ CONFIGURATION C
     PROGRAM i WITH t : P;
   END_RESOURCE
 END_CONFIGURATION
-`);
+`,
+      { codesys: true },
+    );
     expect(result.errors.map((e) => e.message)).toEqual([]);
     expect(
       (result.debugMap?.leaves ?? [])

@@ -148,6 +148,9 @@ END_TEST
 `,
       testFileName: "test_wstring_compare.st",
       tempDirPrefix: "strucpp-wstrcmp-",
+      // REF() of a function's variable: CODESYS compiles it, IEC 61131-3
+      // 6.4.4.10.3 does not permit it.
+      compileOptions: { codesys: true },
     });
     expect(stdout).toContain("[PASS] string compare");
     expect(stdout).toContain("[PASS] wstring compare");

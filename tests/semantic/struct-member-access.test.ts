@@ -130,6 +130,8 @@ END_PROGRAM
 ${CONFIG}`,
     );
     expect(errors(result).map((e) => e.message)).toEqual([
+      // ENO is read only in the call, as ENO => b (IEC 61131-3 6.6.1.5 rule 6)
+      "'ENO' of an instance is read only in its call, as 'ENO => variable', and set only inside its POU (IEC 61131-3 6.6.1.5, rules 6 and 7)",
       "'SPEED' is not a member of function block type CELL",
       "'FINISHED' is not a member of function block type CELL",
       "'ZZ' is not a member of structure type S1",

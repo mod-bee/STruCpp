@@ -613,14 +613,10 @@ export class ProjectModelBuilder {
             // Carry type-shape metadata through so codegen can rebuild
             // Array1D<...> / IEC_Ptr<...> instead of falling through to
             // mapVarTypeToCpp's IEC_${name} default.
-            this.addVarExternal(
-              varExternal,
-              {
-                ...this.convertVarExternal(varName, decl),
-                isConstant: block.isConstant,
-              },
-              `program '${prog.name}'`,
-            );
+            this.addVarExternal(varExternal, {
+              ...this.convertVarExternal(varName, decl),
+              isConstant: block.isConstant,
+            });
           }
         }
       } else if (block.blockType === "VAR_TEMP") {
@@ -710,14 +706,10 @@ export class ProjectModelBuilder {
       if (block.blockType === "VAR_EXTERNAL") {
         for (const decl of block.declarations) {
           for (const varName of decl.names) {
-            this.addVarExternal(
-              varExternal,
-              {
-                ...this.convertVarExternal(varName, decl),
-                isConstant: block.isConstant,
-              },
-              `function block '${fb.name}'`,
-            );
+            this.addVarExternal(varExternal, {
+              ...this.convertVarExternal(varName, decl),
+              isConstant: block.isConstant,
+            });
           }
         }
         continue;
@@ -989,8 +981,8 @@ export class ProjectModelBuilder {
   /**
    * Record a POU's VAR_EXTERNAL reference.
    *
-   * A reference to a **file-level** VAR_GLOBAL is validated here and then
-   * dropped: those globals are plain file-scope storage that the POU body
+   * A reference to a **file-level** VAR_GLOBAL is dropped (the semantic
+   * analyzer checks it against the global): those globals are plain file-scope storage that the POU body
    * already resolves to by name, so keeping them would make codegen add a
    * `GlobalVar<V>*` member and shadow the very global being referenced. A
    * reference to a CONFIGURATION VAR_GLOBAL is kept for the pointer plumbing and
@@ -1000,22 +992,9 @@ export class ProjectModelBuilder {
   private addVarExternal(
     varExternal: VarExternalDeclaration[],
     ext: VarExternalDeclaration,
-    ownerLabel: string,
   ): void {
-    const fileScope = this.fileScopeGlobals.get(ext.name.toUpperCase());
-    if (!fileScope) {
+    if (!this.fileScopeGlobals.has(ext.name.toUpperCase()))
       varExternal.push(ext);
-      return;
-    }
-    this.checkExternalConstant(ext, fileScope.isConstant, ownerLabel);
-    if (fileScope.typeName.toUpperCase() !== ext.typeName.toUpperCase()) {
-      this.addError(
-        `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${fileScope.typeName}' but found '${ext.typeName}'`,
-        ext.sourceSpan?.startLine ?? 0,
-        ext.sourceSpan?.startCol ?? 0,
-        ext.sourceSpan?.file,
-      );
-    }
   }
 
   /**
@@ -1078,21 +1057,6 @@ export class ProjectModelBuilder {
    * emitting a diagnostic anchored at each declaration (so the editor can flag
    * the offending line) when a global is missing or its type disagrees.
    */
-  /** IEC 61131-3 Figure 8: a VAR_GLOBAL CONSTANT is linked only by a VAR_EXTERNAL CONSTANT. */
-  private checkExternalConstant(
-    ext: VarExternalDeclaration,
-    globalConstant: boolean | undefined,
-    ownerLabel: string,
-  ): void {
-    if (!globalConstant || ext.isConstant) return;
-    this.addError(
-      `VAR_EXTERNAL '${ext.name}' in ${ownerLabel} refers to a VAR_GLOBAL CONSTANT: declare it VAR_EXTERNAL CONSTANT (IEC 61131-3 Figure 8)`,
-      ext.sourceSpan?.startLine ?? 0,
-      ext.sourceSpan?.startCol ?? 0,
-      ext.sourceSpan?.file,
-    );
-  }
-
   private checkVarExternalReferences(
     externals: VarExternalDeclaration[],
     ownerLabel: string,
@@ -1105,20 +1069,10 @@ export class ProjectModelBuilder {
       const globalVar = globalVarMap.get(ext.name.toUpperCase());
       const span = ext.sourceSpan;
 
-      if (globalVar)
-        this.checkExternalConstant(ext, globalVar.isConstant, ownerLabel);
+      // Its type and CONSTANT are checked by the semantic analyzer.
       if (!globalVar) {
         this.addError(
           `VAR_EXTERNAL '${ext.name}' in ${ownerLabel} has no matching VAR_GLOBAL declaration`,
-          span?.startLine ?? 0,
-          span?.startCol ?? 0,
-          span?.file,
-        );
-      } else if (
-        globalVar.typeName.toUpperCase() !== ext.typeName.toUpperCase()
-      ) {
-        this.addError(
-          `Type mismatch for VAR_EXTERNAL '${ext.name}' in ${ownerLabel}: expected '${globalVar.typeName}' but found '${ext.typeName}'`,
           span?.startLine ?? 0,
           span?.startCol ?? 0,
           span?.file,

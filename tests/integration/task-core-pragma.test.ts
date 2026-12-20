@@ -107,13 +107,13 @@ describe("TASK core pragma", () => {
     expect(result.success).toBe(false);
   });
 
-  it("leaves every other pragma as it was (still not accepted)", () => {
+  it("passes over any other pragma there, as a comment (IEC 61131-3 6.2; CODESYS: unrecognized pragmas are passed over)", () => {
     const result = compile(
       config(`
       TASK fast(INTERVAL := T#10ms, PRIORITY := 0) {VERSION 2.0};
       TASK slow(INTERVAL := T#50ms, PRIORITY := 1);`),
     );
-    expect(result.success).toBe(false);
+    expect(result.success).toBe(true);
   });
 });
 

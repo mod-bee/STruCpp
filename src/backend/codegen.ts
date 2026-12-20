@@ -3761,9 +3761,13 @@ export class CodeGenerator {
           );
           this.recordHeaderLineMapping(decl.sourceSpan.startLine, memberLine);
           // R_EDGE / F_EDGE: the memory of the implicit R_TRIG / F_TRIG
-          // (IEC 61131-3 6.6.3.2 item 13, Table 44), FALSE at a start.
+          // (IEC 61131-3 6.6.3.2 item 13, Table 44), as their M starts: an
+          // F_EDGE's (NOT the input last seen) TRUE, as F_TRIG's M := TRUE,
+          // so a first call with the input FALSE is no falling edge.
           if (block.blockType === "VAR_INPUT" && decl.edge !== undefined) {
-            this.emitHeader(`    bool ${edgeMemoryName(memberName)} = false;`);
+            this.emitHeader(
+              `    bool ${edgeMemoryName(memberName)} = ${decl.edge === "F_EDGE" ? "true" : "false"};`,
+            );
           }
         }
       }
@@ -3932,6 +3936,13 @@ export class CodeGenerator {
             this.collectLocatedVar(name, decl, prog.name);
           } else {
             this.emitHeader(`    ${cppType} ${memberName};`);
+          }
+          // R_EDGE / F_EDGE of a program input (Table 47, 6a 6b): the
+          // memory of its implicit R_TRIG / F_TRIG, as in a block.
+          if (block.blockType === "VAR_INPUT" && decl.edge !== undefined) {
+            this.emitHeader(
+              `    bool ${edgeMemoryName(memberName)} = ${decl.edge === "F_EDGE" ? "true" : "false"};`,
+            );
           }
           this.recordHeaderLineMapping(decl.sourceSpan.startLine, memberLine);
         }
@@ -4673,6 +4684,7 @@ export class CodeGenerator {
     // Run method
     this.emit(`void Program_${prog.name}::run() {`);
     this.enterScope(prog.varBlocks);
+    this.emitEdgeInputs(prog.varBlocks);
     this.emitTemporaries(prog.varBlocks);
     if (prog.body.length > 0) {
       // Generate statements (Phase 2.8: only ExternalCodePragma; Phase 3+: all statements)
@@ -5059,13 +5071,17 @@ export class CodeGenerator {
       this.recordHeaderLineMapping(astProg.sourceSpan.startLine, classLine);
     }
 
-    // Build name→sourceLine lookup from AST for variable mappings
+    // Build name→sourceLine lookup from AST for variable mappings, and the
+    // edge inputs (R_EDGE / F_EDGE, Table 47 6a 6b)
     const varSourceLines = new Map<string, number>();
+    const edgeInputs = new Map<string, "R_EDGE" | "F_EDGE">();
     if (astProg) {
       for (const block of astProg.varBlocks) {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
             varSourceLines.set(name, decl.sourceSpan.startLine);
+            if (block.blockType === "VAR_INPUT" && decl.edge !== undefined)
+              edgeInputs.set(name.toUpperCase(), decl.edge);
           }
         }
       }
@@ -5122,6 +5138,12 @@ export class CodeGenerator {
           this.collectLocatedVarFromModel(decl, prog.name);
         } else {
           this.emitHeader(`    ${constQualifier}${cppType} ${memberName};`);
+        }
+        // the memory of an edge input's implicit R_TRIG / F_TRIG
+        if (edgeInputs.has(decl.name.toUpperCase())) {
+          this.emitHeader(
+            `    bool ${edgeMemoryName(memberName)} = ${edgeInputs.get(decl.name.toUpperCase()) === "F_EDGE" ? "true" : "false"};`,
+          );
         }
 
         if (stLine !== undefined) {
@@ -5306,7 +5328,9 @@ export class CodeGenerator {
     this.globalRefs = this.externalRefs(prog.varExternal);
     if (astProg) {
       this.enterScope(astProg.varBlocks);
-      // VAR_TEMP: created and initialised at each call (6.5.2.1), as in a block.
+      // R_EDGE / F_EDGE inputs (Table 47 6a 6b) and VAR_TEMP (created and
+      // initialised at each call, 6.5.2.1), as in a block.
+      this.emitEdgeInputs(astProg.varBlocks);
       this.emitTemporaries(astProg.varBlocks);
     }
     if (astProg && astProg.body.length > 0) {

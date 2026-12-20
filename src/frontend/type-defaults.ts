@@ -32,12 +32,22 @@ import type {
   CompilationUnit,
   EnumDefinition,
   Expression,
+  NamespaceScoped,
   TypeDeclaration,
   VarBlock,
   VarDeclaration,
   VariableExpression,
 } from "./ast.js";
 import { walkAST } from "../ast-utils.js";
+
+/**
+ * A declaration in a namespace, or with USING directives, before the
+ * namespaces are lowered: its names are not resolved yet, and a TYPE of the
+ * same name may sit in several namespaces (IEC 61131-3 6.9).
+ */
+function unresolved(node: NamespaceScoped): boolean {
+  return (node.namespace?.length ?? 0) > 0 || (node.usings?.length ?? 0) > 0;
+}
 
 /** Guard against a cyclic alias chain (`TYPE A : B; B : A; END_TYPE`). */
 const MAX_ALIAS_DEPTH = 32;
@@ -185,6 +195,7 @@ export function applyTypeDefaults(
   const arrayTypes: Array<[string, ArrayDefinition]> = [];
 
   for (const td of unit.types) {
+    if (unresolved(td)) continue;
     const key = td.name.toUpperCase();
     const own = qualifiedEnumDefault(td) ?? firstElementDefault(td);
     if (own) defaults.set(key, own);
@@ -220,6 +231,7 @@ export function applyTypeDefaults(
   // 6.4.4.5.2), which may be a default of its own.
   const arrayDefs = new Map<string, ArrayDefinition>();
   for (const td of unit.types) {
+    if (unresolved(td)) continue;
     if (td.definition.kind === "ArrayDefinition") {
       arrayDefs.set(td.name.toUpperCase(), td.definition);
     }
@@ -243,6 +255,7 @@ export function applyTypeDefaults(
     while (count !== undefined && els.length < count) els.push(element);
   };
   for (const td of unit.types) {
+    if (unresolved(td)) continue;
     if (td.definition.kind === "ArrayDefinition") {
       const bounds = definitionBounds(td.definition);
       complete(
@@ -254,6 +267,9 @@ export function applyTypeDefaults(
   }
 
   walkAST(unit, (node): boolean => {
+    // What sits in a namespace, or sees one through USING, waits for the pass
+    // after the namespaces are lowered, when its type names are qualified.
+    if (unresolved(node as NamespaceScoped)) return false;
     // VAR_EXTERNAL names a global declared elsewhere and VAR_IN_OUT is bound by
     // the caller; neither owns storage to initialise.
     if (node.kind === "VarBlock") {

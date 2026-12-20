@@ -289,16 +289,17 @@ describe("V2.3 records", () => {
         },
         {
           declaration:
-            "PROGRAM P\r\nVAR\r\n\tf1 : F; char_ : INT;\r\nEND_VAR\r\n",
+            "PROGRAM P\r\nVAR\r\n\tf1 : F; _char : INT;\r\nEND_VAR\r\n",
           implementation: "f1(Char := 3, LDT := x);",
         },
       ]),
     );
     const text = sources.map((s) => s.source).join("\n");
-    expect(text).toContain("n, Char_1 : BYTE; (* the char *)");
-    expect(text).toContain("LDT_ AT %MW0 : DT;");
-    expect(text).toContain("IF char_1 = 1 THEN s := 'char'; END_IF;");
-    expect(text).toContain("f1(Char_1 := 3, LDT_ := x);");
+    // a leading underscore (IEC 61131-3 6.1.2 forbids a trailing one), a number after it when the name is taken
+    expect(text).toContain("n, _Char1 : BYTE; (* the char *)");
+    expect(text).toContain("_LDT AT %MW0 : DT;");
+    expect(text).toContain("IF _char1 = 1 THEN s := 'char'; END_IF;");
+    expect(text).toContain("f1(_Char1 := 3, _LDT := x);");
     expect(warnings).toHaveLength(1);
   });
 });

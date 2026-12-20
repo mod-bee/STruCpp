@@ -31,6 +31,7 @@ import type {
 } from "../frontend/ast.js";
 import type { SourceSpan } from "../types.js";
 import { fbMethodNames } from "./interface-utils.js";
+import { isSystemForm } from "../frontend/identifiers.js";
 
 export interface DeclarationNameError {
   message: string;
@@ -212,6 +213,14 @@ export function checkDeclarationNames(
   };
 
   const keyword = (name: string, what: string, span: SourceSpan): void => {
+    // two leading underscores: a system name, which a program does not declare (6.1.2, CODESYS; identifiers.ts)
+    if (isSystemForm(name)) {
+      err(
+        `'${name}' cannot be used as ${what} name: two leading underscores are not allowed (IEC 61131-3 6.1.2: "Multiple leading or multiple embedded underlines are not allowed"); CODESYS keeps such names for its own (__NEW, __SYSTEM, __XWORD)`,
+        span,
+      );
+      return;
+    }
     if (!isIecKeyword(name)) return;
     err(
       `'${name}' is a keyword and cannot be used as ${what} name (IEC 61131-3 6.1.3${ELEMENTARY_TYPE_KEYWORDS.includes(name.toUpperCase()) ? ", Table 10" : ""})`,
@@ -231,6 +240,8 @@ export function checkDeclarationNames(
   const varBlocks = (blocks: readonly VarBlock[]): void => {
     for (const block of blocks) {
       for (const decl of block.declarations) {
+        // `AT %IB12 : REAL;` without a name: the front end names it __DIRECT_IB12
+        if (decl.anonymousAt) continue;
         for (const { name, span } of namesOf(decl)) {
           keyword(name, "a variable", span);
         }

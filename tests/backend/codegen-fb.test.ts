@@ -300,7 +300,8 @@ describe("Codegen - Function Blocks", () => {
             a : INT;
             b : BOOL;
           END_VAR
-          a := a + 1;
+          VAR_OUTPUT q : INT; END_VAR
+          q := a + 1;
         END_FUNCTION_BLOCK
 
         PROGRAM Test
@@ -322,7 +323,8 @@ describe("Codegen - Function Blocks", () => {
             x : INT;
             y : INT;
           END_VAR
-          x := x + y;
+          VAR_OUTPUT z : INT; END_VAR
+          z := x + y;
         END_FUNCTION_BLOCK
 
         PROGRAM Test
@@ -447,7 +449,9 @@ describe("Codegen - function block body binding, temporaries, edge inputs", () =
       header.indexOf("};", header.indexOf("class FB ")),
     );
     expect(cls).not.toMatch(/IEC_INT T;|IEC_INT U;/);
-    const body = result.cppCode.slice(result.cppCode.indexOf("void FB::operator()()"));
+    const body = result.cppCode.slice(
+      result.cppCode.indexOf("void FB::operator()()"),
+    );
     expect(body).toContain("IEC_INT T;");
     expect(body).toContain("IEC_INT U = 5;");
   });
@@ -474,7 +478,9 @@ describe("Codegen - function block body binding, temporaries, edge inputs", () =
     expect(cls).toContain("IEC_INT N;");
     expect(cls).not.toMatch(/IEC_INT T;|IEC_INT U;/);
     expect(result.cppCode).not.toMatch(/\bU\(5\)/);
-    const body = result.cppCode.slice(result.cppCode.indexOf("void Program_MAIN::run()"));
+    const body = result.cppCode.slice(
+      result.cppCode.indexOf("void Program_MAIN::run()"),
+    );
     expect(body).toContain("IEC_INT T;");
     expect(body).toContain("IEC_INT U = 5;");
   });
@@ -489,7 +495,8 @@ describe("Codegen - function block body binding, temporaries, edge inputs", () =
       PROGRAM Main END_PROGRAM
     `);
     expect(result.headerCode).toContain("bool __edge_GO = false;");
-    expect(result.headerCode).toContain("bool __edge_HALT = false;");
+    // F_EDGE: NOT the input last seen, TRUE at a start (as F_TRIG's M)
+    expect(result.headerCode).toContain("bool __edge_HALT = true;");
     expect(result.cppCode).toContain(
       "const bool __edge_GO_q = this->GO.get() && !__edge_GO;",
     );

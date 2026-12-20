@@ -160,6 +160,9 @@ END_TEST
       testST: test,
       testFileName: "test_fb_init.st",
       tempDirPrefix: "strucpp-fb-init-",
+      // FB_Init sets the block's input x: CODESYS's, IEC 61131-3 6.5.2.2
+      // does not permit a write to an input.
+      compileOptions: { codesys: true },
     });
     expect(stdout).toContain("[PASS] declaration arguments and order");
     expect(stdout).toContain(
@@ -419,8 +422,9 @@ END_CONFIGURATION
 });
 
 describe("FB_Init / FB_Exit rules", () => {
+  // FB_Init and FB_Exit are CODESYS's, compiled with its rules.
   const errorsOf = (src: string): string[] =>
-    compile(src).errors.map((e) => e.message);
+    compile(src, { codesys: true }).errors.map((e) => e.message);
 
   it("builds the program with instances declared with FB_Init arguments", () => {
     expect(errorsOf(SOURCE)).toEqual([]);

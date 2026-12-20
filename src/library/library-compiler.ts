@@ -847,6 +847,8 @@ export function compileLibrary(
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
     globalConstants?: Record<string, number>;
+    /** CODESYS's forms where IEC 61131-3 is stricter (CompileOptions `codesys`): a library written for CODESYS. */
+    codesys?: boolean;
   },
 ): LibraryCompileResult {
   try {
@@ -947,6 +949,7 @@ function compileLibraryUnit(
   if (options.globalConstants) {
     compileOpts.globalConstants = options.globalConstants;
   }
+  if (options.codesys === true) compileOpts.codesys = true;
   compileOpts.fileName = primarySource.fileName;
   const result = compile(primarySource.source, compileOpts);
 
@@ -1291,6 +1294,8 @@ export function compileStlib(
     dependencies?: StlibArchive[];
     /** Global constants available during compilation (e.g., STRING_LENGTH) */
     globalConstants?: Record<string, number>;
+    /** CODESYS's forms where IEC 61131-3 is stricter (CompileOptions `codesys`): a library written for CODESYS. */
+    codesys?: boolean;
   },
 ): StlibCompileResult {
   for (const header of options.headers ?? []) {

@@ -368,6 +368,28 @@ export class StdFunctionRegistry {
       /^(BYTE|WORD|DWORD)_TO_BCD$/.exec(upper);
     if (m) return conv(upper, specific(m[1]!), m[1]!);
     if (upper === "INT_TO_BCD") return conv(upper, specific("INT"), "BYTE");
+    // MUX_*_** (IEC 61131-3 Table 32, c): K of type *, the other inputs and the result of type **
+    m = /^MUX_([A-Z]+)_([A-Z_]+)$/.exec(upper);
+    const mux = this.functions.get("MUX");
+    if (
+      m &&
+      mux &&
+      ints.has(m[1]!) &&
+      (ELEMENTARY_TYPE_NAMES.has(m[2]!) || LONG_TIME_TYPE_NAMES.has(m[2]!))
+    ) {
+      return {
+        ...mux,
+        name: upper,
+        returnConstraint: "specific",
+        returnMatchesFirstParam: false,
+        specificReturnType: m[2]!,
+        params: mux.params.map((p) => ({
+          ...p,
+          constraint: "specific" as const,
+          specificType: p.name.toUpperCase() === "K" ? m[1]! : m[2]!,
+        })),
+      };
+    }
     const typed = /^([A-Z0-9]+)_([A-Z_]+)$/.exec(upper);
     if (!typed || !TYPED_FUNCTION_BASES.has(typed[1]!)) return undefined;
     const type = typed[2]!;

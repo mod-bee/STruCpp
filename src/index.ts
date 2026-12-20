@@ -20,6 +20,7 @@ import { checkArrayBounds } from "./frontend/array-bounds.js";
 import { buildAST, collectGlobalConstants } from "./frontend/ast-builder.js";
 import type { IToken } from "chevrotain";
 import { attachAttributes } from "./frontend/attributes.js";
+import { pragmaMessages } from "./frontend/pragmas.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import { buildProjectModel } from "./project-model.js";
 import { resolveDeclaredStringLengths } from "./semantic/string-lengths.js";
@@ -405,6 +406,18 @@ const RESERVED_NAMESPACES = new Set(
 );
 
 /** A warning for each attribute pragma that is not `{attribute 'name' [:= 'value']}`, so a typo is not silent. */
+/** The messages of the pragmas other than attributes (frontend/pragmas.ts). */
+function reportPragmas(
+  pragmas: readonly IToken[],
+  file: string,
+  errors: CompileError[],
+  warnings: CompileError[],
+): void {
+  for (const m of pragmaMessages(pragmas, file)) {
+    (m.severity === "error" ? errors : warnings).push(m);
+  }
+}
+
 function warnUnreadablePragmas(
   pragmas: readonly IToken[],
   source: string,
@@ -583,6 +596,12 @@ function runPipeline(
       mergedOptions.fileName ?? "main.st",
       warnings,
     );
+    reportPragmas(
+      parseResult.otherPragmas,
+      mergedOptions.fileName ?? "main.st",
+      errors,
+      warnings,
+    );
     const units: CompilationUnit[] = [primaryAst];
 
     // Parse additional source files. Each gets the same Phase 0
@@ -653,6 +672,12 @@ function runPipeline(
               ),
               effectiveAddlSource,
               addlSource.fileName,
+              warnings,
+            );
+            reportPragmas(
+              addlParseResult.otherPragmas,
+              addlSource.fileName,
+              errors,
               warnings,
             );
             units.push(addlAst);

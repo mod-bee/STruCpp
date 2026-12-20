@@ -116,7 +116,7 @@ describe("VAR_EXTERNAL against a file-level VAR_GLOBAL", () => {
     `);
     expect(result.success).toBe(false);
     expect(errorMessages(result)).toContain(
-      "Type mismatch for VAR_EXTERNAL 'GX' in program 'MAIN': expected 'REAL' but found 'INT'",
+      "The VAR_EXTERNAL 'gx' is declared INT, its VAR_GLOBAL REAL: the types shall agree (IEC 61131-3 6.5.2.2)",
     );
   });
 
@@ -132,7 +132,7 @@ describe("VAR_EXTERNAL against a file-level VAR_GLOBAL", () => {
     `);
     expect(result.success).toBe(false);
     expect(errorMessages(result)).toContain(
-      "Type mismatch for VAR_EXTERNAL 'GX' in function block 'FB': expected 'REAL' but found 'INT'",
+      "The VAR_EXTERNAL 'gx' is declared INT, its VAR_GLOBAL REAL: the types shall agree (IEC 61131-3 6.5.2.2)",
     );
   });
 

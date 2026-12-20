@@ -14,14 +14,17 @@ TEST 'rising edge once per transition, held TRUE at first call is an edge'
   ASSERT_TRUE(e.sawStart);
   ASSERT_TRUE(e.Start);
 END_TEST
-TEST 'falling edge, input FALSE at first call is an edge (Table 44 note)'
+TEST 'falling edge as F_TRIG: input FALSE at the first call is no edge'
   VAR e : EdgeFB; END_VAR
   e(Stop := FALSE);
-  ASSERT_EQ(e.stops, 1);
+  ASSERT_EQ(e.stops, 0);
+  e(Stop := FALSE);
+  ASSERT_EQ(e.stops, 0);
+  e(Stop := TRUE);
+  ASSERT_EQ(e.stops, 0);
   e(Stop := FALSE);
   ASSERT_EQ(e.stops, 1);
   e(Stop := TRUE);
-  ASSERT_EQ(e.stops, 1);
   e(Stop := FALSE);
   ASSERT_EQ(e.stops, 2);
 END_TEST

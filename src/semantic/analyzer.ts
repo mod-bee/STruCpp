@@ -492,6 +492,12 @@ const NAMED_VALUES_RANGE: Record<string, [number, number]> = {
   LWORD: [0, Number.MAX_SAFE_INTEGER],
 };
 
+/** What a bare enumerated value in an initial value is read against. */
+type IECContext =
+  | { kind: "enum"; name: string; values: ReadonlySet<string> }
+  | { kind: "array"; element: IECContext }
+  | { kind: "members"; fields: ReadonlyMap<string, TypeReference> };
+
 export class SemanticAnalyzer {
   private symbolTables: SymbolTables;
   private typeChecker: TypeChecker;
@@ -792,6 +798,7 @@ export class SemanticAnalyzer {
       enumDescriptors.push({ name: enumType.name, members: enumType.values });
     }
     this.enumMemberMap = buildEnumMemberMap(enumDescriptors);
+    this.qualifyInitialEnumValues(ast);
 
     // Register function declarations
     for (const funcDecl of ast.functions) {
@@ -1176,6 +1183,7 @@ export class SemanticAnalyzer {
 
     // Validate CONSTANT assignment restrictions
     this.validateConstantAssignments(ast);
+    this.validateExternals(ast);
 
     // Validate in-out mapping at calls, and in-out access outside a block
     this.validateInOutUsage(ast);
@@ -2107,6 +2115,100 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * A VAR_EXTERNAL against the VAR_GLOBAL it names (IEC 61131-3 6.5.2.2):
+   * "The type of a variable declared in a VAR_EXTERNAL block shall agree with
+   * the type declared in the VAR_GLOBAL block", and it is an error if a
+   * VAR_GLOBAL CONSTANT "is used in a VAR_EXTERNAL declaration (without the
+   * CONSTANT qualifier)" (Figure 8). A global of a library, not in this
+   * source, is checked where the library is compiled.
+   */
+  private validateExternals(ast: CompilationUnit): void {
+    const globals = new Map<
+      string,
+      { decl: VarDeclaration; block: VarBlock }
+    >();
+    for (const block of [
+      ...ast.globalVarBlocks,
+      ...ast.configurations.flatMap((c) => c.varBlocks),
+      // VAR_GLOBAL within a PROGRAM (Table 47, 8a 8b)
+      ...ast.programs.flatMap((p) => p.varBlocks),
+    ]) {
+      if (block.blockType !== "VAR_GLOBAL") continue;
+      for (const decl of block.declarations) {
+        for (const n of decl.names) {
+          if (!globals.has(n.toUpperCase()))
+            globals.set(n.toUpperCase(), { decl, block });
+        }
+      }
+    }
+    if (globals.size === 0) return;
+    const shown = (t: TypeReference): string => {
+      const chain =
+        t.referenceChain ??
+        (t.referenceKind && t.referenceKind !== "none"
+          ? [t.referenceKind]
+          : []);
+      const prefix = chain
+        .map((k) =>
+          k === "pointer_to"
+            ? "POINTER TO "
+            : k === "reference_to"
+              ? "REFERENCE TO "
+              : "REF_TO ",
+        )
+        .join("");
+      const dims = t.arrayDimensions
+        ? `ARRAY[${t.arrayDimensions.map((d) => `${d.start}..${d.end}`).join(",")}] OF `
+        : "";
+      const base = (
+        t.arrayDimensions ? (t.elementTypeName ?? t.name) : t.name
+      ).toUpperCase();
+      const isString = base === "STRING" || base === "WSTRING";
+      const length = isString
+        ? `(${t.arrayDimensions ? (t.elementMaxLength ?? DEFAULT_STRING_LENGTH) : (t.maxLength ?? DEFAULT_STRING_LENGTH)})`
+        : "";
+      return `${prefix}${dims}${base}${length}`;
+    };
+    const check = (blocks: readonly VarBlock[]): void => {
+      for (const block of blocks) {
+        if (block.blockType !== "VAR_EXTERNAL") continue;
+        for (const decl of block.declarations) {
+          for (const [i, upper] of decl.names.entries()) {
+            const global = globals.get(upper.toUpperCase());
+            if (global === undefined) continue;
+            const n = decl.declaredNames?.[i] ?? upper;
+            const span = decl.sourceSpan;
+            if (global.block.isConstant && !block.isConstant) {
+              this.addError(
+                `'${n}' is a VAR_GLOBAL CONSTANT: declare it VAR_EXTERNAL CONSTANT (IEC 61131-3 6.5.2.2, Figure 8)`,
+                span.startLine,
+                span.startCol,
+                span.file,
+              );
+            }
+            const mine = shown(decl.type);
+            const theirs = shown(global.decl.type);
+            if (mine !== theirs) {
+              this.addError(
+                `The VAR_EXTERNAL '${n}' is declared ${mine}, its VAR_GLOBAL ${theirs}: the types shall agree (IEC 61131-3 6.5.2.2)`,
+                span.startLine,
+                span.startCol,
+                span.file,
+              );
+            }
+          }
+        }
+      }
+    };
+    for (const prog of ast.programs) check(prog.varBlocks);
+    for (const func of ast.functions) check(func.varBlocks);
+    for (const fb of ast.functionBlocks) {
+      check(fb.varBlocks);
+      for (const method of fb.methods) check(method.varBlocks);
+    }
+  }
+
+  /**
    * Validate that no assignments target CONSTANT variables.
    */
   private validateConstantAssignments(ast: CompilationUnit): void {
@@ -2114,6 +2216,7 @@ export class SemanticAnalyzer {
       const scope = this.symbolTables.getProgramScope(prog.name);
       if (scope) {
         this.validateStatementsForConstantAssignment(prog.body, scope);
+        this.checkOwnInputWrites(prog.body, scope);
       }
     }
     for (const func of ast.functions) {
@@ -2121,12 +2224,14 @@ export class SemanticAnalyzer {
       if (scope) {
         this.validateStatementsForConstantAssignment(func.body, scope);
         this.checkVariableLengthInputWrites(func.body, scope);
+        this.checkOwnInputWrites(func.body, scope);
       }
     }
     for (const fb of ast.functionBlocks) {
       const scope = this.symbolTables.getFBScope(fb.name);
       if (scope) {
         this.validateStatementsForConstantAssignment(fb.body, scope);
+        this.checkOwnInputWrites(fb.body, scope);
       }
       // A method writes its block's variables too (a CONSTANT one is refused).
       for (const method of fb.methods) {
@@ -2140,8 +2245,61 @@ export class SemanticAnalyzer {
             methodScope,
           );
           this.checkVariableLengthInputWrites(method.body, methodScope);
+          this.checkOwnInputWrites(method.body, methodScope);
         }
       }
+    }
+  }
+
+  /**
+   * IEC 61131-3 6.5.2.2: "It shall be an error if any program organization
+   * unit attempts to modify the value of a variable that has been declared
+   * ... in a VAR_INPUT section". CODESYS compiles it (its optional static
+   * analysis flags it, SA0037 "Write access to input variable"), so under the
+   * `codesys` rule it is accepted. An ARRAY [*] input is refused under both
+   * (checkVariableLengthInputWrites).
+   */
+  private checkOwnInputWrites(
+    body: Statement[],
+    scope: ReturnType<typeof this.symbolTables.createProgramScope>,
+  ): void {
+    if (this.rules.codesys === true) return;
+    const check = (target: Expression | undefined, how: string): void => {
+      if (target?.kind !== "VariableExpression" || target.isDereference) return;
+      if ((target.accessChain ?? []).some((s) => s.kind === "dereference"))
+        return;
+      const sym = scope.lookup(target.name);
+      if (
+        sym?.kind !== "variable" ||
+        !sym.isInput ||
+        target.name.toUpperCase() === "EN" ||
+        /^__VLA_\d+D_/i.test(sym.declaration?.type.name ?? "") ||
+        // an input that is a reference is written through, not reassigned
+        (sym.declaration?.type.referenceKind ?? "none") !== "none"
+      ) {
+        return;
+      }
+      this.addError(
+        `Cannot ${how} '${target.name}': it is a VAR_INPUT (IEC 61131-3 6.5.2.2)`,
+        target.sourceSpan.startLine,
+        target.sourceSpan.startCol,
+        target.sourceSpan.file,
+      );
+    };
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        if (node.kind === "AssignmentStatement") {
+          check((node as AssignmentStatement).target, "assign to");
+        } else if (
+          node.kind === "FunctionCallExpression" ||
+          node.kind === "MethodCallExpression"
+        ) {
+          const call = node as FunctionCallExpression | MethodCallExpression;
+          for (const arg of call.arguments) {
+            if (arg.isOutput) check(arg.value, "write an output into");
+          }
+        }
+      });
     }
   }
 
@@ -5622,7 +5780,25 @@ export class SemanticAnalyzer {
       // A partial access (`w.3`, `w.%B1`) is checked by checkBitAccess.
       if (parsePartialAccess(step.name)) return undefined;
       const owner = this.declaredMembersOf(current);
-      if (owner !== undefined && !owner.members.has(step.name.toUpperCase())) {
+      const member = step.name.toUpperCase();
+      if (
+        (member === "EN" || member === "ENO") &&
+        this.symbolTables.lookupFunctionBlock(current) !== undefined
+      ) {
+        // IEC 61131-3 6.6.1.5, rules 5 to 7: EN is set only as an actual
+        // value in a call, ENO transferred to a variable only in a call and
+        // set only inside its own POU.
+        this.addError(
+          member === "EN"
+            ? `'${step.name}' of an instance is set only in its call, as '${step.name} := ...' (IEC 61131-3 6.6.1.5, rule 5)`
+            : `'${step.name}' of an instance is read only in its call, as '${step.name} => variable', and set only inside its POU (IEC 61131-3 6.6.1.5, rules 6 and 7)`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        return undefined;
+      }
+      if (owner !== undefined && !owner.members.has(member)) {
         this.addError(
           `'${step.name}' is not a member of ${owner.what}`,
           span.startLine,
@@ -5807,6 +5983,8 @@ export class SemanticAnalyzer {
     for (const block of [
       ...ast.globalVarBlocks,
       ...ast.configurations.flatMap((c) => c.varBlocks),
+      // VAR_GLOBAL within a PROGRAM (Table 47, 8a 8b)
+      ...ast.programs.flatMap((p) => p.varBlocks),
     ]) {
       if (!block.isConstant) continue;
       for (const d of block.declarations)
@@ -6504,6 +6682,166 @@ export class SemanticAnalyzer {
           this.checkExpressionForUndeclaredVars(element.value, scope, ctx);
         }
         break;
+    }
+  }
+
+  /**
+   * An enumerated value written bare in an initial value is a value of the
+   * type it initializes. IEC 61131-3 6.4.4.2.1: enumerated literals may be
+   * qualified "to enable unique identification when used in a particular
+   * context", and "it is an error if sufficient information is not provided in
+   * an enumerated literal to determine its value unambiguously"; its example
+   * accepts `My_Traffic_light: Traffic_light:= Red;` although Red is a value of
+   * two types, and refuses `IF My_Traffic_light = Red`. The declared type is
+   * that information for a declaration's initial value, an element of an array
+   * initializer and a member of a structure or instance initializer, so each
+   * such value is rewritten to `Type.Value` here; anywhere else a bare value
+   * still has to be unique (checkNameDeclared, step 6).
+   */
+  private qualifyInitialEnumValues(ast: CompilationUnit): void {
+    const globals = new Set<string>();
+    const addNames = (blocks: readonly VarBlock[], into: Set<string>): void => {
+      for (const block of blocks)
+        for (const decl of block.declarations)
+          for (const n of decl.names) into.add(n.toUpperCase());
+    };
+    addNames(ast.globalVarBlocks, globals);
+    for (const config of ast.configurations)
+      addNames(config.varBlocks, globals);
+
+    const typeOfRef = (ref: TypeReference): IECContext | undefined => {
+      if (ref.referenceKind !== "none") return undefined;
+      if (ref.arrayDimensions !== undefined) {
+        const element =
+          ref.elementTypeName === undefined
+            ? undefined
+            : typeOfName(ref.elementTypeName);
+        return element === undefined ? undefined : { kind: "array", element };
+      }
+      return typeOfName(ref.name);
+    };
+    const typeOfName = (name: string, depth = 0): IECContext | undefined => {
+      if (depth > 16) return undefined;
+      const upper = name.toUpperCase();
+      const sym = this.symbolTables.lookupType(upper);
+      const decl = sym?.declaration;
+      const def = decl?.definition;
+      if (def?.kind === "TypeReference") return typeOfName(def.name, depth + 1);
+      if (def?.kind === "ArrayDefinition") {
+        const element = typeOfRef(def.elementType);
+        return element === undefined ? undefined : { kind: "array", element };
+      }
+      if (def?.kind === "StructDefinition") {
+        const fields = new Map<string, TypeReference>();
+        const collect = (
+          d: TypeDeclaration | undefined,
+          level: number,
+        ): void => {
+          if (d?.definition.kind !== "StructDefinition" || level > 16) return;
+          if (d.definition.extends !== undefined)
+            collect(
+              this.symbolTables.lookupType(d.definition.extends.toUpperCase())
+                ?.declaration,
+              level + 1,
+            );
+          for (const f of d.definition.fields)
+            for (const n of f.names) fields.set(n.toUpperCase(), f.type);
+        };
+        collect(decl, 0);
+        return { kind: "members", fields };
+      }
+      const resolved = sym?.resolvedType;
+      if (
+        resolved?.typeKind === "enum" &&
+        // {attribute 'qualified_only'} (CODESYS): its values are written
+        // with the type's name everywhere, an initial value included.
+        !(sym?.declaration && hasAttribute(sym.declaration, "qualified_only"))
+      ) {
+        // An enumeration (6.4.4.2) or a data type with named values (6.4.4.3,
+        // the same rule and the same example).
+        const enumType = resolved as EnumType;
+        return {
+          kind: "enum",
+          name: enumType.name,
+          values: new Set(enumType.values.map((v) => v.toUpperCase())),
+        };
+      }
+      const fb = ast.functionBlocks.find((f) => f.name.toUpperCase() === upper);
+      if (fb !== undefined) {
+        const fields = new Map<string, TypeReference>();
+        for (const block of fb.varBlocks)
+          for (const d of block.declarations)
+            for (const n of d.names) fields.set(n.toUpperCase(), d.type);
+        return { kind: "members", fields };
+      }
+      return undefined;
+    };
+
+    const qualify = (
+      expr: Expression | undefined,
+      type: IECContext | undefined,
+      variables: ReadonlySet<string>,
+    ): void => {
+      if (expr === undefined || type === undefined) return;
+      if (type.kind === "array" && expr.kind === "ArrayLiteralExpression") {
+        for (const element of expr.elements)
+          qualify(element, type.element, variables);
+        return;
+      }
+      if (
+        type.kind === "members" &&
+        expr.kind === "StructInitializerExpression"
+      ) {
+        for (const element of expr.elements) {
+          const field = type.fields.get(element.name.toUpperCase());
+          if (field !== undefined)
+            qualify(element.value, typeOfRef(field), variables);
+        }
+        return;
+      }
+      if (type.kind !== "enum" || expr.kind !== "VariableExpression") return;
+      if (
+        expr.subscripts.length > 0 ||
+        expr.fieldAccess.length > 0 ||
+        (expr.accessChain?.length ?? 0) > 0 ||
+        expr.isDereference
+      )
+        return;
+      const upper = expr.name.toUpperCase();
+      if (!type.values.has(upper) || variables.has(upper)) return;
+      const member = expr.name;
+      expr.name = type.name;
+      expr.fieldAccess = [member];
+      expr.accessChain = [{ kind: "field", name: member }];
+    };
+
+    const declarations = (
+      blocks: readonly VarBlock[],
+      variables: ReadonlySet<string>,
+    ): void => {
+      for (const block of blocks)
+        for (const decl of block.declarations)
+          qualify(decl.initialValue, typeOfRef(decl.type), variables);
+    };
+    const inPou = (...lists: Array<readonly VarBlock[]>): void => {
+      const variables = new Set(globals);
+      for (const blocks of lists) addNames(blocks, variables);
+      declarations(lists[lists.length - 1] ?? [], variables);
+    };
+
+    declarations(ast.globalVarBlocks, globals);
+    for (const config of ast.configurations)
+      declarations(config.varBlocks, globals);
+    for (const program of ast.programs) inPou(program.varBlocks);
+    for (const fn of ast.functions) inPou(fn.varBlocks);
+    for (const fb of ast.functionBlocks) {
+      inPou(fb.varBlocks);
+      for (const method of fb.methods) inPou(fb.varBlocks, method.varBlocks);
+    }
+    for (const td of ast.types) {
+      if (td.definition.kind !== "StructDefinition") continue;
+      for (const field of td.definition.fields)
+        qualify(field.initialValue, typeOfRef(field.type), globals);
     }
   }
 

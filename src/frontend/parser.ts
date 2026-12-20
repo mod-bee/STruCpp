@@ -7,6 +7,7 @@
  * Uses Chevrotain's embedded DSL for grammar definition.
  */
 
+import { identifierErrors } from "./identifiers.js";
 import {
   CstParser,
   CstNode,
@@ -2875,17 +2876,22 @@ export function parse(source: string): {
   errors: unknown[];
   /** The `{attribute ...}` pragma tokens, which the parser itself skips. */
   pragmas: IToken[];
+  /** The other pragma tokens (pragmas.ts), which it skips too. */
+  otherPragmas: IToken[];
   /** The tokens the parser read, in source order. */
   tokens: IToken[];
 } {
   const lexResult = tokens.tokenize(source);
-  const pragmas = lexResult.groups["pragmas"] ?? [];
+  const all = lexResult.groups["pragmas"] ?? [];
+  const pragmas = all.filter((p) => p.tokenType === tokens.AttributePragma);
+  const otherPragmas = all.filter((p) => p.tokenType === tokens.Pragma);
 
   if (lexResult.errors.length > 0) {
     return {
       cst: null,
       errors: lexResult.errors,
       pragmas,
+      otherPragmas,
       tokens: lexResult.tokens,
     };
   }
@@ -2895,8 +2901,9 @@ export function parse(source: string): {
 
   return {
     cst,
-    errors: parser.errors,
+    errors: [...identifierErrors(lexResult.tokens), ...parser.errors],
     pragmas,
+    otherPragmas,
     tokens: lexResult.tokens,
   };
 }
@@ -2916,7 +2923,9 @@ export function parseTestSource(source: string): {
   tokens: IToken[];
 } {
   const lexResult = tokens.tokenizeTest(source);
-  const pragmas = lexResult.groups["pragmas"] ?? [];
+  const pragmas = (lexResult.groups["pragmas"] ?? []).filter(
+    (p) => p.tokenType === tokens.AttributePragma,
+  );
 
   if (lexResult.errors.length > 0) {
     return {

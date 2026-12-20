@@ -375,15 +375,12 @@ function checkSectionQualifiers(
           );
         } else if (decl.initialValue !== undefined) {
           err(
-            `An ${decl.edge} input takes no initial value (IEC 61131-3 Annex A Edge_Decl); the edge memory starts FALSE`,
+            `An ${decl.edge} input takes no initial value (IEC 61131-3 Annex A Edge_Decl); the edge memory starts as R_TRIG's and F_TRIG's M`,
             span,
           );
-        } else if (where !== "fb") {
+        } else if (where !== "fb" && where !== "program") {
           err(
-            `${decl.edge} declares an implicit ${decl.edge === "R_EDGE" ? "R_TRIG" : "F_TRIG"} instance, which only a FUNCTION_BLOCK holds (IEC 61131-3 6.6.3.2 item 13)` +
-              (where === "program"
-                ? "; edge inputs on a PROGRAM are not implemented"
-                : ""),
+            `${decl.edge} declares an implicit ${decl.edge === "R_EDGE" ? "R_TRIG" : "F_TRIG"} instance, which only a FUNCTION_BLOCK or a PROGRAM holds (IEC 61131-3 6.6.3.2 item 13, Table 47 6a 6b)`,
             span,
           );
         }

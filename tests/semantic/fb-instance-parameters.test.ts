@@ -332,8 +332,9 @@ describe("resolving the parameter's type", () => {
     const result = build(`
       FUNCTION_BLOCK Engine
         VAR_INPUT SPEED : INT; END_VAR
+        VAR_OUTPUT LAST : INT; END_VAR
         METHOD PUBLIC Go : INT  Go := SPEED; END_METHOD
-        SPEED := SPEED;
+        LAST := SPEED;
       END_FUNCTION_BLOCK
       FUNCTION_BLOCK Driver
         VAR_IN_OUT ENG : Engine; END_VAR
@@ -465,12 +466,20 @@ describe("what a callee may do with a block handed to it", () => {
 
   // a POINTER TO or REFERENCE TO a block is not the block: what it points to may be called (and its inputs set)
   it("allows calling a block through a pointer or reference input", () => {
-    for (const decl of ["POINTER TO Engine", "REFERENCE TO Engine", "REF_TO Engine"]) {
-      const call = decl.startsWith("REFERENCE") ? "ENG(SPEED := 5);" : "ENG^(SPEED := 5);";
+    for (const decl of [
+      "POINTER TO Engine",
+      "REFERENCE TO Engine",
+      "REF_TO Engine",
+    ]) {
+      const call = decl.startsWith("REFERENCE")
+        ? "ENG(SPEED := 5);"
+        : "ENG^(SPEED := 5);";
       const result = build(
         `${ENGINE}\nFUNCTION_BLOCK C VAR_INPUT ENG : ${decl}; END_VAR ${call} END_FUNCTION_BLOCK\nPROGRAM main VAR c : C; END_VAR c(); END_PROGRAM`,
       );
-      expect(result.success, `${decl}: ${JSON.stringify(result.errors)}`).toBe(true);
+      expect(result.success, `${decl}: ${JSON.stringify(result.errors)}`).toBe(
+        true,
+      );
     }
   });
 

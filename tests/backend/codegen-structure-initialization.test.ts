@@ -211,7 +211,8 @@ describe("structure initializers — PROGRAM variables", () => {
           step : REAL := 1.0;
           period : TIME := T#100ms;
         END_VAR
-        step := step;
+        VAR_OUTPUT out : REAL; END_VAR
+        out := step;
       END_FUNCTION_BLOCK
       PROGRAM Main
         VAR r : Ramp := (period := T#1s, step := 2.5); END_VAR

@@ -76,6 +76,10 @@ describe.skipIf(!hasGpp)("smart-traffic-light project", () => {
         isTestBuild: true,
         tempDirPrefix: "strucpp-stl-",
         compileOptions: {
+          // A method of PedestrianLight sets the block's own input
+          // walkRequest: CODESYS compiles it, IEC 61131-3 6.5.2.2 does not
+          // permit it.
+          codesys: true,
           fileName: primary.fileName,
           additionalSources: additional,
           libraries: iecStdlib ? [iecStdlib] : [],

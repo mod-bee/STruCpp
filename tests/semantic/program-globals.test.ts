@@ -36,7 +36,7 @@ END_PROGRAM ${CFG(1)}`),
 FUNCTION_BLOCK FB VAR_EXTERNAL z2 : BYTE; END_VAR END_FUNCTION_BLOCK
 PROGRAM Main VAR_GLOBAL CONSTANT z2: BYTE := 5; END_VAR VAR f : FB; END_VAR f(); END_PROGRAM ${CFG(1)}`),
     ).toEqual([
-      "VAR_EXTERNAL 'Z2' in function block 'FB' refers to a VAR_GLOBAL CONSTANT: declare it VAR_EXTERNAL CONSTANT (IEC 61131-3 Figure 8)",
+      "'z2' is a VAR_GLOBAL CONSTANT: declare it VAR_EXTERNAL CONSTANT (IEC 61131-3 6.5.2.2, Figure 8)",
     ]);
   });
 

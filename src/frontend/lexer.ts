@@ -201,6 +201,42 @@ export const AttributePragma = createToken({
   group: "pragmas",
 });
 
+/**
+ * Any other pragma: IEC 61131-3 6.2, "Pragmas shall be delimited by curly
+ * brackets { }", their syntax and semantics Implementer specific. The text may
+ * span lines and hold quoted braces, not a brace of its own. What a pragma
+ * means is read from the lexer result's `groups.pragmas` (see pragmas.ts).
+ */
+function matchPragma(
+  text: string,
+  startOffset: number,
+): RegExpExecArray | null {
+  if (text.charAt(startOffset) !== "{") return null;
+  let i = startOffset + 1;
+  while (i < text.length) {
+    const ch = text.charAt(i);
+    if (ch === "'" || ch === '"') {
+      i++;
+      while (i < text.length && text.charAt(i) !== ch) i++;
+      i++;
+      continue;
+    }
+    if (ch === "}") {
+      return createMatchResult(text.substring(startOffset, i + 1), startOffset);
+    }
+    if (ch === "{") return null;
+    i++;
+  }
+  return null;
+}
+
+export const Pragma = createToken({
+  name: "Pragma",
+  pattern: matchPragma,
+  line_breaks: true,
+  group: "pragmas",
+});
+
 // =============================================================================
 // Nested Comment Support
 // =============================================================================
@@ -945,6 +981,7 @@ export const allTokens = [
   ExternalPragma,
   TaskPragma,
   AttributePragma,
+  Pragma,
 
   // Multi-character operators (before single-character)
 

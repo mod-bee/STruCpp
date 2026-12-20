@@ -258,6 +258,9 @@ END_TEST
 `,
       testFileName: "test_call_inputs.st",
       tempDirPrefix: "strucpp-call-inputs-",
+      // The callees write their own inputs, to show the copy: CODESYS
+      // compiles it, IEC 61131-3 6.5.2.2 does not permit it.
+      compileOptions: { codesys: true },
     });
     expect(stdout).toContain("[PASS] call inputs");
     expect(exitCode).toBe(0);

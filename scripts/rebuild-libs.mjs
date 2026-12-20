@@ -32,7 +32,14 @@
  */
 
 import { execSync } from "child_process";
-import { readFileSync, readdirSync, writeFileSync, existsSync, copyFileSync, statSync } from "fs";
+import {
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  existsSync,
+  copyFileSync,
+  statSync,
+} from "fs";
 import { resolve, dirname, relative, sep, posix } from "path";
 import { fileURLToPath } from "url";
 import { buildIecTypesJson } from "./build-iec-types-json.mjs";
@@ -135,7 +142,13 @@ async function refreshAndLoadCompiler() {
  * (.library file) build paths — the only thing that differs upstream is
  * how the `sources` array gets produced.
  */
-function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir }) {
+function compileAndWrite({
+  sources,
+  config,
+  stlibPath,
+  dependencies,
+  sourcesDir,
+}) {
   const result = compileStlib(sources, {
     name: config.name,
     version: config.version,
@@ -144,13 +157,14 @@ function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir 
     builtin: config.isBuiltin === true,
     dependencies,
     globalConstants: config.globalConstants,
+    codesys: config.codesys === true,
   });
 
   if (!result.success) {
-    const errs = result.errors.map((e) => `  ${e.file ?? ""}:${e.line ?? 0}: ${e.message}`);
-    throw new Error(
-      `Failed to rebuild ${config.name}:\n${errs.join("\n")}`,
+    const errs = result.errors.map(
+      (e) => `  ${e.file ?? ""}:${e.line ?? 0}: ${e.message}`,
     );
+    throw new Error(`Failed to rebuild ${config.name}:\n${errs.join("\n")}`);
   }
 
   if (config.displayName) {
@@ -166,15 +180,23 @@ function compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir 
     docReport.unknownFunctionDocs.length > 0
   ) {
     const lines = [
-      ...docReport.unknownBlockDocs.map((n) => `  blocks["${n}"] — not in compiled manifest`),
-      ...docReport.unknownFunctionDocs.map((n) => `  functions["${n}"] — not in compiled manifest`),
+      ...docReport.unknownBlockDocs.map(
+        (n) => `  blocks["${n}"] — not in compiled manifest`,
+      ),
+      ...docReport.unknownFunctionDocs.map(
+        (n) => `  functions["${n}"] — not in compiled manifest`,
+      ),
     ];
     throw new Error(
       `${sourcesDir}/library.json references unknown symbols:\n${lines.join("\n")}`,
     );
   }
 
-  writeFileSync(stlibPath, JSON.stringify(result.archive, null, 2) + "\n", "utf-8");
+  writeFileSync(
+    stlibPath,
+    JSON.stringify(result.archive, null, 2) + "\n",
+    "utf-8",
+  );
   return result.archive;
 }
 
@@ -222,7 +244,12 @@ function collectStFilesRecursive(dir) {
  * When omitted, every .st under the lib directory is picked up in
  * sorted order.
  */
-function rebuildLibraryFromDisk({ libDirName, stlibPath, orderedSources, dependencies }) {
+function rebuildLibraryFromDisk({
+  libDirName,
+  stlibPath,
+  orderedSources,
+  dependencies,
+}) {
   const sourcesDir = resolve(sourcesRoot, libDirName);
   if (!existsSync(sourcesDir)) {
     throw new Error(`Source directory not found: ${sourcesDir}`);
@@ -260,7 +287,13 @@ function rebuildLibraryFromDisk({ libDirName, stlibPath, orderedSources, depende
     return entry;
   });
 
-  return compileAndWrite({ sources, config, stlibPath, dependencies, sourcesDir });
+  return compileAndWrite({
+    sources,
+    config,
+    stlibPath,
+    dependencies,
+    sourcesDir,
+  });
 }
 
 /**
@@ -275,7 +308,11 @@ function rebuildLibraryFromDisk({ libDirName, stlibPath, orderedSources, depende
  * sources into compileAndWrite. The .library file is the canonical source
  * of truth — never the .stlib output.
  */
-async function rebuildLibraryFromCodesys({ libDirName, stlibPath, dependencies }) {
+async function rebuildLibraryFromCodesys({
+  libDirName,
+  stlibPath,
+  dependencies,
+}) {
   const sourcesDir = resolve(sourcesRoot, libDirName);
   if (!existsSync(sourcesDir)) {
     throw new Error(`Source directory not found: ${sourcesDir}`);
@@ -311,6 +348,10 @@ async function rebuildLibraryFromCodesys({ libDirName, stlibPath, dependencies }
   // targets.
   const mergedConfig = {
     ...config,
+    // A .library is CODESYS's: compiled with CODESYS's rules where IEC
+    // 61131-3 is stricter (OSCAT writes its own inputs, which CODESYS
+    // compiles and IEC 61131-3 6.5.2.2 does not permit).
+    codesys: true,
     globalConstants: {
       ...importResult.globalConstants,
       ...(config.globalConstants ?? {}),
@@ -478,7 +519,9 @@ export async function setup() {
   // 2. Additional Function Blocks — disk-backed; PID instantiates
   //    INTEGRAL/DERIVATIVE intra-library so the file order matters.
   if (existsSync(resolve(sourcesRoot, "additional-function-blocks"))) {
-    console.log("[rebuild-libs] Rebuilding additional-function-blocks.stlib...");
+    console.log(
+      "[rebuild-libs] Rebuilding additional-function-blocks.stlib...",
+    );
     rebuildLibraryFromDisk({
       libDirName: "additional-function-blocks",
       stlibPath: additionalFbPath,
@@ -498,7 +541,9 @@ export async function setup() {
   //    rebuild-libs runs the codesys-importer at build time to extract
   //    ST sources, then compiles them. Depends on iec-standard-fb.
   if (existsSync(resolve(sourcesRoot, "oscat-basic"))) {
-    console.log("[rebuild-libs] Rebuilding oscat-basic.stlib (from codesys)...");
+    console.log(
+      "[rebuild-libs] Rebuilding oscat-basic.stlib (from codesys)...",
+    );
     const iecArchive = loadStlibFromFile(iecPath);
     await rebuildLibraryFromCodesys({
       libDirName: "oscat-basic",
@@ -536,9 +581,9 @@ export async function setup() {
         "opensml_axis_controller.st",
         // CODESYS SoftMotion (SM3) compatibility layer
         "sm3_enums.st",
-        "sm3_axis_ref.st",       // AXIS_REF_SM3 embeds OpenSML_Axis
-        "sm3_drive.st",          // SM_Drive_GenericDS402 bridge
-        "sm3_mc_blocks.st",      // CODESYS-compatible MC_* over the engine
+        "sm3_axis_ref.st", // AXIS_REF_SM3 embeds OpenSML_Axis
+        "sm3_drive.st", // SM_Drive_GenericDS402 bridge
+        "sm3_mc_blocks.st", // CODESYS-compatible MC_* over the engine
       ],
       dependencies: [iecArchive],
     });
@@ -587,7 +632,10 @@ export async function setup() {
       );
     }
     if (existsSync(stdFnPath)) {
-      copyFileSync(stdFnPath, resolve(vscodeLibsDir, "iec-std-functions.stlib"));
+      copyFileSync(
+        stdFnPath,
+        resolve(vscodeLibsDir, "iec-std-functions.stlib"),
+      );
     }
     if (existsSync(iecTypesJsonPath)) {
       copyFileSync(iecTypesJsonPath, resolve(vscodeLibsDir, "iec-types.json"));
@@ -598,8 +646,8 @@ export async function setup() {
 }
 
 // Allow running standalone: node scripts/rebuild-libs.mjs
-const isDirectRun = process.argv[1] &&
-  resolve(process.argv[1]) === resolve(__filename);
+const isDirectRun =
+  process.argv[1] && resolve(process.argv[1]) === resolve(__filename);
 if (isDirectRun) {
   setup().catch((err) => {
     console.error(err.message);

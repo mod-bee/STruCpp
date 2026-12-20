@@ -27,12 +27,18 @@ const describeIfGpp = hasGpp ? describe : describe.skip;
 const errorsOf = (src: string): string[] =>
   compile(src).errors.map((e) => e.message);
 
-const run = (sourceST: string, testST: string, name: string) =>
+const run = (
+  sourceST: string,
+  testST: string,
+  name: string,
+  compileOptions?: Record<string, unknown>,
+) =>
   runE2ETestPipeline({
     sourceST,
     testST,
     testFileName: `test_${name}.st`,
     tempDirPrefix: `strucpp-bugfix-${name}-`,
+    ...(compileOptions ? { compileOptions } : {}),
   });
 
 // IEC 61131-3 6.6.5.7.2: THIS is the own instance; a member path follows it.
@@ -101,6 +107,9 @@ TEST 'calls through REF_TO'
 END_TEST
 `,
       "ref_call",
+      // REF() of a function's variable: CODESYS compiles it, IEC 61131-3
+      // 6.4.4.10.3 does not permit it.
+      { codesys: true },
     );
     expect(stdout).toContain("[PASS] calls through REF_TO");
     expect(exitCode).toBe(0);

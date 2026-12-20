@@ -2211,7 +2211,9 @@ export class ASTBuilder {
         addressKind = "partly";
         addressSpan = tokenToSourceSpan(directAddrToken);
       } else if (directAddrToken) {
-        address = directAddrToken.image;
+        address =
+          normaliseDirectAddress(directAddrToken.image)?.text ??
+          directAddrToken.image;
         addressKind = "direct";
         addressSpan = tokenToSourceSpan(directAddrToken);
       } else {

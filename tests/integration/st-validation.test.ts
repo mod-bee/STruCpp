@@ -66,6 +66,11 @@ function runValidation(
     tempDirPrefix: "strucpp-val-",
     compileOptions: {
       libraries: iecStdlib ? [iecStdlib] : [],
+      // OSCAT's sources are CODESYS's: they write their own inputs, which
+      // CODESYS compiles and IEC 61131-3 6.5.2.2 does not permit.
+      ...(sourcePath.includes(`${path.sep}oscat${path.sep}`)
+        ? { codesys: true }
+        : {}),
     },
   });
 }

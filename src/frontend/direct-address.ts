@@ -7,7 +7,10 @@
 
 /**
  * The location with its size letter written out: `%I1.0` and `%IX1.0` are the
- * same bit (Table 16, 4a/4b). Undefined for anything that is not one.
+ * same bit (Table 16, 4a/4b). A bit written with one level, `%IX9` or `%I9`
+ * (Table 16, 9: simple addressing), is that bit of the area counted from its
+ * first byte, so the byte and the bit within it: `%IX1.1`. Undefined for
+ * anything that is not one.
  */
 export function normaliseDirectAddress(
   address: string,
@@ -15,7 +18,12 @@ export function normaliseDirectAddress(
   const m = /^%([IQM])([XBWDL]?)(\d+(?:\.\d+)*)$/i.exec(address);
   if (!m) return undefined;
   const size = (m[2] || "X").toUpperCase();
-  return { text: `%${m[1]!.toUpperCase()}${size}${m[3]}`, size };
+  let place = m[3]!;
+  if (size === "X" && !place.includes(".")) {
+    const bit = BigInt(place);
+    place = `${bit / 8n}.${bit % 8n}`;
+  }
+  return { text: `%${m[1]!.toUpperCase()}${size}${place}`, size };
 }
 
 /**

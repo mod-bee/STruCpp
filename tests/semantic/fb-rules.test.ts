@@ -47,7 +47,7 @@ const REFUSED: Array<[string, string, string]> = [
   [
     "edge_function",
     "FUNCTION F : BOOL VAR_INPUT a : BOOL R_EDGE; END_VAR F := a; END_FUNCTION",
-    "only a FUNCTION_BLOCK holds",
+    "only a FUNCTION_BLOCK or a PROGRAM holds",
   ],
   [
     "edge_init",
@@ -185,7 +185,9 @@ describe("function block rules: warned (CODESYS overrides without OVERRIDE)", ()
       `${BASE} FUNCTION_BLOCK D EXTENDS B METHOD PUBLIC M : INT M := 2; END_METHOD END_FUNCTION_BLOCK`,
     );
     expect(errors).toEqual([]);
-    expect(warnings.some((m) => m.includes("requires METHOD OVERRIDE"))).toBe(true);
+    expect(warnings.some((m) => m.includes("requires METHOD OVERRIDE"))).toBe(
+      true,
+    );
   });
 
   it("refuses an overriding method with another access specifier, as CODESYS does", () => {

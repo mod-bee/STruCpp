@@ -21,7 +21,7 @@ Self-validation test suite for STruC++. Each category contains source `.st` file
 | function_blocks  | 19    | Basic FB, state, composition, methods, inheritance, SUPER(), interfaces, edge inputs, VAR_TEMP   |
 | standard_fbs     | 4     | TON/TOF/TP timers, CTU/CTD/CTUD counters, R_TRIG/F_TRIG, SR/RS bistables                         |
 | oscat            | 10    | OSCAT basic library: math, trig, hyperbolic, bits, logic, string, convert, encoding, control, FB |
-| programs         | 2     | Multi-program, configuration                                                                     |
+| programs         | 4     | Multi-program, configuration, VAR_TEMP, edge inputs                                              |
 
 ## Running
 

@@ -93,7 +93,9 @@ const DECLARED_RE =
 /**
  * IEC 61131-3 Ed.3 reserves words that were free for names in CODESYS V2.3
  * (CHAR, LDT, REF, METHOD...). A variable or member with such a name gets an
- * underscore at its end, in the whole library. Returns the new names.
+ * underscore in front, in the whole library (_CHAR; _CHAR1, _CHAR2... when the
+ * library has that name already): 6.1.2 allows one leading underscore and no
+ * trailing one ("Trailing underscores are not allowed"). Returns the new names.
  */
 function renameKeywords(pous: ExtractedPOU[]): string[] {
   const words = new Set<string>();
@@ -107,23 +109,26 @@ function renameKeywords(pous: ExtractedPOU[]): string[] {
     }
     for (const [, names] of code.matchAll(DECLARED_RE)) {
       for (const name of names!.split(",").map((n) => n.trim().toUpperCase())) {
-        if (isIecKeyword(name)) declared.set(name, "_");
+        if (isIecKeyword(name)) declared.set(name, "");
       }
     }
   }
   if (declared.size === 0) return [];
   for (const name of declared.keys()) {
-    let suffix = "_";
-    while (words.has(name + suffix)) suffix = `_${suffix.length}`;
-    declared.set(name, suffix);
+    let n = 0;
+    while (words.has(`_${name}${n || ""}`)) n++;
+    declared.set(name, n ? String(n) : "");
   }
   const rename = (text: string): string =>
-    text.replace(WORD_RE, (w) => w + (declared.get(w.toUpperCase()) ?? ""));
+    text.replace(WORD_RE, (w) => {
+      const tail = declared.get(w.toUpperCase());
+      return tail === undefined ? w : `_${w}${tail}`;
+    });
   for (const pou of pous) {
     pou.declaration = rename(pou.declaration);
     pou.implementation = rename(pou.implementation);
   }
-  return [...declared].map(([name, suffix]) => name + suffix);
+  return [...declared].map(([name, tail]) => `_${name}${tail}`);
 }
 
 /**

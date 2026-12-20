@@ -29,7 +29,7 @@ INTERFACE I_V
   END_METHOD
 END_INTERFACE
 FUNCTION_BLOCK SRC IMPLEMENTS I_V
-  VAR_INPUT x : REAL; END_VAR
+  VAR_OUTPUT x : REAL; END_VAR
   METHOD PUBLIC Read : REAL
     Read := x;
   END_METHOD
@@ -69,7 +69,9 @@ CONFIGURATION C
 END_CONFIGURATION`;
 
 const messages = (src: string): string[] =>
-  compile(src, { headerFileName: "generated.hpp" }).errors.map((e) => e.message);
+  compile(src, { headerFileName: "generated.hpp" }).errors.map(
+    (e) => e.message,
+  );
 
 describe("a global instance assigned to an interface", () => {
   it("is allowed when one task uses it, and refers to the global's storage", () => {

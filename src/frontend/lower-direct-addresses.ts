@@ -121,7 +121,7 @@ export function lowerDirectAddresses(
             severity: "error",
             ...(expr.sourceSpan.file ? { file: expr.sourceSpan.file } : {}),
           } as CompileError);
-          return;
+          // and named as the variable it is, so no second error says it is undeclared
         }
         if (!loc) {
           errors.push({
