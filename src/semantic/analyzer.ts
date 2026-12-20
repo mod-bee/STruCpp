@@ -445,7 +445,7 @@ const NAMED_VALUES_RANGE: Record<string, [number, number]> = {
 export class SemanticAnalyzer {
   private symbolTables: SymbolTables;
   private typeChecker: TypeChecker;
-  private stdRegistry = new StdFunctionRegistry();
+  private stdRegistry: StdFunctionRegistry;
   private enumMemberMap: Map<string, EnumMemberEntry> = new Map();
   /** Values of enumerations declared {attribute 'qualified_only'} → type. */
   private qualifiedOnlyMembers = new Map<string, string>();
@@ -461,6 +461,9 @@ export class SemanticAnalyzer {
 
   constructor(rules: AnalyzerRules = {}) {
     this.rules = rules;
+    this.stdRegistry = new StdFunctionRegistry({
+      frontendOnly: rules.externalCodegen === true,
+    });
     this.symbolTables = new SymbolTables();
     this.typeChecker = new TypeChecker(
       this.symbolTables,
@@ -2158,10 +2161,12 @@ export class SemanticAnalyzer {
             ? `Function '${callee}' has no output '${formal}' (it has no outputs)`
             : `Function '${callee}' has no input '${formal}' (its inputs are ${describeStdParams(sig)})`,
         );
-      } else if (arg.isOutput) {
+      } else if (arg.isOutput !== (sig.params[index]?.isOutput ?? false)) {
         report(
           arg,
-          `'${formal}' is an input of function '${callee}': assign it with ':=', not '=>'`,
+          arg.isOutput
+            ? `'${formal}' is an input of function '${callee}': assign it with ':=', not '=>'`
+            : `'${formal}' is an output of function '${callee}': read it with '=>', not ':='`,
         );
       } else if (bound.has(index)) {
         report(

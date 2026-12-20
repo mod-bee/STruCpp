@@ -68,6 +68,7 @@ import {
   parseConversionName,
 } from "./type-utils.js";
 import { stripEnEno } from "../ast-utils.js";
+
 import {
   fbInterfaces,
   findFunctionBlock,
@@ -3330,6 +3331,10 @@ export class TypeChecker {
       // Check specific type constraint
       if (param.constraint === "specific" && param.specificType) {
         const specUpper = param.specificType.toUpperCase();
+        // an integer literal takes the type it is given to when its value fits
+        // (USINT_TO_BCD_BYTE(25), INT_TO_BCD(49))
+        const specElem = ELEMENTARY_TYPES[specUpper];
+        if (specElem && untypedIntegerFits(arg.value, specElem)) continue;
         if (argTypeName.toUpperCase() !== specUpper) {
           const specType = ELEMENTARY_TYPES[specUpper];
           // Allow implicit widening to the specific type

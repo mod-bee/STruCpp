@@ -299,6 +299,7 @@ export const TYPE_CATEGORIES: Record<string, TypeCategory[]> = {
   LTOD: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   LTIME_OF_DAY: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   LDT: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
+  LDATE: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   LDATE_AND_TIME: ["ANY", "ANY_ELEMENTARY", "ANY_DATE"],
   STRING: ["ANY", "ANY_ELEMENTARY", "ANY_STRING"],
   WSTRING: ["ANY", "ANY_ELEMENTARY", "ANY_STRING"],
@@ -314,6 +315,7 @@ const LONG_TIME_PROMOTION: Record<string, string> = {
   TIME: "LTIME",
   TOD: "LTOD",
   DT: "LDT",
+  DATE: "LDATE",
 };
 
 /**

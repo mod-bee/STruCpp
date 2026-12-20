@@ -40,6 +40,8 @@ export interface StdFunctionParam {
    * spellings bind.
    */
   aliases?: readonly string[];
+  /** An output of the function, bound with `=>` (SPLIT_DATE's YEAR, MONTH and DAY). */
+  isOutput?: boolean;
 }
 
 /**
@@ -90,7 +92,11 @@ export interface ConversionInfo {
 
 /** The formal parameters a call to a standard function binds to. */
 export interface StdSignature {
-  params: ReadonlyArray<{ name: string; aliases?: readonly string[] }>;
+  params: ReadonlyArray<{
+    name: string;
+    aliases?: readonly string[];
+    isOutput?: boolean;
+  }>;
   isVariadic: boolean;
 }
 
@@ -187,6 +193,64 @@ const ELEMENTARY_TYPE_NAMES = new Set([
   "WCHAR",
 ]);
 
+/** The integer types: results of TRUNC_* and *_BCD_TO_*, inputs of *_TO_BCD_*. */
+const INTEGER_TYPE_NAMES = new Set([
+  "SINT",
+  "INT",
+  "DINT",
+  "LINT",
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+]);
+
+/** The bit strings that hold BCD (IEC 61131-3 Table 22, footnote d). */
+const BCD_TYPE_NAMES = new Set(["BYTE", "WORD", "DWORD", "LWORD"]);
+
+/** Standard functions with typed forms, <name>_<type> (IEC 61131-3 Table 21 2a). */
+const TYPED_FUNCTION_BASES = new Set([
+  "ABS",
+  "NEG",
+  "SQRT",
+  "LN",
+  "LOG",
+  "EXP",
+  "SIN",
+  "COS",
+  "TAN",
+  "ASIN",
+  "ACOS",
+  "ATAN",
+  "ATAN2",
+  "EXPT",
+  "ADD",
+  "MUL",
+  "SUB",
+  "DIV",
+  "MOD",
+  "MOVE",
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+  "AND",
+  "OR",
+  "XOR",
+  "NOT",
+  "SEL",
+  "MAX",
+  "MIN",
+  "LIMIT",
+  "MUX",
+  "GT",
+  "GE",
+  "EQ",
+  "LE",
+  "LT",
+  "NE",
+]);
+
 /** 64-bit time types: converted from (LTIME_TO_LINT...) by the generic TO_<type>, as their values are int64. */
 const LONG_TIME_TYPE_NAMES = new Set([
   "LTIME",
@@ -208,7 +272,19 @@ const LONG_TIME_TYPE_NAMES = new Set([
 export class StdFunctionRegistry {
   private functions: Map<string, StdFunctionDescriptor> = new Map();
 
-  constructor() {
+  /**
+   * `frontendOnly`: STruC++ is the front end of another code generator
+   * (CompileOptions.externalCodegen), which also gives the standard functions
+   * that this runtime's C++ does not have: the typed forms (Table 21 2a, ADD_INT),
+   * TRUNC_* and the BCD conversions (Table 22), the typed time functions (Table
+   * 35), CONCAT/SPLIT/DAY_OF_WEEK (Table 36) and endianness (Table 37). Without
+   * it they stay unknown names, so this compiler's own C++ never calls a
+   * function the runtime lacks.
+   */
+  private readonly frontendOnly: boolean;
+
+  constructor(options: { frontendOnly?: boolean } = {}) {
+    this.frontendOnly = options.frontendOnly === true;
     this.registerAll();
   }
 
@@ -216,7 +292,103 @@ export class StdFunctionRegistry {
    * Look up a standard function by name (case-insensitive).
    */
   lookup(name: string): StdFunctionDescriptor | undefined {
-    return this.functions.get(name.toUpperCase());
+    const upper = name.toUpperCase();
+    return this.functions.get(upper) ?? this.resolveTyped(upper);
+  }
+
+  /**
+   * The typed forms of IEC 61131-3: Table 21 2a, a standard function with the
+   * type of its inputs and result in its name (ADD_INT, SQRT_REAL, GT_DINT,
+   * SEL_WORD); Table 22 2b and 2c, truncation (REAL_TRUNC_INT, TRUNC_INT); and
+   * Table 22 3 and 4, the BCD conversions (WORD_BCD_TO_UINT, BCD_TO_INT,
+   * USINT_TO_BCD_BYTE, TO_BCD_WORD).
+   */
+  private resolveTyped(upper: string): StdFunctionDescriptor | undefined {
+    if (!this.frontendOnly) return undefined;
+    const ints = INTEGER_TYPE_NAMES,
+      bits = BCD_TYPE_NAMES;
+    const conv = (
+      name: string,
+      param: StdFunctionParam,
+      result: string,
+    ): StdFunctionDescriptor => ({
+      name,
+      cppName: name,
+      returnConstraint: "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: result,
+      params: [param],
+      isVariadic: false,
+      isConversion: true,
+      category: "conversion",
+    });
+    const specific = (type: string): StdFunctionParam => ({
+      name: "IN",
+      constraint: "specific",
+      specificType: type,
+      isByRef: false,
+    });
+    let m = /^(?:(REAL|LREAL)_)?TRUNC_([A-Z]+)$/.exec(upper);
+    if (m && ints.has(m[2]!)) {
+      return conv(
+        upper,
+        m[1]
+          ? specific(m[1])
+          : { name: "IN", constraint: "ANY_REAL", isByRef: false },
+        m[2]!,
+      );
+    }
+    m = /^(?:([A-Z]+)_)?BCD_TO_([A-Z]+)$/.exec(upper);
+    if (m && ints.has(m[2]!) && (m[1] === undefined || bits.has(m[1]))) {
+      return conv(
+        upper,
+        m[1]
+          ? specific(m[1])
+          : { name: "IN", constraint: "ANY_BIT", isByRef: false },
+        m[2]!,
+      );
+    }
+    m = /^(?:([A-Z]+)_)?TO_BCD_([A-Z]+)$/.exec(upper);
+    if (m && bits.has(m[2]!) && (m[1] === undefined || ints.has(m[1]))) {
+      return conv(
+        upper,
+        m[1]
+          ? specific(m[1])
+          : { name: "IN", constraint: "ANY_INT", isByRef: false },
+        m[2]!,
+      );
+    }
+    // CODESYS Util: BCD_TO_BYTE/WORD/DWORD and BYTE/WORD/DWORD_TO_BCD keep
+    // the bit string's type; INT_TO_BCD makes a BYTE of an INT
+    m =
+      /^BCD_TO_(BYTE|WORD|DWORD)$/.exec(upper) ??
+      /^(BYTE|WORD|DWORD)_TO_BCD$/.exec(upper);
+    if (m) return conv(upper, specific(m[1]!), m[1]!);
+    if (upper === "INT_TO_BCD") return conv(upper, specific("INT"), "BYTE");
+    const typed = /^([A-Z0-9]+)_([A-Z_]+)$/.exec(upper);
+    if (!typed || !TYPED_FUNCTION_BASES.has(typed[1]!)) return undefined;
+    const type = typed[2]!;
+    if (!ELEMENTARY_TYPE_NAMES.has(type) && !LONG_TIME_TYPE_NAMES.has(type))
+      return undefined;
+    const base = this.functions.get(typed[1]!);
+    if (!base) return undefined;
+    // the inputs of the generic type take the type of the name; a selector
+    // (G of SEL, K of MUX) and a shift count (N) keep theirs
+    const keep = new Set(["G", "K", "N"]);
+    return {
+      ...base,
+      name: upper,
+      returnConstraint: base.returnConstraint === "BOOL" ? "BOOL" : "specific",
+      returnMatchesFirstParam: false,
+      specificReturnType: base.returnConstraint === "BOOL" ? "BOOL" : type,
+      params: base.params.map((p) =>
+        keep.has(p.name.toUpperCase()) ||
+        p.constraint === "specific" ||
+        p.constraint === "BOOL"
+          ? p
+          : { ...p, constraint: "specific" as const, specificType: type },
+      ),
+    };
   }
 
   /**
@@ -246,7 +418,7 @@ export class StdFunctionRegistry {
         ELEMENTARY_TYPE_NAMES.has(fromType) ||
         LONG_TIME_TYPE_NAMES.has(fromType)
       ) ||
-      !ELEMENTARY_TYPE_NAMES.has(toType)
+      !(ELEMENTARY_TYPE_NAMES.has(toType) || LONG_TIME_TYPE_NAMES.has(toType))
     ) {
       return undefined;
     }
@@ -668,6 +840,10 @@ export class StdFunctionRegistry {
       "LWORD",
       "CHAR",
       "WCHAR",
+      "LTIME",
+      "LDATE",
+      "LTOD",
+      "LDT",
     ];
 
     for (const target of convTargets) {
@@ -1115,8 +1291,104 @@ export class StdFunctionRegistry {
       ["IN1", "DATE"],
       ["IN2", "TOD"],
     ]);
+    // IEC 61131-3 Table 36 1a names the inputs DATE and TOD
+    this.functions.get("CONCAT_DATE_TOD")!.params[0]!.aliases = ["DATE"];
+    this.functions.get("CONCAT_DATE_TOD")!.params[1]!.aliases = ["TOD"];
     timeFn("DATE_OF_DT", "DATE", [["IN", "DT"]]);
     timeFn("TOD_OF_DT", "TOD", [["IN", "DT"]]);
+    if (!this.frontendOnly) return;
+    // IEC 61131-3 Table 35: the typed time functions of both sets of types
+    for (const [name, returns, in1, in2] of [
+      ["ADD_LTIME", "LTIME", "LTIME", "LTIME"],
+      ["SUB_LTIME", "LTIME", "LTIME", "LTIME"],
+      ["MUL_LTIME", "LTIME", "LTIME", "ANY_NUM"],
+      ["DIV_LTIME", "LTIME", "LTIME", "ANY_NUM"],
+      ["ADD_TOD_TIME", "TOD", "TOD", "TIME"],
+      ["ADD_LTOD_LTIME", "LTOD", "LTOD", "LTIME"],
+      ["ADD_DT_TIME", "DT", "DT", "TIME"],
+      ["ADD_LDT_LTIME", "LDT", "LDT", "LTIME"],
+      ["SUB_DATE_DATE", "TIME", "DATE", "DATE"],
+      ["SUB_LDATE_LDATE", "LTIME", "LDATE", "LDATE"],
+      ["SUB_TOD_TIME", "TOD", "TOD", "TIME"],
+      ["SUB_LTOD_LTIME", "LTOD", "LTOD", "LTIME"],
+      ["SUB_TOD_TOD", "TIME", "TOD", "TOD"],
+      ["SUB_LTOD_LTOD", "LTIME", "LTOD", "LTOD"],
+      ["SUB_DT_TIME", "DT", "DT", "TIME"],
+      ["SUB_LDT_LTIME", "LDT", "LDT", "LTIME"],
+      ["SUB_DT_DT", "TIME", "DT", "DT"],
+      ["SUB_LDT_LDT", "LTIME", "LDT", "LDT"],
+    ] as const) {
+      timeFn(name, returns, [
+        ["IN1", in1],
+        ["IN2", in2],
+      ]);
+    }
+    // IEC 61131-3 Table 36: concatenate and split, and the day of the week
+    timeFn("CONCAT_DATE_LTOD", "LDT", [
+      ["IN1", "DATE"],
+      ["IN2", "LTOD"],
+    ]);
+    this.functions.get("CONCAT_DATE_LTOD")!.params[0]!.aliases = ["DATE"];
+    this.functions.get("CONCAT_DATE_LTOD")!.params[1]!.aliases = ["LTOD"];
+    const date = ["YEAR", "MONTH", "DAY"];
+    const tod = ["HOUR", "MINUTE", "SECOND", "MILLISECOND"];
+    const anyInt = (names: string[]): Array<[string, string]> =>
+      names.map((n) => [n, "ANY_INT"]);
+    timeFn("CONCAT_DATE", "DATE", anyInt(date));
+    timeFn("CONCAT_TOD", "TOD", anyInt(tod));
+    timeFn("CONCAT_LTOD", "LTOD", anyInt(tod));
+    timeFn("CONCAT_DT", "DT", anyInt([...date, ...tod]));
+    timeFn("CONCAT_LDT", "LDT", anyInt([...date, ...tod]));
+    const split = (name: string, input: string, outs: string[]): void => {
+      this.register({
+        name,
+        cppName: name,
+        returnConstraint: "specific",
+        returnMatchesFirstParam: false,
+        specificReturnType: "BOOL",
+        params: [
+          {
+            name: "IN",
+            constraint: "specific",
+            specificType: input,
+            isByRef: false,
+          },
+          ...outs.map((n) => ({
+            name: n,
+            constraint: "ANY_INT" as const,
+            isByRef: true,
+            isOutput: true,
+          })),
+        ],
+        isVariadic: false,
+        isConversion: false,
+        category: "time",
+      });
+    };
+    split("SPLIT_DATE", "DATE", date);
+    split("SPLIT_TOD", "TOD", tod);
+    split("SPLIT_LTOD", "LTOD", tod);
+    split("SPLIT_DT", "DT", [...date, ...tod]);
+    split("SPLIT_LDT", "LDT", [...date, ...tod]);
+    timeFn("DAY_OF_WEEK", "USINT", [["IN", "DATE"]]);
+    // IEC 61131-3 Table 37: endianness
+    for (const name of [
+      "TO_BIG_ENDIAN",
+      "TO_LITTLE_ENDIAN",
+      "FROM_BIG_ENDIAN",
+      "FROM_LITTLE_ENDIAN",
+    ]) {
+      this.register({
+        name,
+        cppName: name,
+        returnConstraint: "ANY",
+        returnMatchesFirstParam: true,
+        params: [{ name: "IN", constraint: "ANY", isByRef: false }],
+        isVariadic: false,
+        isConversion: false,
+        category: "conversion",
+      });
+    }
   }
 
   // ---------------------------------------------------------------------------

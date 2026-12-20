@@ -354,8 +354,10 @@ export const IEC_BASE_TYPES: readonly IECTypeMetadata[] = [
   },
   // The long time types: signed 64-bit nanoseconds, how TIME, TOD and DT are
   // already stored, so each shares its short form's representation. LDATE is
-  // absent — it wants nanoseconds where DATE_t holds whole days. No PLCopen
-  // element exists for any, hence plcopenStandard: false.
+  // nanoseconds since 1970-01-01 to the program (IEC 61131-3 Table 10, footnote
+  // n); it is stored in whole days like DATE (LDATE_t), and codegen scales its
+  // integer conversions (DATE_TO_NS / DATE_FROM_NS). No PLCopen element exists
+  // for any, hence plcopenStandard: false.
   {
     name: "LTIME",
     aliases: [],
@@ -388,6 +390,17 @@ export const IEC_BASE_TYPES: readonly IECTypeMetadata[] = [
     wireFormat: "datetime-ns-i64",
     xml: { elementName: "LDT", plcopenStandard: false },
     literalDisplay: "LDT#YYYY-MM-DD-HH:MM:SS",
+  },
+  {
+    name: "LDATE",
+    aliases: [],
+    byteSize: 8,
+    bits: 64,
+    signed: true,
+    cppType: "LDATE_t",
+    wireFormat: "date-ns-i64",
+    xml: { elementName: "LDATE", plcopenStandard: false },
+    literalDisplay: "LDATE#YYYY-MM-DD",
   },
 
   // ── Character strings ────────────────────────────────────────────

@@ -249,18 +249,16 @@ describe("Codegen - Function Calls", () => {
       }
     });
 
-    it("leaves the LDATE row unreachable, because the type is not declarable", () => {
-      // The one L row that does carry a unit call: LDATE is stored in days
-      // like DATE. The type is not in the registry, so the row stays dead —
-      // this fails the day LDATE is added, when it needs a real test.
+    it("scales LDATE's integer conversions in nanoseconds (IEC 61131-3 Table 10 note n)", () => {
+      // LDATE is stored in days like DATE; LDATE_TO_LINT gives nanoseconds
+      // since 1970-01-01 and LINT_TO_LDATE takes them.
       const result = compile(
-        "PROGRAM Main\n VAR v : LDATE; END_VAR\nEND_PROGRAM",
+        "PROGRAM Main\n VAR v : LDATE; n : LINT; END_VAR\n n := LDATE_TO_LINT(v); v := LINT_TO_LDATE(n);\nEND_PROGRAM",
         { headerFileName: "generated.hpp" },
       );
-      expect(
-        result.errors.some((e) => /Undefined type/i.test(e.message)),
-        "LDATE compiles now — its DATE_TO_NS row is reachable and needs a real test",
-      ).toBe(true);
+      expect(result.errors).toEqual([]);
+      expect(result.cppCode).toContain("DATE_TO_NS(");
+      expect(result.cppCode).toContain("DATE_FROM_NS(");
     });
 
     it("scales a numeric source INTO a temporal target, in codegen", () => {

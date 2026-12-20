@@ -39,12 +39,12 @@ describe("declaring the long time types", () => {
     expect(compileProg(`v : ${type};`).errors).toEqual([]);
   });
 
-  it("still refuses LDATE, whose unit does not match DATE_t", () => {
-    const result = compileProg("v : LDATE;");
-    expect(result.success).toBe(false);
-    expect(result.errors.map((e) => e.message).join("\n")).toContain(
-      "Undefined type 'LDATE'",
-    );
+  it("accepts LDATE, stored in whole days like DATE", () => {
+    // IEC 61131-3 Table 10 footnote n gives LDATE in nanoseconds to the
+    // program; LDATE_t holds days, and only its integer conversions scale.
+    expect(compileProg("v : LDATE;").errors).toEqual([]);
+    expect(emittedValue("v : LDATE;", "v := LDATE#1970-01-02;")).toMatch(/=\s*1(LL)?;$/);
+    expect(emittedValue("v : LDATE;", "v := LD#2012-02-29;")).toMatch(/=\s*15399(LL)?;$/);
   });
 });
 

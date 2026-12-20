@@ -527,9 +527,8 @@ const IEC_NAME_TO_TAG: Record<string, TagName> = {
   TIME: "TIME",
   LTIME: "TIME",
   DATE: "DATE",
-  // LDATE is deliberately absent: it wants nanoseconds where DATE_t holds
-  // whole days, so tagging it as DATE would misreport every value by 86400e9.
-  // Unsupported until it has its own representation.
+  // LDATE is stored in whole days like DATE (LDATE_t): the same tag reads it.
+  LDATE: "DATE",
   TOD: "TOD",
   TIME_OF_DAY: "TOD",
   LTOD: "TOD",

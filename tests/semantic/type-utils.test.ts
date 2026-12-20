@@ -38,12 +38,11 @@ function parseAST(source: string) {
 
 describe("type-utils", () => {
   describe("ELEMENTARY_TYPES", () => {
-    it("should define all 33 types (29 canonical + 4 aliases)", () => {
-      // 29 canonical = 21 standard elementary types, CHAR and WCHAR, CODESYS's __XWORD,
-      // __UXINT and __XINT, and LTIME/LTOD/LDT. LDATE is absent: it needs
-      // nanoseconds where DATE_t holds days.
+    it("should define all 34 types (30 canonical + 4 aliases)", () => {
+      // 30 canonical = 21 standard elementary types, CHAR and WCHAR, CODESYS's __XWORD,
+      // __UXINT and __XINT, and LTIME/LTOD/LDT/LDATE.
       // 4 aliases = TOD, DT and the long forms LTOD and LDT.
-      expect(Object.keys(ELEMENTARY_TYPES)).toHaveLength(33);
+      expect(Object.keys(ELEMENTARY_TYPES)).toHaveLength(34);
     });
 
     it.each(["LTIME", "LTOD", "LDT", "LTIME_OF_DAY", "LDATE_AND_TIME"])(
@@ -53,10 +52,11 @@ describe("type-utils", () => {
       },
     );
 
-    it("does not define LDATE — its unit does not match DATE_t", () => {
-      // LDATE counts nanoseconds since 1970-01-01, while DATE_t holds whole
-      // days, so it cannot share DATE's representation.
-      expect(ELEMENTARY_TYPES["LDATE"]).toBeUndefined();
+    it("defines LDATE as a 64-bit date, stored in days like DATE", () => {
+      // IEC 61131-3 Table 10 footnote n: LDATE is nanoseconds since
+      // 1970-01-01 to the program; LDATE_t holds days like DATE_t, and codegen
+      // scales its integer conversions (DATE_TO_NS / DATE_FROM_NS).
+      expect(ELEMENTARY_TYPES["LDATE"]?.sizeBits).toBe(64);
     });
 
     it("should have correct sizes for integer types", () => {

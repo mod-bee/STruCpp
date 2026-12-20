@@ -1025,6 +1025,25 @@ template<typename T> inline IEC_TOD TO_TOD(T v) noexcept {
     return IEC_TOD(static_cast<TOD_t>(iec_unwrap(v)));
 }
 
+// The 64-bit forms (IEC 61131-3 Table 22 1b: TO_** for every output type).
+// Stored as their short forms are: LTIME, LTOD and LDT in nanoseconds, LDATE
+// in days; codegen scales an integer argument (ns for all four).
+template<typename T> inline IEC_LTIME TO_LTIME(T v) noexcept {
+    return IEC_LTIME(static_cast<LTIME_t>(iec_unwrap(v)));
+}
+
+template<typename T> inline IEC_LDATE TO_LDATE(T v) noexcept {
+    return IEC_LDATE(static_cast<LDATE_t>(iec_unwrap(v)));
+}
+
+template<typename T> inline IEC_LDT TO_LDT(T v) noexcept {
+    return IEC_LDT(static_cast<LDT_t>(iec_unwrap(v)));
+}
+
+template<typename T> inline IEC_LTOD TO_LTOD(T v) noexcept {
+    return IEC_LTOD(static_cast<LTOD_t>(iec_unwrap(v)));
+}
+
 // ---------------------------------------------------------------------------
 // STRING -> TIME / TOD / DATE / DT parsing
 //
