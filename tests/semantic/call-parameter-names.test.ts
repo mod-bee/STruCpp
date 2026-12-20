@@ -194,7 +194,7 @@ END_PROGRAM
         TYPES +
         `
 FUNCTION_BLOCK Station
-  VAR p : Pump; END_VAR
+  VAR PUBLIC p : Pump; END_VAR
   p();
 END_FUNCTION_BLOCK
 PROGRAM main

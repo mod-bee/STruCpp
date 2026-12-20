@@ -5898,7 +5898,13 @@ export class CodeGenerator {
         this.generateAssignmentAttempt(stmt, indent);
         break;
       case "FunctionCallStatement": {
-        if (stmt.call.kind === "MethodCallExpression") {
+        const member =
+          stmt.call.kind === "MethodCallExpression"
+            ? this.memberBlockCall(stmt.call)
+            : undefined;
+        if (member !== undefined) {
+          this.generateFBInvocation(member, indent);
+        } else if (stmt.call.kind === "MethodCallExpression") {
           this.emit(
             `${indent}${this.generateMethodCallExpression(stmt.call)};`,
           );
@@ -9823,6 +9829,40 @@ export class CodeGenerator {
    * `isElementCall` distinguishes `units[0]()` from `units()`: there the
    * declared type is the array, so the instance type is its element type.
    */
+  /**
+   * `pl.c[1].Cooling(IN := r)`: a function block that is a member of a
+   * structure or block element (IEC 61131-3 Table 11 7) called as an
+   * instance, not a method: the call of the instance the path lands on.
+   */
+  private memberBlockCall(
+    call: MethodCallExpression,
+  ): FunctionCallExpression | undefined {
+    const obj = call.object;
+    if (obj.kind !== "VariableExpression") return undefined;
+    const instance: VariableExpression = {
+      ...obj,
+      fieldAccess: [...obj.fieldAccess, call.methodName],
+      ...(obj.accessChain !== undefined
+        ? {
+            accessChain: [
+              ...obj.accessChain,
+              { kind: "field" as const, name: call.methodName },
+            ],
+          }
+        : {}),
+    };
+    if (this.getFBInvocationType(obj.name, instance) === undefined) {
+      return undefined;
+    }
+    return {
+      kind: "FunctionCallExpression",
+      sourceSpan: call.sourceSpan,
+      functionName: obj.name,
+      arguments: call.arguments,
+      instance,
+    };
+  }
+
   private getFBInvocationType(
     functionName: string,
     instance?: Expression,

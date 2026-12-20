@@ -774,12 +774,44 @@ function checkMemberAccess(
         }
         let objName: string | undefined;
         let methodName: string | undefined;
+        // `a.b.c(...)`: the block a member path reaches, each member on the
+        // way reached from outside its block
+        let reached: FunctionBlockDeclaration | undefined;
         if (n.kind === "FunctionCallExpression") {
           const fn = (n as FunctionCallExpression).functionName;
           const dot = fn.indexOf(".");
           if (dot > 0 && fn.indexOf(".", dot + 1) < 0) {
             objName = fn.substring(0, dot);
             methodName = fn.substring(dot + 1);
+          } else if (dot > 0) {
+            const parts = fn.split(".");
+            let at = memberOf(parts[0]!);
+            let path = parts[0]!;
+            let outside =
+              parts[0]!.toUpperCase() !== "THIS" &&
+              parts[0]!.toUpperCase() !== "SUPER";
+            for (const part of parts.slice(1, -1)) {
+              if (at === undefined) break;
+              const hit = family.findVar(at, part);
+              path = `${path}.${part}`;
+              if (hit === undefined) {
+                at = undefined;
+                break;
+              }
+              reportVar(hit, path, n.sourceSpan, outside);
+              outside = true;
+              const t = hit.decl.type;
+              at = family.get(
+                t.arrayDimensions !== undefined && t.elementTypeName
+                  ? t.elementTypeName
+                  : t.name,
+              );
+            }
+            if (at !== undefined) {
+              reached = at;
+              objName = path;
+              methodName = parts[parts.length - 1];
+            }
           } else if (
             dot < 0 &&
             caller !== undefined &&
@@ -801,17 +833,31 @@ function checkMemberAccess(
           }
         }
         if (objName === undefined || methodName === undefined) return undefined;
-        const target = memberOf(objName);
+        const target = reached ?? memberOf(objName);
         if (!target) return undefined;
         const found = family.findMethod(target, methodName);
-        if (!found) return undefined;
+        if (!found) {
+          // `o.t(...)`: a member of the block that is itself a block instance,
+          // called; reached from outside as a read of it would be
+          const hit = family.findVar(target, methodName);
+          if (hit) {
+            const outside =
+              reached !== undefined ||
+              (objName.toUpperCase() !== "THIS" &&
+                objName.toUpperCase() !== "SUPER");
+            reportVar(hit, `${objName}.${methodName}`, n.sourceSpan, outside);
+          }
+          return undefined;
+        }
         const { owner, method } = found;
         // Through another instance (not THIS or SUPER), a PROTECTED method is
         // the caller's only on an instance of its own block or one derived
         // from it: an instance of a base is outside (IEC 61131-3 6.6.5.9, as
         // C++ protected access, which the generated call is).
         const viaOther =
-          objName.toUpperCase() !== "THIS" && objName.toUpperCase() !== "SUPER";
+          reached !== undefined ||
+          (objName.toUpperCase() !== "THIS" &&
+            objName.toUpperCase() !== "SUPER");
         const protectedViaBase =
           method.visibility === "PROTECTED" &&
           viaOther &&

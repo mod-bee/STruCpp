@@ -419,6 +419,16 @@ export class TypeDescriptorGenerator {
     return `${stringsSymbol(this.poolOwner)} + ${offset}`;
   }
 
+  /** The STRUCT types this generator refused a table, by upper-case name:
+   *  a struct holding one (or an array of it) has none either, as its row
+   *  would point at a table that is never defined. */
+  private readonly refused = new Set<string>();
+
+  /** Whether a nested struct member points at a table that does not exist. */
+  private nestsRefused(nested: string | undefined): boolean {
+    return nested !== undefined && this.refused.has(nested.toUpperCase());
+  }
+
   /** Whether a STRUCT type gets a descriptor at all. */
   canDescribe(typeName: string): boolean {
     return this.types.isStruct(typeName);
@@ -451,6 +461,7 @@ export class TypeDescriptorGenerator {
             member: declaredName,
             reason: this.refusalReason(field.type),
           });
+          this.refused.add(typeName.toUpperCase());
           return [];
         }
         rows.push(row);
@@ -500,6 +511,10 @@ export class TypeDescriptorGenerator {
       return `a ${referenceKind.replace("_", " ").toUpperCase()} member is an address, and the descriptor cannot vouch for what it points at or how long that lives`;
     }
     const upper = typeRef.name.toUpperCase();
+    const nested = this.arrayElementOf(typeRef)?.name ?? typeRef.name;
+    if (this.refused.has(this.types.followAliases(nested).toUpperCase())) {
+      return `'${nested}' has no layout table itself (one of its members cannot be described)`;
+    }
     if (upper === "__XWORD") {
       return "__XWORD has no single TYPE_CLASS — its width is the target's pointer width";
     }
@@ -567,6 +582,7 @@ export class TypeDescriptorGenerator {
         ? `${memberExpr} + ${cppType}::elements_field_offset()`
         : `${memberExpr} + ${cppType}::elements_field_offset() + ${elemCpp}::value_field_offset()`;
       const count = `${cppType}::element_count()`;
+      if (this.nestsRefused(elem.nestedStruct)) return undefined;
       return this.row({
         name: declaredName,
         typeName: `ARRAY OF ${elem.typeName}`,
@@ -586,6 +602,7 @@ export class TypeDescriptorGenerator {
 
     const resolved = this.resolve(typeRef.name, typeRef.maxLength);
     if (!resolved) return undefined;
+    if (this.nestsRefused(resolved.nestedStruct)) return undefined;
 
     // A nested struct IS its own payload — no wrapper to step over — and so is
     // a member declared with a TYPE alias or subrange, emitted as its raw type.
