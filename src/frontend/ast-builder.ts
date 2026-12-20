@@ -1892,16 +1892,26 @@ export class ASTBuilder {
     const elements: Expression[] = [];
     for (const entry of entryNodes) {
       const entryChildren = entry.children as CstChildren;
-      const valueNode = getFirstNode(entryChildren.expression);
-      if (!valueNode) continue;
-      const value = this.buildExpression(valueNode);
-      if (!value) continue;
-
       const countToken = getFirstToken(entryChildren.IntegerLiteral);
       if (!countToken) {
-        elements.push(value);
+        const valueNode = getFirstNode(entryChildren.expression);
+        const value = valueNode && this.buildExpression(valueNode);
+        if (value) elements.push(value);
         continue;
       }
+      // The values one repetition stands for, built afresh for each copy.
+      const inner = getAllNodes(entryChildren.arrayInitialElements);
+      const one = (): Expression[] =>
+        entryChildren.structElementInitializer
+          ? [this.buildStructInitializerExpression(entry)]
+          : inner.length
+            ? this.buildArrayInitialElements(inner)
+            : [
+                {
+                  kind: "DefaultValueExpression",
+                  sourceSpan: nodeToSourceSpan(entry),
+                },
+              ];
       const count = parseIECInteger(countToken.image);
       if (!Number.isFinite(count) || count < 0) continue;
       if (count > MAX_ARRAY_REPETITION) {
@@ -1913,10 +1923,15 @@ export class ASTBuilder {
         );
       }
       for (let i = 0; i < count; i++) {
-        // Each repeat gets its own node: consumers may annotate elements
+        // Each repeat gets its own nodes: consumers may annotate elements
         // (resolvedType, and codegen's per-element lowering), and sharing one
         // object across positions would make those annotations collide.
-        elements.push(i === 0 ? value : this.buildExpression(valueNode)!);
+        elements.push(...one());
+        if (elements.length > MAX_ARRAY_REPETITION) {
+          throw new Error(
+            `Array initializer expands to more than ${MAX_ARRAY_REPETITION} values`,
+          );
+        }
       }
     }
     return elements;
@@ -3331,7 +3346,7 @@ export class ASTBuilder {
         kind: "LiteralExpression",
         sourceSpan: tokenToSourceSpan(token),
         literalType: "REAL",
-        value: parseFloat(token.image),
+        value: parseFloat(token.image.replace(/_/g, "")),
         rawValue: token.image,
       };
     }
@@ -3451,7 +3466,7 @@ export class ASTBuilder {
         kind: "LiteralExpression",
         sourceSpan: tokenToSourceSpan(token),
         literalType: "REAL",
-        value: parseFloat(token.image),
+        value: parseFloat(token.image.replace(/_/g, "")),
         rawValue: token.image,
       };
     }
@@ -3517,7 +3532,8 @@ export class ASTBuilder {
         kind: "LiteralExpression",
         sourceSpan: tokenToSourceSpan(token),
         literalType: "DATE",
-        value: token.image,
+        // Underscores in its numbers only aid reading (IEC 61131-3 Unsigned_Int)
+        value: token.image.replace(/_/g, ""),
         rawValue: token.image,
       };
     }
@@ -3528,7 +3544,8 @@ export class ASTBuilder {
         kind: "LiteralExpression",
         sourceSpan: tokenToSourceSpan(token),
         literalType: "TIME_OF_DAY",
-        value: token.image,
+        // Underscores in its numbers only aid reading (IEC 61131-3 Unsigned_Int)
+        value: token.image.replace(/_/g, ""),
         rawValue: token.image,
       };
     }
@@ -3539,7 +3556,8 @@ export class ASTBuilder {
         kind: "LiteralExpression",
         sourceSpan: tokenToSourceSpan(token),
         literalType: "DATE_AND_TIME",
-        value: token.image,
+        // Underscores in its numbers only aid reading (IEC 61131-3 Unsigned_Int)
+        value: token.image.replace(/_/g, ""),
         rawValue: token.image,
       };
     }

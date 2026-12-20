@@ -2162,6 +2162,33 @@ export class TypeChecker {
     );
   }
 
+  /**
+   * The elementary type a directly derived or subrange type comes from
+   * (`TYPE MYINT : INT`, `TYPE AD : INT(-10..10)`, through any number of
+   * them); the type itself when it is elementary or something else.
+   */
+  private derivedBase(type: IECType): IECType {
+    let shown = type;
+    for (let i = 0; i < 16 && shown.typeKind === "elementary"; i++) {
+      const name = (shown as ElementaryType).name.toUpperCase();
+      if (ELEMENTARY_TYPES[name]) break;
+      const def = this.symbolTables.lookupType(name)?.declaration?.definition;
+      const ref =
+        def?.kind === "SubrangeDefinition"
+          ? def.baseType
+          : def?.kind === "TypeReference" && def.referenceKind === "none"
+            ? def
+            : undefined;
+      if (!ref) break;
+      const base: IECType | undefined =
+        ELEMENTARY_TYPES[ref.name.toUpperCase()] ??
+        this.symbolTables.lookupType(ref.name)?.resolvedType;
+      if (!base) break;
+      shown = base;
+    }
+    return shown;
+  }
+
   /** Whether `value` is a POINTER TO variable (or member) and `targetType` __XWORD, perhaps through aliases. */
   private isPointerIntoAddress(
     value: Expression,
@@ -3323,6 +3350,12 @@ export class TypeChecker {
         }
         argType = base;
       }
+
+      // A directly derived type has the generic type of the elementary type it
+      // derives from, a subrange type that of its base, ANY_INT (IEC 61131-3
+      // 6.4.2, rules 1 and 2): MYINT with ABS, STR10 with LEN.
+      if (argType?.typeKind === "elementary")
+        argType = this.derivedBase(argType);
 
       if (!argType || argType.typeKind !== "elementary") continue;
 

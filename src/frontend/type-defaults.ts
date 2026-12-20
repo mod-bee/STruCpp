@@ -215,6 +215,42 @@ export function applyTypeDefaults(
   }
   if (defaults.size === 0) return;
 
+  // An array's own initializer leaves its other elements, and those of an
+  // empty repetition `n()`, at the element type's initial value (IEC 61131-3
+  // 6.4.4.5.2), which may be a default of its own.
+  const arrayDefs = new Map<string, ArrayDefinition>();
+  for (const td of unit.types) {
+    if (td.definition.kind === "ArrayDefinition") {
+      arrayDefs.set(td.name.toUpperCase(), td.definition);
+    }
+  }
+  const complete = (
+    value: Expression | undefined,
+    elementType: string,
+    count: number | undefined,
+  ): void => {
+    if (value?.kind !== "ArrayLiteralExpression") return;
+    const element = resolveDefault(elementType, defaults, aliasTargets);
+    if (!element) return;
+    const els = value.elements;
+    if (els.some((e) => e.kind === "ArrayLiteralExpression")) return;
+    for (let i = 0; i < els.length; i++) {
+      if (els[i]!.kind === "DefaultValueExpression") els[i] = element;
+      else mergeStructDefault(els[i]!, element);
+    }
+    while (count !== undefined && els.length < count) els.push(element);
+  };
+  for (const td of unit.types) {
+    if (td.definition.kind === "ArrayDefinition") {
+      const bounds = definitionBounds(td.definition);
+      complete(
+        td.defaultValue,
+        td.definition.elementType.name,
+        bounds && elementCount(bounds),
+      );
+    }
+  }
+
   walkAST(unit, (node): boolean => {
     // VAR_EXTERNAL names a global declared elsewhere and VAR_IN_OUT is bound by
     // the caller; neither owns storage to initialise.
@@ -227,6 +263,38 @@ export function applyTypeDefaults(
     if (node.kind !== "VarDeclaration") return true;
 
     const decl = node as VarDeclaration;
+    if (
+      decl.initialValue?.kind === "StructInitializerExpression" &&
+      (!decl.type.referenceKind || decl.type.referenceKind === "none")
+    ) {
+      const own = resolveDefault(decl.type.name, defaults, aliasTargets);
+      if (own) mergeStructDefault(decl.initialValue, own);
+    }
+    if (decl.initialValue?.kind === "ArrayLiteralExpression") {
+      const { arrayDimensions, elementTypeName } = decl.type;
+      const named = arrayDefs.get(decl.type.name.toUpperCase());
+      if (
+        arrayDimensions &&
+        elementTypeName &&
+        !decl.type.elementReferenceChain
+      ) {
+        complete(
+          decl.initialValue,
+          elementTypeName,
+          elementCount(arrayDimensions),
+        );
+      } else if (
+        named &&
+        (!decl.type.referenceKind || decl.type.referenceKind === "none")
+      ) {
+        const bounds = definitionBounds(named);
+        complete(
+          decl.initialValue,
+          named.elementType.name,
+          bounds && elementCount(bounds),
+        );
+      }
+    }
     // A reference binds to existing storage — it has no value of its own.
     if (
       decl.initialValue === undefined &&
@@ -239,6 +307,25 @@ export function applyTypeDefaults(
     }
     return true;
   });
+}
+
+/**
+ * A structure initializer of a variable whose type is derived with initial
+ * values of its own (`TYPE P2 : P := (y := 4)`): the elements it leaves out
+ * take the type's (IEC 61131-3 6.5.1.3: the variable's values over the type's,
+ * the type's over the elementary defaults). Mutates `value`.
+ */
+function mergeStructDefault(value: Expression, typeDefault: Expression): void {
+  if (
+    value.kind !== "StructInitializerExpression" ||
+    typeDefault.kind !== "StructInitializerExpression"
+  ) {
+    return;
+  }
+  const named = new Set(value.elements.map((e) => e.name.toUpperCase()));
+  for (const e of typeDefault.elements) {
+    if (!named.has(e.name.toUpperCase())) value.elements.push(e);
+  }
 }
 
 /** `ARRAY[..] OF T` written inline, T having a default: T's default throughout. */

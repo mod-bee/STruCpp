@@ -604,7 +604,8 @@ export const TimeLiteral = createToken({
 // Date literal: D#2024-01-15, D#1970-9-1, and the LDATE forms LD#…, LDATE#…
 export const DateLiteral = createToken({
   name: "DateLiteral",
-  pattern: /(?:LDATE|LD|DATE|D)#[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}/i,
+  pattern:
+    /(?:LDATE|LD|DATE|D)#[0-9](?:_?[0-9])*-[0-9](?:_?[0-9])*-[0-9](?:_?[0-9])*/i,
 });
 
 // Time of day literal: TOD#12:30:00, TOD#1:2:3, and the LTOD forms.
@@ -612,7 +613,7 @@ export const DateLiteral = createToken({
 export const TimeOfDayLiteral = createToken({
   name: "TimeOfDayLiteral",
   pattern:
-    /(?:LTIME_OF_DAY|LTOD|TIME_OF_DAY|TOD)#[0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\.[0-9]+)?)?/i,
+    /(?:LTIME_OF_DAY|LTOD|TIME_OF_DAY|TOD)#[0-9](?:_?[0-9])*:[0-9](?:_?[0-9])*(?::[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?)?/i,
 });
 
 // Date and time literal: DT#2024-01-15-12:30:00, and the LDT forms.
@@ -620,7 +621,7 @@ export const TimeOfDayLiteral = createToken({
 export const DateTimeLiteral = createToken({
   name: "DateTimeLiteral",
   pattern:
-    /(?:LDATE_AND_TIME|LDT|DATE_AND_TIME|DT)#[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}-[0-9]{1,2}:[0-9]{1,2}(?::[0-9]{1,2}(?:\.[0-9]+)?)?/i,
+    /(?:LDATE_AND_TIME|LDT|DATE_AND_TIME|DT)#[0-9](?:_?[0-9])*-[0-9](?:_?[0-9])*-[0-9](?:_?[0-9])*-[0-9](?:_?[0-9])*:[0-9](?:_?[0-9])*(?::[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?)?/i,
 });
 
 // Typed literal: BYTE#255, DWORD#16#FF, INT#0, BOOL#1, REAL#1.5E10, etc.
@@ -628,7 +629,7 @@ export const DateTimeLiteral = createToken({
 export const TypedLiteral = createToken({
   name: "TypedLiteral",
   pattern:
-    /(?:BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BOOL|REAL|LREAL|CHAR|WCHAR)#(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)/i,
+    /(?:BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BOOL|REAL|LREAL|CHAR|WCHAR)#(?:16#(?:_?[0-9A-Fa-f])+|8#(?:_?[0-7])+|2#(?:_?[01])+|[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/i,
 });
 
 // Typed enumeration literal: E_State#Idle (IEC 61131-3 type-qualified enum
@@ -640,16 +641,19 @@ export const EnumLiteral = createToken({
   pattern: /[A-Za-z_][A-Za-z0-9_]*#[A-Za-z_][A-Za-z0-9_]*/,
 });
 
-// Real number literal: 3.14, 1.0e-10
+// Real number literal: 3.14, 1.0e-10, 3.14159_26 (IEC 61131-3 Table 5: every
+// digit sequence is an Unsigned_Int, which may hold single underscores).
 export const RealLiteral = createToken({
   name: "RealLiteral",
-  pattern: /[0-9]+\.[0-9]+(?:[eE][+-]?[0-9]+)?|[0-9]+[eE][+-]?[0-9]+/,
+  pattern:
+    /[0-9](?:_?[0-9])*\.[0-9](?:_?[0-9])*(?:[eE][+-]?[0-9](?:_?[0-9])*)?|[0-9](?:_?[0-9])*[eE][+-]?[0-9](?:_?[0-9])*/,
 });
 
 // Integer literal: 123, 16#FF, 2#1010, 8#77
 export const IntegerLiteral = createToken({
   name: "IntegerLiteral",
-  pattern: /(?:16#[0-9A-Fa-f_]+|8#[0-7_]+|2#[01_]+|[0-9][0-9_]*)/,
+  pattern:
+    /(?:16#(?:_?[0-9A-Fa-f])+|8#(?:_?[0-7])+|2#(?:_?[01])+|[0-9](?:_?[0-9])*)/,
 });
 
 // String literal: 'hello world'
@@ -678,7 +682,7 @@ export const TypedStringLiteral = createToken({
 export const SignedTypedLiteral = createToken({
   name: "SignedTypedLiteral",
   pattern:
-    /(?:SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|REAL|LREAL)#[+-][0-9][0-9_]*(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/i,
+    /(?:SINT|INT|DINT|LINT|[0-9](?:_?[0-9])*SINT|[0-9](?:_?[0-9])*INT|[0-9](?:_?[0-9])*DINT|[0-9](?:_?[0-9])*LINT|REAL|LREAL)#[+-][0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?/i,
   categories: [TypedLiteral],
 });
 

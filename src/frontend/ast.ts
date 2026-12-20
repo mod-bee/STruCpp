@@ -868,7 +868,8 @@ export type Expression =
   | DrefExpression
   | NewExpression
   | ArrayLiteralExpression
-  | StructInitializerExpression;
+  | StructInitializerExpression
+  | DefaultValueExpression;
 
 /**
  * Binary operator
@@ -1049,6 +1050,15 @@ export interface NewExpression extends TypedNode {
 export interface ArrayLiteralExpression extends TypedNode {
   kind: "ArrayLiteralExpression";
   elements: Expression[];
+}
+
+/**
+ * An array element left at its type's initial value: each element of an empty
+ * repetition `n()` in an array initializer (IEC 61131-3 Annex A:
+ * Array_Elem_Init : Array_Elem_Init_Value | Unsigned_Int '(' Array_Elem_Init_Value ? ')').
+ */
+export interface DefaultValueExpression extends TypedNode {
+  kind: "DefaultValueExpression";
 }
 
 /**

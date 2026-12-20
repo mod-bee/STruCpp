@@ -10,8 +10,12 @@
  * groups into plain element lists, so nothing downstream — semantic analysis,
  * the project model, codegen — needs to know the form exists.
  *
- * The optional-element form `[10()]` (ten copies of the element default) is
- * deliberately not accepted; see the compliance notes.
+ * IEC 61131-3 Annex A: Array_Elem_Init : Array_Elem_Init_Value |
+ * Unsigned_Int '(' Array_Elem_Init_Value ? ')'. An empty repetition `[10()]`
+ * stands for ten elements at their initial value (DefaultValueExpression); a
+ * repetition may repeat a repetition (`[20(5(1))]`, the example of
+ * 6.4.4.5.1) or a structure initializer written without its own parentheses
+ * (`[50(PT := T#100ms)]`, Table 11 5b).
  */
 
 import { describe, it, expect } from "vitest";
@@ -194,17 +198,42 @@ describe("array repetition initializer — parsing and expansion", () => {
     expect(() => buildAST(cst!)).toThrow(/exceeds the supported maximum/);
   });
 
-  it("does not accept the optional-element form", () => {
-    // `[10()]` (ten copies of the element default) has no positional lowering
-    // in C++17 and is supported by neither matiec nor CODESYS.
-    const { errors } = parse(
-      uppercaseSource(`
+  it("takes the empty repetition: elements at their initial value", () => {
+    const ast = parseOk(`
       PROGRAM Main
-        VAR a : ARRAY[0..9] OF INT := [10()]; END_VAR
+        VAR a : ARRAY[0..4] OF INT := [1, 3(), 7]; END_VAR
       END_PROGRAM
-    `),
+    `);
+    expect(elementLiterals(firstProgramVar(ast).initialValue)).toEqual([
+      "1",
+      "DefaultValueExpression",
+      "DefaultValueExpression",
+      "DefaultValueExpression",
+      "7",
+    ]);
+  });
+
+  it("repeats a repetition (IEC 61131-3 6.4.4.5.1: [20(5(1))])", () => {
+    const ast = parseOk(`
+      PROGRAM Main
+        VAR a : ARRAY[1..4, -2..2] OF INT := [4(5(1))]; END_VAR
+      END_PROGRAM
+    `);
+    expect(elementLiterals(firstProgramVar(ast).initialValue)).toEqual(
+      Array.from({ length: 20 }, () => "1"),
     );
-    expect(errors.length).toBeGreaterThan(0);
+  });
+
+  it("repeats a structure initializer written in the repetition's parentheses (Table 11 5b)", () => {
+    const ast = parseOk(`
+      TYPE TONs : ARRAY[1..3] OF TON := [3(PT := T#100ms)]; END_TYPE
+    `);
+    const init = ast.types[0]!.defaultValue as ArrayLiteralExpression;
+    expect(init.elements.map((e) => e.kind)).toEqual([
+      "StructInitializerExpression",
+      "StructInitializerExpression",
+      "StructInitializerExpression",
+    ]);
   });
 });
 

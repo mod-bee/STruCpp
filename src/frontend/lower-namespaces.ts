@@ -331,7 +331,13 @@ export function lowerNamespaces(unit: CompilationUnit): CompileError[] {
           if (step.kind !== "field") break;
           lead.push(step.name!);
         }
-        const r = resolve([o.name as string, ...lead], scope, span);
+        // `E#v` names a data type, whatever variable shares its name (IEC
+        // 61131-3 6.4.4.2): only a type answers, and no variable hides it.
+        const r = o.typedLiteral
+          ? resolve([o.name as string], { ...scope, locals: new Set() }, span, [
+              "type",
+            ])
+          : resolve([o.name as string, ...lead], scope, span);
         const head = fold(o.name as string);
         if (
           !r &&

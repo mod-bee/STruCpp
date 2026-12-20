@@ -6736,6 +6736,9 @@ export class CodeGenerator {
         const elements = expr.elements.map((e) => this.generateExpression(e));
         return `{${elements.join(", ")}}`;
       }
+      case "DefaultValueExpression":
+        // value-initialised: the element type's initial value
+        return "{}";
       case "StructInitializerExpression":
         // A structure initializer needs the target's C++ type, which only a
         // declaration supplies — declarations route through

@@ -733,8 +733,12 @@ export class STParser extends CstParser {
    *   arr : ARRAY[0..4] OF INT := [3(1), 2(5)];
    *   pts : ARRAY[0..1] OF Point := [2((x := 1.0, y := 2.0))];
    *
-   * The repeated value is a full expression, so a repetition group may itself
-   * hold a structure initializer or a nested array literal.
+   * IEC 61131-3 Annex A: Array_Elem_Init : Array_Elem_Init_Value |
+   * Unsigned_Int '(' Array_Elem_Init_Value ? ')'. The repeated value may be
+   * left out (`3()`: the elements keep their initial value), be itself a
+   * repetition (`[20(5(1))]`, the example of 6.4.4.5.1), or be the elements
+   * of a structure initializer, whose parentheses the repetition's stand for
+   * (`[50(PT := T#100ms)]`, Table 11 5b).
    */
   public arrayInitialElements = this.RULE("arrayInitialElements", () => {
     this.OR([
@@ -742,7 +746,19 @@ export class STParser extends CstParser {
         ALT: () => {
           this.CONSUME(tokens.IntegerLiteral);
           this.CONSUME(tokens.LParen);
-          this.SUBRULE(this.expression);
+          this.OPTION(() => {
+            this.OR2([
+              {
+                GATE: () => this.LA(2).tokenType === tokens.Assign,
+                ALT: () =>
+                  this.AT_LEAST_ONE_SEP({
+                    SEP: tokens.Comma,
+                    DEF: () => this.SUBRULE(this.structElementInitializer),
+                  }),
+              },
+              { ALT: () => this.SUBRULE(this.arrayInitialElements) },
+            ]);
+          });
           this.CONSUME(tokens.RParen);
         },
         GATE: () => this.isArrayRepetitionAhead(),
@@ -2037,7 +2053,9 @@ export class STParser extends CstParser {
    */
   public powerExpression = this.RULE("powerExpression", () => {
     this.SUBRULE(this.unaryExpression);
-    this.OPTION(() => {
+    // Power_Expr : Unary_Expr ( '**' Unary_Expr )* (IEC 61131-3 Annex A),
+    // applied left to right: 2**3**2 is (2**3)**2.
+    this.MANY(() => {
       this.CONSUME(tokens.Power);
       this.SUBRULE2(this.unaryExpression);
     });

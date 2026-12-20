@@ -401,7 +401,7 @@ export interface ProjectModelResult {
  */
 export function parseDateLiteralToDays(literal: string): bigint {
   const stripped = literal.replace(/^(LDATE|LD|DATE|D)#/i, "");
-  const m = stripped.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+  const m = stripped.match(/^(\d+)-(\d+)-(\d+)$/);
   if (!m) return 0n;
   const MS_PER_DAY = 86_400_000n;
   const ms = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
@@ -421,7 +421,7 @@ export function parseTodLiteralToNs(literal: string): bigint {
     /^(LTIME_OF_DAY|LTOD|TIME_OF_DAY|TOD)#/i,
     "",
   );
-  const m = stripped.match(/^(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?$/);
+  const m = stripped.match(/^(\d+):(\d+)(?::(\d+)(?:\.(\d+))?)?$/);
   if (!m) return 0n;
   const hh = m[1] ?? "0";
   const mm = m[2] ?? "0";
@@ -450,7 +450,7 @@ export function parseDtLiteralToNs(literal: string): bigint {
     "",
   );
   const m = stripped.match(
-    /^(\d{4})-(\d{1,2})-(\d{1,2})-(\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.(\d+))?)?$/,
+    /^(\d+)-(\d+)-(\d+)-(\d+):(\d+)(?::(\d+)(?:\.(\d+))?)?$/,
   );
   if (!m) return 0n;
   const y = m[1] ?? "0";

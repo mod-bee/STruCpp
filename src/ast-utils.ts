@@ -416,6 +416,7 @@ const EXPRESSION_KINDS = new Set([
   "NewExpression",
   "ArrayLiteralExpression",
   "StructInitializerExpression",
+  "DefaultValueExpression",
 ]);
 
 function isExpression(node: ASTNode): boolean {
