@@ -37,6 +37,8 @@ import type {
   ResourceDeclaration,
   TaskDeclaration,
   ProgramInstance,
+  FbTaskAssociation,
+  ProgramConnection,
   VarBlock,
   VarBlockType,
   VarDeclaration,
@@ -249,6 +251,12 @@ function qualifiedIdentifierNames(node: CstNode): string[] {
   return getAllTokens((node.children as CstChildren).Identifier)
     .sort((a, b) => a.startOffset - b.startOffset)
     .map((t) => t.image);
+}
+
+/** Whether a declaration's access specifier is INTERNAL (`FUNCTION INTERNAL f`, IEC 61131-3 6.9.2). */
+function elementInternal(node: CstNode): boolean {
+  const access = getAllNodes((node.children as CstChildren).elementAccess)[0];
+  return !!access && !!(access.children as CstChildren).INTERNAL;
 }
 
 /** The namespaces a USING directive names, each split at its dots. */
@@ -646,7 +654,16 @@ export class ASTBuilder {
         ];
         if (ns) decl.namespace = ns;
         if (all.length > 0) decl.usings = all;
-        if (internalTo) decl.internalTo = internalTo;
+        // an element declared INTERNAL (IEC 61131-3 6.9.2, Figure 29): only
+        // from within its own namespace; within an INTERNAL namespace the
+        // stricter of the two limits holds ("the outside namespace can
+        // additionally restrict the access")
+        const own = node && ns && elementInternal(node) ? ns : undefined;
+        const limit =
+          own && (!internalTo || own.length > internalTo.length)
+            ? own
+            : internalTo;
+        if (limit) decl.internalTo = limit;
         return decl;
       };
 
@@ -693,7 +710,7 @@ export class ASTBuilder {
       for (const node of getAllNodes(scope.typeDeclaration)) {
         types.push(
           ...at(undefined, () => this.buildTypeDeclarationBlock(node)).map(
-            (t) => tag(t),
+            (t) => tag(t, node),
           ),
         );
       }
@@ -708,9 +725,14 @@ export class ASTBuilder {
       for (const node of getAllNodes(scope.namespaceDeclaration)) {
         const c = node.children as CstChildren;
         const qualified = getAllNodes(c.qualifiedIdentifier)[0];
+        // as written (`Standard.Timers`): every comparison of paths folds case
         const path = [
           ...(ns ?? []),
-          ...(qualified ? qualifiedIdentifierNames(qualified) : []),
+          ...(qualified
+            ? getAllTokens((qualified.children as CstChildren).Identifier)
+                .sort((x, y) => x.startOffset - y.startOffset)
+                .map(declaredImageOf)
+            : []),
         ];
         // An INTERNAL namespace's members are accessible in the namespace one
         // level above it (Table 64, 1b); the deepest such limit holds.
@@ -1168,7 +1190,7 @@ export class ASTBuilder {
     node: CstNode,
   ): MethodDeclaration {
     const children = node.children as CstChildren;
-    const nameToken = getAllTokens(children.Identifier)[0];
+    const nameToken = getAllTokens(children.methodName)[0];
     const name = nameToken?.image ?? "";
     const declaredName = nameToken ? declaredImageOf(nameToken) : "";
 
@@ -1859,6 +1881,27 @@ export class ASTBuilder {
     for (const resourceNode of getAllNodes(children.resourceDeclaration)) {
       resources.push(this.buildResourceDeclaration(resourceNode));
     }
+    // tasks and programs written without RESOURCE (Single_Resource_Decl): the
+    // configuration's one resource (6.8.1 NOTE 1); with RESOURCEs as well an
+    // error (lowerConfigurations)
+    const tasks = getAllNodes(children.taskDeclaration).map((n) =>
+      this.buildTaskDeclaration(n),
+    );
+    const programInstances = getAllNodes(children.programInstance).map((n) =>
+      this.buildProgramInstance(n),
+    );
+    if (tasks.length > 0 || programInstances.length > 0) {
+      resources.push({
+        kind: "ResourceDeclaration",
+        sourceSpan: nodeToSourceSpan(node),
+        name,
+        onType: "",
+        varBlocks: [],
+        tasks,
+        programInstances,
+        implicit: true,
+      });
+    }
     const varConfigBlocks = getAllNodes(children.varConfigBlock).map((n) =>
       this.buildVarConfigBlock(n, name),
     );
@@ -1885,6 +1928,9 @@ export class ASTBuilder {
     const identifiers = getAllTokens(children.Identifier);
     const name = identifiers[0]?.image ?? "";
     const onType = identifiers[1]?.image ?? "PLC";
+    const varBlocks = getAllNodes(children.varBlock).map((n) =>
+      this.buildVarBlock(n),
+    );
 
     const tasks: TaskDeclaration[] = [];
     for (const taskNode of getAllNodes(children.taskDeclaration)) {
@@ -1901,6 +1947,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       onType,
+      varBlocks,
       tasks,
       programInstances,
     };
@@ -1947,6 +1994,7 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       name,
       properties,
+      parameterNames: propIdentifiers.slice(1).map((t) => t.image),
       ...(taskPragmas.length > 0 ? { taskPragmas } : {}),
     };
   }
@@ -1958,28 +2006,61 @@ export class ASTBuilder {
     const children = node.children as CstChildren;
     const identifiers = getAllTokens(children.Identifier);
 
-    // PROGRAM instanceName WITH taskName : programType
-    // or PROGRAM instanceName : programType (no task)
+    // PROGRAM [RETAIN | NON_RETAIN] instanceName [WITH taskName] : programType
+    //   [( FB1 WITH task, x := source, y => sink )]
     const instanceName = identifiers[0]?.image ?? "";
-    let taskName: string | undefined;
-    let programType: string;
-
-    if (identifiers.length >= 3) {
-      // Has WITH clause
-      taskName = identifiers[1]?.image;
-      programType = identifiers[2]?.image ?? "";
-    } else {
-      // No WITH clause
-      programType = identifiers[1]?.image ?? "";
+    const taskName =
+      getAllTokens(children.WITH).length > 0
+        ? identifiers[1]?.image
+        : undefined;
+    const typeNode = getAllNodes(children.qualifiedIdentifier)[0];
+    const programType = typeNode
+      ? qualifiedIdentifierNames(typeNode).join(".")
+      : "";
+    const retain =
+      getAllTokens(children.RETAIN).length > 0
+        ? ("RETAIN" as const)
+        : getAllTokens(children.NON_RETAIN).length > 0
+          ? ("NON_RETAIN" as const)
+          : undefined;
+    const fbTasks: FbTaskAssociation[] = [];
+    const connections: ProgramConnection[] = [];
+    for (const e of getAllNodes(children.programConfElement)) {
+      const c = e.children as CstChildren;
+      const ids = getAllTokens(c.Identifier);
+      const name = ids[0]?.image ?? "";
+      const sourceSpan = nodeToSourceSpan(e);
+      if (getAllTokens(c.WITH).length > 0) {
+        fbTasks.push({
+          kind: "FbTaskAssociation",
+          sourceSpan,
+          instanceName: name,
+          taskName: ids[1]?.image ?? "",
+        });
+        continue;
+      }
+      const exprNode = getAllNodes(c.expression)[0];
+      const value = exprNode ? this.buildExpression(exprNode) : undefined;
+      if (!value) continue;
+      connections.push({
+        kind: "ProgramConnection",
+        sourceSpan,
+        name,
+        direction: getAllTokens(c.OutputAssign).length > 0 ? "output" : "input",
+        value,
+      });
     }
 
-    // Use conditional spreading for optional taskName to comply with exactOptionalPropertyTypes
+    // Use conditional spreading for optional fields to comply with exactOptionalPropertyTypes
     return {
       kind: "ProgramInstance",
       sourceSpan: nodeToSourceSpan(node),
       instanceName,
       programType,
       ...(taskName !== undefined ? { taskName } : {}),
+      ...(retain !== undefined ? { retain } : {}),
+      ...(fbTasks.length > 0 ? { fbTasks } : {}),
+      ...(connections.length > 0 ? { connections } : {}),
     };
   }
 

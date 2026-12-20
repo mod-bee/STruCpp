@@ -113,11 +113,11 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       const source = `
         CONFIGURATION MultiResourceConfig
           RESOURCE Resource1 ON PLC
-            TASK Task1(INTERVAL := T#100ms);
+            TASK Task1(INTERVAL := T#100ms, PRIORITY := 1);
             PROGRAM Prog1 WITH Task1 : Main;
           END_RESOURCE
           RESOURCE Resource2 ON PLC
-            TASK Task2(INTERVAL := T#50ms);
+            TASK Task2(INTERVAL := T#50ms, PRIORITY := 1);
             PROGRAM Prog2 WITH Task2 : Main;
           END_RESOURCE
         END_CONFIGURATION
@@ -140,7 +140,7 @@ describe("Phase 2.1 - Project Structure Tests", () => {
             globalFlag : BOOL;
           END_VAR
           RESOURCE MainResource ON PLC
-            TASK MainTask(INTERVAL := T#10ms);
+            TASK MainTask(INTERVAL := T#10ms, PRIORITY := 1);
             PROGRAM MainInstance WITH MainTask : Main;
           END_RESOURCE
         END_CONFIGURATION
@@ -198,7 +198,7 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       const source = `
         CONFIGURATION TaskConfig
           RESOURCE MainResource ON PLC
-            TASK PeriodicTask(INTERVAL := T#100ms);
+            TASK PeriodicTask(INTERVAL := T#100ms, PRIORITY := 1);
             PROGRAM MainInstance WITH PeriodicTask : Main;
           END_RESOURCE
         END_CONFIGURATION
@@ -232,7 +232,7 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       const source = `
         CONFIGURATION NoTaskConfig
           RESOURCE MainResource ON PLC
-            TASK DefaultTask(INTERVAL := T#10ms);
+            TASK DefaultTask(INTERVAL := T#10ms, PRIORITY := 1);
             PROGRAM MainInstance : Main;
           END_RESOURCE
         END_CONFIGURATION
@@ -293,7 +293,7 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       const source = `
         CONFIGURATION TimeConfig
           RESOURCE MainResource ON PLC
-            TASK FastTask(INTERVAL := T#1ms);
+            TASK FastTask(INTERVAL := T#1ms, PRIORITY := 1);
             PROGRAM MainInstance WITH FastTask : Main;
           END_RESOURCE
         END_CONFIGURATION
@@ -309,7 +309,7 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       const source = `
         CONFIGURATION TimeConfig
           RESOURCE MainResource ON PLC
-            TASK SlowTask(INTERVAL := T#1s);
+            TASK SlowTask(INTERVAL := T#1s, PRIORITY := 1);
             PROGRAM MainInstance WITH SlowTask : Main;
           END_RESOURCE
         END_CONFIGURATION
@@ -325,7 +325,7 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       const source = `
         CONFIGURATION TimeConfig
           RESOURCE MainResource ON PLC
-            TASK VerySlowTask(INTERVAL := T#1m);
+            TASK VerySlowTask(INTERVAL := T#1m, PRIORITY := 1);
             PROGRAM MainInstance WITH VerySlowTask : Main;
           END_RESOURCE
         END_CONFIGURATION

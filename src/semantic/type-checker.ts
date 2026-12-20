@@ -3933,6 +3933,18 @@ export class TypeChecker {
     condExpr: Expression,
   ): void {
     if (!condType) return;
+    // Boolean data may be written as the integer literal 0 or 1 (IEC
+    // 61131-3 6.3.2), as in Table 73's unconditional jump "1---->>LABELA"
+    let inner = condExpr;
+    while (inner.kind === "ParenthesizedExpression") inner = inner.expression;
+    if (
+      inner.kind === "LiteralExpression" &&
+      inner.literalType === "INT" &&
+      inner.typePrefix === undefined &&
+      /^[01]$/.test(inner.rawValue.replace(/_/g, ""))
+    ) {
+      return;
+    }
 
     // Conditions must be ANY_BIT (BOOL, BYTE, WORD, etc.)
     if (!_isTypeInCategory(condType, "ANY_BIT")) {

@@ -516,6 +516,9 @@ export function parseTimeLiteral(literal: string): TimeValue {
  * Builds a ProjectModel from a CompilationUnit AST.
  */
 export class ProjectModelBuilder {
+  /** A back end of the caller's runs the tasks: STruC++'s own C++ output's
+   *  limits (periodic tasks only, no connections) are not checked. */
+  constructor(private readonly options: { externalCodegen?: boolean } = {}) {}
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
   private programs: Map<string, ProgramDecl> = new Map();
@@ -791,6 +794,23 @@ export class ProjectModelBuilder {
     // Then, assign program instances to tasks
     for (const instance of resource.programInstances) {
       const instanceDecl = this.processProgramInstance(instance, configName);
+      if (!this.options.externalCodegen) {
+        const unsupported = [
+          ...(instance.retain ? [`PROGRAM ${instance.retain}`] : []),
+          ...(instance.fbTasks
+            ? ["a function block WITH a task (Table 62 6b)"]
+            : []),
+          ...(instance.connections
+            ? ["connections to its inputs and outputs (Table 62 8, 9)"]
+            : []),
+        ];
+        if (unsupported.length > 0)
+          this.addError(
+            `Program instance '${instance.instanceName}': STruC++'s C++ output does not support ${unsupported.join(", ")}`,
+            instance.sourceSpan.startLine,
+            instance.sourceSpan.startCol,
+          );
+      }
 
       // Validate program type exists
       if (!this.programs.has(instance.programType.toUpperCase())) {
@@ -813,8 +833,10 @@ export class ProjectModelBuilder {
             instance.sourceSpan.startCol,
           );
         }
-      } else {
-        // Program instance without task - add to first task or create warning
+      } else if (!this.options.externalCodegen) {
+        // Program instance without task: STruC++'s C++ output runs it in the
+        // first task. (The external code generator runs it at the lowest
+        // priority, again as soon as it ends, IEC 61131-3 6.8.2 d.)
         const firstTask = tasks[0];
         if (firstTask !== undefined) {
           firstTask.programInstances.push(instanceDecl);
@@ -841,15 +863,58 @@ export class ProjectModelBuilder {
     let interval: TimeValue | undefined;
     let priority: number | undefined;
 
-    // Extract INTERVAL and PRIORITY from properties
+    // Task_Init: '(' ( 'SINGLE' ':=' Data_Source ',' )? ( 'INTERVAL' ':='
+    // Data_Source ',' )? 'PRIORITY' ':=' Unsigned_Int ')' (IEC 61131-3 Annex A)
+    const at = task.sourceSpan;
+    const seen = (task.parameterNames ?? [...task.properties.keys()])
+      .map((n) => n.toUpperCase())
+      .filter((n) => ["SINGLE", "INTERVAL", "PRIORITY"].includes(n));
     for (const [propName, expr] of task.properties) {
       const upperName = propName.toUpperCase();
+      if (!["SINGLE", "INTERVAL", "PRIORITY"].includes(upperName)) {
+        this.addError(
+          `TASK '${task.name}': '${propName}' is not one of its inputs SINGLE, INTERVAL, PRIORITY (IEC 61131-3 6.8.2, Table 63)`,
+          at.startLine,
+          at.startCol,
+        );
+        continue;
+      }
       if (upperName === "INTERVAL") {
         interval = this.extractTimeValue(expr);
       } else if (upperName === "PRIORITY") {
         priority = this.extractIntValue(expr);
+        if (
+          priority === undefined ||
+          !(expr.kind === "LiteralExpression" && priority >= 0)
+        )
+          this.addError(
+            `TASK '${task.name}': PRIORITY is an unsigned integer literal (IEC 61131-3 Annex A, Task_Init)`,
+            at.startLine,
+            at.startCol,
+          );
+      } else if (!this.options.externalCodegen) {
+        this.addError(
+          `TASK '${task.name}': STruC++'s C++ output runs periodic tasks only, not SINGLE (Table 62 5b)`,
+          at.startLine,
+          at.startCol,
+        );
       }
     }
+    // the parameters in the grammar's order, each once, PRIORITY at the end
+    const order = ["SINGLE", "INTERVAL", "PRIORITY"];
+    const sorted = [...seen].sort(
+      (a, b) => order.indexOf(a) - order.indexOf(b),
+    );
+    if (
+      !seen.includes("PRIORITY") ||
+      new Set(seen).size !== seen.length ||
+      seen.join() !== sorted.join()
+    )
+      this.addError(
+        `TASK '${task.name}': write ( SINGLE := ..., INTERVAL := ..., PRIORITY := n ), each at most once and in this order, PRIORITY always (IEC 61131-3 Annex A, Task_Init)`,
+        at.startLine,
+        at.startCol,
+      );
 
     const { core, stopOnStuck, stack, restartOnFault } =
       this.taskSettings(task);
@@ -1187,7 +1252,10 @@ export class ProjectModelBuilder {
  * Build a project model from an AST.
  * Convenience function that creates a builder and builds the model.
  */
-export function buildProjectModel(ast: CompilationUnit): ProjectModelResult {
-  const builder = new ProjectModelBuilder();
+export function buildProjectModel(
+  ast: CompilationUnit,
+  options: { externalCodegen?: boolean } = {},
+): ProjectModelResult {
+  const builder = new ProjectModelBuilder(options);
   return builder.build(ast);
 }

@@ -193,10 +193,38 @@ export class STParser extends CstParser {
   // ==========================================================================
 
   /**
+   * The access specifier of a language element of a namespace (IEC 61131-3
+   * 6.9.2, Table 64 5; Figure 29): PUBLIC, the default, or INTERNAL, which
+   * the standard writes after the element's keyword (`FUNCTION INTERNAL
+   * TimeTick: DWORD`, `FUNCTION_BLOCK INTERNAL iFB2`, `CLASS INTERNAL B`).
+   * INTERNAL is no keyword: it is one here when a name follows it.
+   */
+  public elementAccess = this.RULE("elementAccess", () => {
+    this.OR([
+      { ALT: () => this.CONSUME(tokens.PUBLIC) },
+      { ALT: () => this.CONSUME(tokens.Identifier, { LABEL: "INTERNAL" }) },
+    ]);
+  });
+
+  private elementAccessAhead(next: TokenType[]): boolean {
+    const t = this.LA(1);
+    if (t.tokenType === tokens.PUBLIC) return true;
+    return (
+      t.tokenType === tokens.Identifier &&
+      t.image.toUpperCase() === "INTERNAL" &&
+      next.includes(this.LA(2).tokenType)
+    );
+  }
+
+  /**
    * PROGRAM declaration
    */
   public programDeclaration = this.RULE("programDeclaration", () => {
     this.CONSUME(tokens.PROGRAM);
+    this.OPTION3({
+      GATE: () => this.elementAccessAhead([tokens.Identifier]),
+      DEF: () => this.SUBRULE(this.elementAccess),
+    });
     this.CONSUME(tokens.Identifier);
     this.MANY2(() => this.SUBRULE(this.usingDirective));
     this.MANY(() => {
@@ -220,6 +248,10 @@ export class STParser extends CstParser {
    */
   public functionDeclaration = this.RULE("functionDeclaration", () => {
     this.CONSUME(tokens.FUNCTION);
+    this.OPTION3({
+      GATE: () => this.elementAccessAhead([tokens.Identifier]),
+      DEF: () => this.SUBRULE(this.elementAccess),
+    });
     this.SUBRULE(this.identifierOrKeyword);
     // IEC 61131-3 Table 20 3: a function without function result
     this.OPTION2(() => {
@@ -244,6 +276,15 @@ export class STParser extends CstParser {
     "functionBlockDeclaration",
     () => {
       this.CONSUME(tokens.FUNCTION_BLOCK);
+      this.OPTION7({
+        GATE: () =>
+          this.elementAccessAhead([
+            tokens.Identifier,
+            tokens.ABSTRACT,
+            tokens.FINAL,
+          ]),
+        DEF: () => this.SUBRULE(this.elementAccess),
+      });
       // Optional ABSTRACT and/or FINAL modifier (semantic analysis catches contradictions)
       this.OPTION(() => {
         this.CONSUME(tokens.ABSTRACT);
@@ -304,6 +345,15 @@ export class STParser extends CstParser {
     // respectively". A body and properties are parsed as in a function
     // block so that the semantic checks can say why a class has neither.
     this.CONSUME(tokens.CLASS);
+    this.OPTION7({
+      GATE: () =>
+        this.elementAccessAhead([
+          tokens.Identifier,
+          tokens.ABSTRACT,
+          tokens.FINAL,
+        ]),
+      DEF: () => this.SUBRULE(this.elementAccess),
+    });
     // Optional ABSTRACT and/or FINAL modifier (semantic analysis catches contradictions)
     this.OPTION(() => {
       this.CONSUME(tokens.ABSTRACT);
@@ -366,6 +416,10 @@ export class STParser extends CstParser {
    */
   public interfaceDeclaration = this.RULE("interfaceDeclaration", () => {
     this.CONSUME(tokens.INTERFACE);
+    this.OPTION7({
+      GATE: () => this.elementAccessAhead([tokens.Identifier]),
+      DEF: () => this.SUBRULE(this.elementAccess),
+    });
     this.CONSUME(tokens.Identifier);
     // Optional EXTENDS clause (interface inheritance)
     this.OPTION(() => {
@@ -407,7 +461,13 @@ export class STParser extends CstParser {
     "interfaceMethodDeclaration",
     () => {
       this.CONSUME(tokens.METHOD);
-      this.CONSUME(tokens.Identifier);
+      // The name, as for a method body: GET and SET name a property's
+      // accessors only, so a method may be called Get or Set.
+      this.OR([
+        { ALT: () => this.CONSUME(tokens.Identifier, { LABEL: "methodName" }) },
+        { ALT: () => this.CONSUME(tokens.GET, { LABEL: "methodName" }) },
+        { ALT: () => this.CONSUME(tokens.SET, { LABEL: "methodName" }) },
+      ]);
       // Optional return type
       this.OPTION(() => {
         this.CONSUME(tokens.Colon);
@@ -919,6 +979,10 @@ export class STParser extends CstParser {
    */
   public typeDeclaration = this.RULE("typeDeclaration", () => {
     this.CONSUME(tokens.TYPE);
+    this.OPTION({
+      GATE: () => this.elementAccessAhead([tokens.Identifier]),
+      DEF: () => this.SUBRULE(this.elementAccess),
+    });
     this.MANY(() => {
       this.SUBRULE(this.singleTypeDeclaration);
     });
@@ -1256,10 +1320,16 @@ export class STParser extends CstParser {
     () => {
       this.CONSUME(tokens.CONFIGURATION);
       this.CONSUME(tokens.Identifier);
+      // Config_Decl: its globals, then either RESOURCEs or the tasks and
+      // programs of its one resource written directly (Single_Resource_Decl,
+      // 6.8.1 NOTE 1: "not required in a configuration with a single
+      // resource"); the order and the either-or are checked by the builder
       this.MANY(() => {
         this.OR([
           { ALT: () => this.SUBRULE(this.varBlock) },
           { ALT: () => this.SUBRULE(this.resourceDeclaration) },
+          { ALT: () => this.SUBRULE(this.taskDeclaration) },
+          { ALT: () => this.SUBRULE(this.programInstance) },
           { ALT: () => this.SUBRULE(this.varAccessBlock) },
           { ALT: () => this.SUBRULE(this.varConfigBlock) },
         ]);
@@ -1399,8 +1469,11 @@ export class STParser extends CstParser {
     this.CONSUME(tokens.Identifier);
     this.CONSUME(tokens.ON);
     this.CONSUME2(tokens.Identifier);
+    // Resource_Decl: Global_Var_Decls ? Single_Resource_Decl (Table 62 4,
+    // 12a; and VAR_EXTERNAL, 13a 13b)
     this.MANY(() => {
       this.OR([
+        { ALT: () => this.SUBRULE(this.varBlock) },
         { ALT: () => this.SUBRULE(this.taskDeclaration) },
         { ALT: () => this.SUBRULE(this.programInstance) },
       ]);
@@ -1433,15 +1506,61 @@ export class STParser extends CstParser {
    * Program instance declaration
    */
   public programInstance = this.RULE("programInstance", () => {
+    // Prog_Config: 'PROGRAM' ( 'RETAIN' | 'NON_RETAIN' )? Prog_Name
+    //   ( 'WITH' Task_Name )? ':' Prog_Type_Access ( '(' Prog_Conf_Elems ')' )?
     this.CONSUME(tokens.PROGRAM);
+    this.OPTION(() =>
+      this.OR([
+        { ALT: () => this.CONSUME(tokens.RETAIN) },
+        { ALT: () => this.CONSUME(tokens.NON_RETAIN) },
+      ]),
+    );
     this.CONSUME(tokens.Identifier);
-    this.OPTION(() => {
+    this.OPTION2(() => {
       this.CONSUME(tokens.WITH);
       this.CONSUME2(tokens.Identifier);
     });
     this.CONSUME(tokens.Colon);
-    this.CONSUME3(tokens.Identifier);
+    this.SUBRULE(this.qualifiedIdentifier);
+    this.OPTION3(() => {
+      this.CONSUME(tokens.LParen);
+      this.AT_LEAST_ONE_SEP({
+        SEP: tokens.Comma,
+        DEF: () => this.SUBRULE(this.programConfElement),
+      });
+      this.CONSUME(tokens.RParen);
+    });
     this.CONSUME(tokens.Semicolon);
+  });
+
+  /**
+   * Prog_Conf_Elem: FB_Task (`FB1 WITH SLOW_1`, Table 62 6b) or Prog_Cnxn
+   * (`x1 := %IX1.1`, `OUT1 => w`, Table 62 8a 8b 9a 9b). What a source or a
+   * sink may be (Prog_Data_Source, Data_Sink) is checked with the program's
+   * variables.
+   */
+  public programConfElement = this.RULE("programConfElement", () => {
+    this.CONSUME(tokens.Identifier);
+    this.OR([
+      {
+        ALT: () => {
+          this.CONSUME(tokens.WITH);
+          this.CONSUME2(tokens.Identifier);
+        },
+      },
+      {
+        ALT: () => {
+          this.CONSUME(tokens.Assign);
+          this.SUBRULE(this.expression);
+        },
+      },
+      {
+        ALT: () => {
+          this.CONSUME(tokens.OutputAssign);
+          this.SUBRULE2(this.expression);
+        },
+      },
+    ]);
   });
 
   // ==========================================================================

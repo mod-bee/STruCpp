@@ -521,8 +521,23 @@ export function lowerNamespaces(unit: CompilationUnit): CompileError[] {
   }
   for (const vb of unit.globalVarBlocks)
     rewrite(vb.declarations, scopeOf(vb, new Set()));
-  for (const c of unit.configurations)
-    rewrite(c, { ns: [], usings: [], locals: new Set(), span: c.sourceSpan });
+  for (const c of unit.configurations) {
+    const scope = {
+      ns: [],
+      usings: [],
+      locals: new Set<string>(),
+      span: c.sourceSpan,
+    };
+    rewrite(c, scope);
+    // a program's type by a qualified name (Prog_Type_Access)
+    for (const r of c.resources)
+      for (const pi of r.programInstances)
+        if (pi.programType.includes("."))
+          pi.programType = single(pi.programType, {
+            ...scope,
+            span: pi.sourceSpan,
+          });
+  }
 
   for (const d of scoped) {
     if (d.namespace !== undefined && d.namespace.length > 0)

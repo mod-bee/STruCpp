@@ -23,6 +23,7 @@ import { attachAttributes } from "./frontend/attributes.js";
 import { pragmaMessages } from "./frontend/pragmas.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import { buildProjectModel } from "./project-model.js";
+import { lowerConfigurations } from "./frontend/lower-configurations.js";
 import { resolveDeclaredStringLengths } from "./semantic/string-lengths.js";
 import { SymbolTables } from "./semantic/symbol-table.js";
 import { SemanticAnalyzer } from "./semantic/analyzer.js";
@@ -710,6 +711,7 @@ function runPipeline(
     const loweringErrors = [
       ...lowerDirectAddresses(ast, mergedOptions.externalCodegen === true),
       ...lowerProgramGlobals(ast),
+      ...lowerConfigurations(ast),
       ...lowerNamespaces(ast),
       ...lowerInlineTypes(ast),
       ...lowerStructExtends(
@@ -803,7 +805,9 @@ function runPipeline(
   );
 
   try {
-    const projectModelResult = buildProjectModel(ast);
+    const projectModelResult = buildProjectModel(ast, {
+      externalCodegen: mergedOptions.externalCodegen === true,
+    });
     projectModel = projectModelResult.model;
     const ns = mergedOptions.namespace;
     if (ns !== undefined) {

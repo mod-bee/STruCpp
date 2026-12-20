@@ -2142,7 +2142,6 @@ export class SemanticAnalyzer {
         }
       }
     }
-    if (globals.size === 0) return;
     const shown = (t: TypeReference): string => {
       const chain =
         t.referenceChain ??
@@ -2203,6 +2202,26 @@ export class SemanticAnalyzer {
     };
     for (const prog of ast.programs) check(prog.varBlocks);
     for (const func of ast.functions) check(func.varBlocks);
+    // a resource's VAR_EXTERNAL (Table 62 13a 13b) names a global of its
+    // configuration (lowerConfigurations moved the resources' own there)
+    for (const config of ast.configurations) {
+      for (const resource of config.resources) {
+        check(resource.varBlocks);
+        for (const block of resource.varBlocks) {
+          for (const decl of block.declarations) {
+            for (const [i, upper] of decl.names.entries()) {
+              if (globals.has(upper.toUpperCase())) continue;
+              this.addError(
+                `The VAR_EXTERNAL '${decl.declaredNames?.[i] ?? upper}' of RESOURCE '${resource.name}' names no VAR_GLOBAL of CONFIGURATION '${config.name}' (IEC 61131-3 6.5.2.2)`,
+                decl.sourceSpan.startLine,
+                decl.sourceSpan.startCol,
+                decl.sourceSpan.file,
+              );
+            }
+          }
+        }
+      }
+    }
     for (const fb of ast.functionBlocks) {
       check(fb.varBlocks);
       for (const method of fb.methods) check(method.varBlocks);

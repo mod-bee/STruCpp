@@ -761,8 +761,16 @@ export interface ResourceDeclaration extends ASTNode {
   kind: "ResourceDeclaration";
   name: string;
   onType: string;
+  /** Its VAR_GLOBAL (Table 62 4, 12a) and VAR_EXTERNAL (13a 13b) sections.
+   *  The VAR_GLOBAL ones are moved to the configuration's (all resources of a
+   *  configuration share one name space here) by lowerResourceGlobals. */
+  varBlocks: VarBlock[];
   tasks: TaskDeclaration[];
   programInstances: ProgramInstance[];
+  /** The one resource of a configuration that declares its tasks and programs
+   *  without RESOURCE (Single_Resource_Decl, 6.8.1 NOTE 1): its name is the
+   *  configuration's, and access paths do not begin with it. */
+  implicit?: boolean;
 }
 
 /**
@@ -772,6 +780,8 @@ export interface TaskDeclaration extends ASTNode {
   kind: "TaskDeclaration";
   name: string;
   properties: Map<string, Expression>;
+  /** The parameters' names as written, in order (a repeated one too). */
+  parameterNames?: string[];
   /** The task's settings pragmas after the parameter list (`{CORE := n,
    *  STOP_ON_STUCK := FALSE, STACK := n}`), as written (checked by the
    *  project model). Absent when there are none. */
@@ -785,7 +795,31 @@ export interface ProgramInstance extends ASTNode {
   kind: "ProgramInstance";
   instanceName: string;
   taskName?: string;
+  /** The program's type as written; a qualified name (Prog_Type_Access) is
+   *  lowered with the namespaces. */
   programType: string;
+  /** PROGRAM RETAIN / NON_RETAIN P1 ... (Prog_Config). */
+  retain?: "RETAIN" | "NON_RETAIN";
+  /** `FB1 WITH SLOW_1` (FB_Task, Table 62 6b): an instance of the program
+   *  that its own task runs (6.8.2 e). */
+  fbTasks?: FbTaskAssociation[];
+  /** `x1 := %IX1.1`, `OUT1 => w` (Prog_Cnxn, Table 62 8a 8b 9a 9b). */
+  connections?: ProgramConnection[];
+}
+
+export interface FbTaskAssociation extends ASTNode {
+  kind: "FbTaskAssociation";
+  instanceName: string;
+  taskName: string;
+}
+
+/** A program's input connected to a source (`:=`, copied in before each run
+ *  of the program) or its output to a sink (`=>`, copied out after). */
+export interface ProgramConnection extends ASTNode {
+  kind: "ProgramConnection";
+  name: string;
+  direction: "input" | "output";
+  value: Expression;
 }
 
 // =============================================================================
