@@ -373,6 +373,32 @@ interface InOutSlot {
 interface Callee {
   what: string;
   slots: InOutSlot[];
+  /** The function block type, when the call is an instance's. */
+  fbType?: string;
+}
+
+/**
+ * The other names of the standard blocks' inputs, to their names here: IEC 61131-3 Table 43 gives SR and RS
+ * a long form (SET1, RESET; SET, RESET1), the only one CODESYS and TwinCAT have; their counters name R and LD
+ * RESET and LOAD.
+ */
+const STD_FB_INPUT_NAMES: ReadonlyArray<[RegExp, Record<string, string>]> = [
+  [/^SR$/, { SET1: "S1", RESET: "R" }],
+  [/^RS$/, { SET: "S", RESET1: "R1" }],
+  [/^CTU(_\w+)?$/, { RESET: "R" }],
+  [/^CTD(_\w+)?$/, { LOAD: "LD" }],
+  [/^CTUD(_\w+)?$/, { RESET: "R", LOAD: "LD" }],
+];
+
+/** The name of a standard block's input a call gives by its other name, or undefined. */
+export function stdFbInputName(
+  fbType: string,
+  name: string,
+): string | undefined {
+  const t = fbType.toUpperCase();
+  for (const [re, map] of STD_FB_INPUT_NAMES)
+    if (re.test(t)) return map[name.toUpperCase()];
+  return undefined;
 }
 
 function capitalize(text: string): string {
@@ -2466,7 +2492,11 @@ export class SemanticAnalyzer {
         ? undefined
         : this.symbolTables.lookupFunctionBlock(typeName);
     if (fb === undefined) return undefined;
-    return { what: `function block '${fb.name}'`, slots: this.fbSlots(fb) };
+    return {
+      what: `function block '${fb.name}'`,
+      slots: this.fbSlots(fb),
+      fbType: fb.name,
+    };
   }
 
   /** The parameters of whatever a call names, or undefined if it names none. */
@@ -2572,6 +2602,10 @@ export class SemanticAnalyzer {
 
     for (const arg of expr.arguments) {
       if (arg.name === undefined) continue;
+      if (callee.fbType !== undefined && !byName.has(arg.name.toUpperCase())) {
+        const other = stdFbInputName(callee.fbType, arg.name); // SR(SET1 := ..), CTU(RESET := ..): the name here from now on
+        if (other !== undefined && byName.has(other)) arg.name = other;
+      }
       const name = arg.name.toUpperCase();
       const target = byName.get(name);
       const span = arg.sourceSpan ?? expr.sourceSpan;
