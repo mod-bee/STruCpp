@@ -346,6 +346,12 @@ export type VarBlockType =
  */
 export interface VarBlock extends ASTNode, NamespaceScoped {
   kind: "VarBlock";
+  /**
+   * A VAR_GLOBAL written in this PROGRAM, moved to the project's globals
+   * (lower-program-globals.ts): a back end that instantiates programs itself
+   * refuses a second instance of it.
+   */
+  programGlobalOf?: string;
   /** CODESYS attribute pragmas written right before the declaration. */
   attributes?: Attribute[];
   blockType: VarBlockType;

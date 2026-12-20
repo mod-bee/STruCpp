@@ -43,6 +43,7 @@ import type {
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
 import { lowerDirectAddresses } from "./frontend/lower-direct-addresses.js";
+import { lowerProgramGlobals } from "./frontend/lower-program-globals.js";
 import { lowerNamespaces } from "./frontend/lower-namespaces.js";
 import { isElementaryType } from "./semantic/type-registry.js";
 import { lowerScalarAliases } from "./frontend/lower-scalar-aliases.js";
@@ -683,6 +684,7 @@ function runPipeline(
     ast = mergeCompilationUnits(units);
     const loweringErrors = [
       ...lowerDirectAddresses(ast, mergedOptions.externalCodegen === true),
+      ...lowerProgramGlobals(ast),
       ...lowerNamespaces(ast),
       ...lowerInlineTypes(ast),
       ...lowerStructExtends(
