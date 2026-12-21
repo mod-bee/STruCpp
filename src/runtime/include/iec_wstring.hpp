@@ -517,6 +517,11 @@ public:
         return (STRUCPP_FORCED(forced_) ? forced_value_ : value_)[index];
     }
 
+    /** s[i] of the variable: its 16-bit code unit i, counted from 0 (CODESYS); 0 past the text. */
+    uint16_t at(size_t index) const noexcept {
+        return static_cast<uint16_t>((*this)[index]);
+    }
+
 
     /**
      * Pointer to the character storage — the counterpart of

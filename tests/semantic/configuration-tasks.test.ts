@@ -117,11 +117,11 @@ describe("Table 62: configurations and resources (Figure 28)", () => {
 
   it("refuses what STruC++'s own C++ output cannot run, with the reason", () => {
     const errors = compile(FIGURE_27B + FIGURE_28).errors.map((e) => e.message);
+    // SINGLE tasks (5b), blocks WITH a task (6b) and connections (8, 9) run;
+    // a partly specified location and VAR_CONFIG do not
+    expect(errors.filter((e) => /INT_2|P2|connections/.test(e))).toEqual([]);
     expect(errors).toContain(
-      "TASK 'INT_2': STruC++'s C++ output runs periodic tasks only, not SINGLE (Table 62 5b)",
-    );
-    expect(errors).toContain(
-      "Program instance 'P2': STruC++'s C++ output does not support a function block WITH a task (Table 62 6b), connections to its inputs and outputs (Table 62 8, 9)",
+      "VAR_CONFIG (IEC 61131-3 6.8.1, Table 62 11) is not supported by the C++ code generator",
     );
   });
 

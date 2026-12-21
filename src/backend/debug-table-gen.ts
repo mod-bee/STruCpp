@@ -540,6 +540,9 @@ const IEC_NAME_TO_TAG: Record<string, TagName> = {
   LDT: "DT",
   STRING: "STRING",
   WSTRING: "WSTRING",
+  // A CHAR reads as its code: one byte, as BYTE; a WCHAR as WORD.
+  CHAR: "BYTE",
+  WCHAR: "WORD",
 };
 
 /** Byte size for each IEC elementary type — authoritative for debug. */
@@ -560,6 +563,8 @@ const IEC_NAME_TO_SIZE: Record<string, number> = {
   DWORD: 4,
   LWORD: 8,
   __XWORD: 8,
+  CHAR: 1,
+  WCHAR: 2,
   TIME: 8,
   LTIME: 8,
   DATE: 8,
@@ -1826,9 +1831,19 @@ export function generateDebugTable(
     }
   }
 
-  // Walk configurations → resources → tasks → instances.
+  // Walk configurations → resources → tasks → instances, then the instances
+  // of their own of programs called by name that no task runs.
   for (const config of projectModel.configurations) {
-    for (const resource of config.resources) {
+    const own = (config.byName ?? [])
+      .filter((p) => p.own)
+      .map((p) => ({
+        instanceName: p.instanceName,
+        programType: p.programType,
+      }));
+    for (const resource of [
+      ...config.resources,
+      { tasks: [{ programInstances: own }] },
+    ]) {
       for (const task of resource.tasks) {
         for (const instance of task.programInstances) {
           // Program-instance boundary flush (unless current bucket is empty).
@@ -1854,11 +1869,25 @@ export function generateDebugTable(
             }
             const declFlags = applyBlockFlags(0, block);
             for (const decl of block.declarations) {
+              // a RETAIN program instance (6.5.6.2): its own variables, not
+              // those of its block instances, the inputs at %I or what is
+              // declared NON_RETAIN or CONSTANT
+              const retained =
+                "retain" in instance &&
+                instance.retain === true &&
+                !block.isNonRetain &&
+                !block.isConstant &&
+                symbolTables.lookupFunctionBlock(decl.type.name) ===
+                  undefined &&
+                !/^%I/i.test(decl.address ?? "");
               visitVarDecl(
                 basePath,
                 baseCpp,
                 decl,
-                hiddenFlags(decl, declFlags),
+                hiddenFlags(
+                  decl,
+                  retained ? declFlags | LEAF_FLAG_RETAIN : declFlags,
+                ),
               );
             }
           }

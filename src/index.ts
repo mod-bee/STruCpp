@@ -34,6 +34,11 @@ import type {
 } from "./semantic/instance-paths.js";
 import { CodeGenerator } from "./backend/codegen.js";
 import {
+  globalsNamedAsRuntimeFunctions,
+  renameReservedNames,
+  reservedStNames,
+} from "./backend/reserved-names.js";
+import {
   generateDebugTable,
   type DebugMapV2,
 } from "./backend/debug-table-gen.js";
@@ -1306,6 +1311,9 @@ function runPipeline(
       externalCodegen: options.externalCodegen === true,
       incompleteCalls: options.incompleteCalls === true,
       iecIdentifiers: options.iecIdentifiers === true,
+      ...(options.locatedAreas !== undefined
+        ? { locatedAreas: options.locatedAreas }
+        : {}),
     });
     const semanticResult = analyzer.analyze(ast, semanticSymbolTables, {
       externalInstancePaths: mergedOptions.externalInstancePaths === true,
@@ -1654,13 +1662,31 @@ export function compile(
     }
   }
 
+  // ST names C++ reserves (`_x` written `_X`), renamed in every C++ text alike
+  const reserved = reservedStNames(
+    pipeline.ast,
+    pipeline.allArchives.map((a) => a.manifest),
+  );
+  const globals = globalsNamedAsRuntimeFunctions(pipeline.ast);
+  const cpp = (text: string): string =>
+    renameReservedNames(text, reserved, globals);
+  if (debugTableCpp !== undefined) debugTableCpp = cpp(debugTableCpp);
+
   return {
     success: true,
-    cppFiles: codeResult.cppFiles,
-    cppCode: codeResult.cppCode,
-    headerCode: codeResult.headerCode,
+    cppFiles: codeResult.cppFiles.map((f) => ({
+      ...f,
+      content: cpp(f.content),
+    })),
+    cppCode: cpp(codeResult.cppCode),
+    headerCode: cpp(codeResult.headerCode),
     ...(codeResult.libraryHeader !== undefined
-      ? { libraryHeader: codeResult.libraryHeader }
+      ? {
+          libraryHeader: {
+            ...codeResult.libraryHeader,
+            content: cpp(codeResult.libraryHeader.content),
+          },
+        }
       : {}),
     lineMap: codeResult.lineMap,
     headerLineMap: codeResult.headerLineMap,

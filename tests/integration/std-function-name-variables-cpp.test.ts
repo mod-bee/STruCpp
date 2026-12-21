@@ -10,7 +10,8 @@
  * keep their names, so the debugger sees the same paths.
  *
  * A global is different: its storage shares the runtime's C++ namespace, so
- * one name cannot be both, and it is reported instead.
+ * one name cannot be both. It is written st<NAME> in the C++ (reserved-names.ts),
+ * and the debugger keeps its ST name.
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -153,27 +154,79 @@ int main() {
   });
 });
 
+const GLOBALS = `
+VAR_GLOBAL to_real : INT := 4; END_VAR
+PROGRAM Main
+VAR_EXTERNAL limit, to_real, delete_str : INT; END_VAR
+VAR a, n, l2 : INT; r : REAL; s : STRING; END_VAR
+  a := LIMIT(0, 99, limit);
+  r := TO_REAL(to_real) + 0.5;
+  s := DELETE('abcdef', 2, 3);  (* 'abef': 2 characters from the 3rd *)
+  delete_str := LEN(s);
+  n := delete_str;
+  limit := a + 1;
+  l2 := limit;
+END_PROGRAM
+CONFIGURATION Config0
+  VAR_GLOBAL limit : INT := 50; delete_str : INT; END_VAR
+  RESOURCE Res0 ON PLC
+    TASK task0(INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM instance0 WITH task0 : Main;
+  END_RESOURCE
+END_CONFIGURATION`;
+
 describe("a global named like a standard function", () => {
-  it.each([
-    [
-      "CONFIGURATION",
-      "CONFIGURATION C VAR_GLOBAL limit : INT; END_VAR END_CONFIGURATION",
-      "limit",
-      "LIMIT",
-    ],
-    ["top-level", "VAR_GLOBAL to_real : INT; END_VAR", "to_real", "TO_REAL"],
-    [
-      "DELETE's C++ name",
-      "VAR_GLOBAL delete_str : INT; END_VAR",
-      "delete_str",
-      "DELETE",
-    ],
-  ])("is reported (%s)", (_where, source, name, fn) => {
-    const result = compile(source);
-    expect(result.success).toBe(false);
-    expect(result.errors.map((e) => e.message)).toEqual([
-      `A global variable cannot be named '${name.toUpperCase()}': the standard function ${fn} has that name in the generated code. Rename the global (a local variable may use the name)`,
-    ]);
+  it("is written st<NAME> in C++, and the function is called by its qualified name", () => {
+    const result = compile(GLOBALS, { headerFileName: "generated.hpp" });
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const all = result.headerCode + result.cppCode;
+    expect(all).toMatch(/\bstLIMIT\b/);
+    expect(all).toMatch(/\bstTO_REAL\b/);
+    expect(all).toMatch(/\bstDELETE_STR\b/);
+    expect(all).toContain("strucpp::LIMIT(");
+    // the debugger keeps the ST names (of the configuration's globals: a
+    // top-level VAR_GLOBAL is not in the debug map, whatever its name)
+    const paths = result.debugMap!.leaves.map((l) => l.path);
+    expect(paths).toEqual(expect.arrayContaining(["LIMIT", "DELETE_STR"]));
+  });
+
+  (hasGpp ? it : it.skip)("compiles and runs with g++", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-std-globals-"));
+    try {
+      const result = compile(GLOBALS, { headerFileName: "generated.hpp" });
+      expect(result.errors).toEqual([]);
+      fs.writeFileSync(path.join(dir, "generated.hpp"), result.headerCode);
+      fs.writeFileSync(path.join(dir, "generated.cpp"), result.cppCode);
+      fs.writeFileSync(
+        path.join(dir, "main.cpp"),
+        `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CONFIG0 g_config;
+int main() {
+  auto& p = g_config.INSTANCE0;
+  p.run();
+  const bool ok = p.A == 50 && p.R == 4.5f && p.N == 4 && p.L2 == 51;
+  printf(ok ? "ALL_OK\\n" : "FAIL a=%d r=%g n=%d l2=%d\\n", (int)p.A, (double)p.R, (int)p.N, (int)p.L2);
+  return ok ? 0 : 1;
+}
+`,
+      );
+      const bin = path.join(dir, "globals");
+      execSync(
+        `g++ -std=${CXX_STD} -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" -o "${bin}" ` +
+          `"${path.join(dir, "main.cpp")}" "${path.join(dir, "generated.cpp")}"`,
+        { encoding: "utf-8", env: cxxEnv },
+      );
+      let out = "";
+      try {
+        out = execSync(`"${bin}"`, { encoding: "utf-8" });
+      } catch (e) {
+        out = (e as { stdout?: string }).stdout ?? String(e);
+      }
+      expect(out.trim()).toBe("ALL_OK");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("leaves a global named like the IEC name only alone", () => {

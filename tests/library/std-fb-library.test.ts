@@ -95,18 +95,18 @@ describe("Standard FB Library", () => {
 
       expect(result.success).toBe(true);
       expect(result.errors).toHaveLength(0);
-      // 3 base (CTU, CTD, CTUD) + 4 * 3 variants (DINT, LINT, UDINT, ULINT) = 15
-      // Plus the 2 edge detection FBs from the first source = 17 total
+      // 3 base (CTU, CTD, CTUD) + 5 * 3 variants (INT, DINT, LINT, UDINT,
+      // ULINT) = 18. Plus the 2 edge detection FBs from the first source
       const counterFBs = result.manifest.functionBlocks.filter(
         (fb) =>
           fb.name.startsWith("CTU") ||
           fb.name.startsWith("CTD") ||
           fb.name.startsWith("CTUD"),
       );
-      expect(counterFBs).toHaveLength(15);
+      expect(counterFBs).toHaveLength(18);
     });
 
-    it("should compile timer FBs (TP, TON, TOF)", () => {
+    it("should compile timer FBs (TP, TON, TOF and their typed forms)", () => {
       const result = compileLibrary(
         [{ source: timerST, fileName: "timer.st" }],
         {
@@ -118,11 +118,12 @@ describe("Standard FB Library", () => {
 
       expect(result.success).toBe(true);
       expect(result.errors).toHaveLength(0);
-      expect(result.manifest.functionBlocks).toHaveLength(3);
+      // TP, TON, TOF; IEC 61131-3 Table 46 1b-3c: TP_TIME ... TOF_LTIME; and
+      // CODESYS's LTP, LTON, LTOF
+      expect(result.manifest.functionBlocks).toHaveLength(12);
       const fbNames = result.manifest.functionBlocks.map((fb) => fb.name);
-      expect(fbNames).toContain("TON");
-      expect(fbNames).toContain("TOF");
-      expect(fbNames).toContain("TP");
+      for (const name of ["TP", "TON", "TOF", "TON_TIME", "TON_LTIME", "LTON"])
+        expect(fbNames).toContain(name);
     });
 
     it("should compile all standard FBs together as a complete library", () => {
@@ -144,8 +145,8 @@ describe("Standard FB Library", () => {
 
       expect(result.success).toBe(true);
       expect(result.errors).toHaveLength(0);
-      // 2 edge + 2 bistable + 1 sema + 15 counters + 3 timers = 23
-      expect(result.manifest.functionBlocks).toHaveLength(23);
+      // 2 edge + 2 bistable + 1 sema + 18 counters + 12 timers = 35
+      expect(result.manifest.functionBlocks).toHaveLength(35);
       expect(result.manifest.name).toBe("iec-standard-fb");
 
       // Verify all expected FBs are present
@@ -384,11 +385,12 @@ describe("Standard FB Library", () => {
       expect(stlibArchive.manifest.isBuiltin).toBe(true);
     });
 
-    it("should contain all 23 standard FBs", () => {
-      // 23 = 2 bistables (SR/RS) + 1 SEMA + 2 edge detectors (R_TRIG/F_TRIG)
-      // + 15 counter variants (CTU/CTD/CTUD × 5 width variants) + 3 timers
-      // (TP/TON/TOF). Matches MatIEC's iec_std_FB.h verbatim.
-      expect(stlibArchive.manifest.functionBlocks).toHaveLength(23);
+    it("should contain all 35 standard FBs", () => {
+      // 35 = 2 bistables (SR/RS) + 1 SEMA + 2 edge detectors (R_TRIG/F_TRIG)
+      // + 18 counter variants (CTU/CTD/CTUD × 6 width variants) + 12 timers
+      // (TP/TON/TOF; TP_TIME ... TOF_LTIME of IEC 61131-3 Table 46; LTP,
+      // LTON, LTOF).
+      expect(stlibArchive.manifest.functionBlocks).toHaveLength(35);
     });
 
     it("populates per-block documentation from library.json", () => {

@@ -997,6 +997,40 @@ int main() {
   // External Code Pragma Tests (Phase 2.8)
   // =============================================================================
 
+  it("should compile ST names with a leading underscore, which C++ reserves", () => {
+    // IEC 61131-3 6.1.2 Table 2 feature 3 (_MAIN), CODESYS's step flags S1._x:
+    // upper case they are _X, _NEW, reserved in C++ and defined by the
+    // implementations: libstdc++'s <new> guard _NEW, newlib's <ctype.h> _X, _U,
+    // _N (the ESP32 toolchains). They are written st_X; an {external} block's
+    // own C++ keeps its names (_IOFBF of <cstdio>).
+    const source = `
+      FUNCTION_BLOCK Step
+      VAR PUBLIC _x : BOOL; _new : BOOL; _u : INT; END_VAR
+      METHOD PUBLIC Activate
+        _x := TRUE; _new := TRUE; _u := _u + 1;
+      END_METHOD
+      END_FUNCTION_BLOCK
+      PROGRAM _Main
+      VAR S1 : Step := (_x := TRUE, _new := TRUE); _n : INT; buffering : INT; END_VAR
+        S1.Activate();
+        IF S1._x AND S1._new THEN _n := _n + S1._u; END_IF;
+        {external BUFFERING = _IOFBF; }
+      END_PROGRAM
+    `;
+    const result = compile(source);
+    expect(result.errors.map((e) => e.message)).toEqual([]);
+    const generated = compileWithGppHelper({
+      tempDir,
+      pchPath,
+      headerCode: result.headerCode,
+      cppCode: result.cppCode,
+      testName: "reserved_st_names",
+      extraFlags: ["-D_X=0100", "-D_U=01", "-D_N=04"],
+    });
+    expect(generated.error ?? "").toBe("");
+    expect(generated.success).toBe(true);
+  });
+
   it("should compile a program with simple external pragma", () => {
     const source = `
       PROGRAM ExternalSimple

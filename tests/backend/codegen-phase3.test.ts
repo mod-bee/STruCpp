@@ -125,7 +125,8 @@ describe('Phase 3.1 - Expression and Assignment Code Generation', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(true);
-      expect(result.cppCode).toContain('Y = X / 4;');
+      // an integer division by 0 is a fault, MIN / -1 wraps (iec_divide)
+      expect(result.cppCode).toContain('Y = ::strucpp::iec_divide(X, 4);');
     });
 
     it('should generate MOD operator', () => {
@@ -137,7 +138,8 @@ describe('Phase 3.1 - Expression and Assignment Code Generation', () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(true);
-      expect(result.cppCode).toContain('Y = X % 3;');
+      // x MOD 0 is 0, as ModBee's VM gives it (iec_modulo)
+      expect(result.cppCode).toContain('Y = ::strucpp::iec_modulo(X, 3);');
     });
 
     it('should generate complex arithmetic expression', () => {

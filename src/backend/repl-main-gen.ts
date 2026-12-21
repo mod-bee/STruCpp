@@ -16,6 +16,11 @@ import { isElementaryType } from "../semantic/type-registry.js";
 import { getProjectNamespace } from "../project-model.js";
 import { mangledMemberName, userDefinedTypeNames } from "./member-mangling.js";
 import { GENERATED_TU_MACRO } from "./codegen.js";
+import {
+  globalsNamedAsRuntimeFunctions,
+  renameReservedNames,
+  reservedStNames,
+} from "./reserved-names.js";
 
 /**
  * Escape ST source for embedding in a C++ raw string literal with delimiter STRUCPP_SRC.
@@ -229,7 +234,12 @@ export function generateReplMain(
     generateStandalone(lines, ast, projectModel, options.symbolTables);
   }
 
-  return lines.join("\n");
+  // the program's names as compile() wrote them (reserved-names.ts)
+  return renameReservedNames(
+    lines.join("\n"),
+    reservedStNames(ast, options.symbolTables),
+    globalsNamedAsRuntimeFunctions(ast),
+  );
 }
 
 /**

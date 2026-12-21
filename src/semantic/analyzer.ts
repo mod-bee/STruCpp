@@ -127,6 +127,37 @@ interface ParsedAddress {
   bitIndex: number;
 }
 
+/** Bytes of an elementary type at a located address in a flat image (CompileOptions.locatedAreas). */
+const LOCATED_WIDTH: Readonly<Record<string, number>> = {
+  BOOL: 1,
+  SINT: 1,
+  USINT: 1,
+  BYTE: 1,
+  CHAR: 1,
+  INT: 2,
+  UINT: 2,
+  WORD: 2,
+  WCHAR: 2,
+  DINT: 4,
+  UDINT: 4,
+  DWORD: 4,
+  REAL: 4,
+  LINT: 8,
+  ULINT: 8,
+  LWORD: 8,
+  LREAL: 8,
+  TIME: 8,
+  LTIME: 8,
+  DATE: 8,
+  LDATE: 8,
+  TOD: 8,
+  TIME_OF_DAY: 8,
+  LTOD: 8,
+  DT: 8,
+  DATE_AND_TIME: 8,
+  LDT: 8,
+};
+
 /**
  * Parse a located variable address string.
  * @param address Address string like "%IX0.0" or "%QW10"
@@ -535,9 +566,7 @@ export class SemanticAnalyzer {
 
   constructor(rules: AnalyzerRules = {}) {
     this.rules = rules;
-    this.stdRegistry = new StdFunctionRegistry({
-      frontendOnly: rules.externalCodegen === true,
-    });
+    this.stdRegistry = new StdFunctionRegistry();
     this.symbolTables = new SymbolTables();
     this.typeChecker = new TypeChecker(
       this.symbolTables,
@@ -584,8 +613,6 @@ export class SemanticAnalyzer {
 
     // `w.K`, a bit of w numbered by the constant K (CODESYS), is `w.<value of K>` from here on.
     this.bindConstantBitIndices(ast);
-
-    this.checkGlobalNamesAgainstStdFunctions(ast);
 
     // BOOL#<n> is 0 or 1 (IEC 61131-3 §6.3.2).
     walkAST(ast, (node) => {
@@ -1211,7 +1238,11 @@ export class SemanticAnalyzer {
   /**
    * Validate IEC 61131-3 semantic rules.
    */
+  /** The unit validateSemantics checks. */
+  private validatedAst: CompilationUnit | undefined;
+
   private validateSemantics(ast: CompilationUnit): void {
+    this.validatedAst = ast;
     // Validate undeclared variable usage
     this.validateUndeclaredVariables(ast);
 
@@ -1888,9 +1919,6 @@ export class SemanticAnalyzer {
     let currentShape = resolveArrayShape(declared, ast);
     // after a row (fewer subscripts than dimensions): how many it had and got
     let row: { dims: number; given: number } | undefined;
-    // a row, which the C++ code generator cannot make: reported once the path
-    // has shown no other mistake
-    let cxxRow: { dims: number; given: number } | undefined;
 
     for (const step of chain) {
       if (step.kind !== "subscript" && row) {
@@ -1910,12 +1938,8 @@ export class SemanticAnalyzer {
         // Fewer subscripts name a row (an array of the remaining dimensions):
         // IEC 61131-3 6.5.3 Example 2 passes `A2[2]` of an
         // `ARRAY [1..20, -2..2]` to `ARRAY [*]`.
+        // The C++ output writes it `.at(i)`, a view of the row (iec_array.hpp).
         if (step.indices.length < currentShape.dims.length) {
-          if (this.rules.externalCodegen !== true)
-            cxxRow ??= {
-              dims: currentShape.dims.length,
-              given: step.indices.length,
-            };
           row = { dims: currentShape.dims.length, given: step.indices.length };
           currentShape = {
             dims: currentShape.dims.slice(step.indices.length),
@@ -1952,15 +1976,6 @@ export class SemanticAnalyzer {
         return;
       }
     }
-    if (cxxRow)
-      this.addError(
-        `'${expr.name}' has ${cxxRow.dims} dimensions; with ${cxxRow.given} ` +
-          `${cxxRow.given === 1 ? "index" : "indices"} it names a row of it ` +
-          `(IEC 61131-3 6.5.3), which the C++ code generator does not support`,
-        expr.sourceSpan.startLine,
-        expr.sourceSpan.startCol,
-        expr.sourceSpan.file,
-      );
   }
 
   /**
@@ -2431,8 +2446,11 @@ export class SemanticAnalyzer {
               stmt.target,
               symbol.declaration?.type.name,
             );
-          } else if (symbol?.kind === "program" && this.rules.externalCodegen) {
-            // a program's variables by its name (CODESYS, TwinCAT)
+          } else if (
+            symbol?.kind === "program" &&
+            (this.rules.codesys || this.rules.externalCodegen)
+          ) {
+            // a program's variables by its name (CODESYS, TwinCAT; with the codesys option)
             this.checkConstantMemberWrite(stmt.target, symbol.name);
           }
         }
@@ -2512,10 +2530,9 @@ export class SemanticAnalyzer {
       const seen = new Set<string>();
       let fb =
         this.symbolTables.lookupFunctionBlock(typeName)?.declaration ??
-        (this.rules.externalCodegen
-          ? (this.symbolTables.lookupProgram(typeName)
-              ?.declaration as unknown as FunctionBlockDeclaration | undefined)
-          : undefined);
+        (this.symbolTables.lookupProgram(typeName)?.declaration as unknown as
+          | FunctionBlockDeclaration
+          | undefined);
       while (
         fb !== undefined &&
         member === undefined &&
@@ -2552,45 +2569,6 @@ export class SemanticAnalyzer {
         return;
       }
       typeName = member?.decl.type.name;
-    }
-  }
-
-  /**
-   * A global variable may not take the C++ name of a standard function.
-   *
-   * IEC 61131-3 keeps variables and functions apart, and a local variable,
-   * a block's member or a structure field named `max`, `sel` or `to_int`
-   * compiles: the generated code calls the function by its qualified name. A
-   * global is different. Its storage is declared in the same C++ namespace as
-   * the runtime's standard functions, where one name cannot be both, so it is
-   * reported here rather than as a C++ error in a board build.
-   */
-  private checkGlobalNamesAgainstStdFunctions(ast: CompilationUnit): void {
-    if (this.rules.externalCodegen) return;
-    const taken = new Map<string, string>();
-    for (const desc of this.stdRegistry.getAll()) {
-      taken.set(desc.cppName.toUpperCase(), desc.name.toUpperCase());
-    }
-    for (const type of Object.keys(ELEMENTARY_TYPES)) {
-      taken.set(`TO_${type}`, `TO_${type}`);
-    }
-    const blocks = [
-      ...ast.globalVarBlocks,
-      ...ast.configurations.flatMap((c) => c.varBlocks),
-    ].filter((b) => b.blockType === "VAR_GLOBAL");
-    for (const block of blocks) {
-      for (const decl of block.declarations) {
-        for (const name of decl.names) {
-          const fn = taken.get(name.toUpperCase());
-          if (fn === undefined) continue;
-          this.addError(
-            `A global variable cannot be named '${name}': the standard function ${fn} has that name in the generated code. Rename the global (a local variable may use the name)`,
-            decl.sourceSpan.startLine,
-            decl.sourceSpan.startCol,
-            decl.sourceSpan.file,
-          );
-        }
-      }
     }
   }
 
@@ -3508,6 +3486,49 @@ export class SemanticAnalyzer {
       this.checkInOutActual(callee, s, arg, scope);
     }
 
+    // IEC 61131-3 6.5.3: the actual array has as many dimensions as the
+    // ARRAY [*, ...] it is given to (ModBee refuses the others; STruC++'s C++
+    // output would take its first dimension's view)
+    if (this.rules.externalCodegen !== true && this.validatedAst) {
+      for (const s of slots) {
+        const vla = /^__VLA_(\d+)D_(.+)$/i.exec(s.type);
+        if (!vla) continue;
+        const arg =
+          s.kind === "output"
+            ? (outputs.get(s.name) ?? byName.get(s.name))
+            : byName.get(s.name);
+        const v = arg?.value;
+        if (
+          v?.kind !== "VariableExpression" ||
+          v.subscripts.length > 0 ||
+          v.fieldAccess.length > 0 ||
+          v.isDereference
+        )
+          continue;
+        const sym = scope.lookup(v.name);
+        const declared =
+          sym?.kind === "variable" ? sym.declaration?.type : undefined;
+        if (!declared || /^__VLA_/i.test(declared.name)) continue;
+        const shape = resolveArrayShape(declared, this.validatedAst);
+        const rank = Number(vla[1]);
+        if (!shape) continue;
+        const nested = resolveArrayShapeByName(
+          shape.elementTypeName,
+          this.validatedAst,
+        );
+        if (
+          shape.dims.length > rank ||
+          (shape.dims.length < rank && nested === undefined)
+        )
+          this.addError(
+            `ARRAY [${shape.dims.map((d) => (d ? `${d.start}..${d.end}` : "*")).join(", ")}] OF ${shape.elementTypeName} does not fit ARRAY [${Array(rank).fill("*").join(", ")}] OF ${vla[2]} (IEC 61131-3 6.5.3: as many dimensions)`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+      }
+    }
+
     // IEC 61131-3 6.6.2.3: "If a variable-length array is used as a
     // parameter, the parameter shall be connected to the static variable" —
     // an input or output ARRAY [*] too (an in-out is checked above): nothing
@@ -4071,6 +4092,33 @@ export class SemanticAnalyzer {
           decl.sourceSpan.startCol,
           decl.sourceSpan.file,
         );
+      }
+
+      // Rule 2b (CompileOptions.locatedAreas): in a flat image of fixed size,
+      // every byte of the variable lies inside its area.
+      const areas = this.rules.locatedAreas;
+      if (areas) {
+        const p = locVar.parsed;
+        const limit = areas[p.area];
+        const bit = p.size === "X";
+        // one level (Table 16, 9: %IX9) counts the bits from the area's first byte
+        const first =
+          bit && !locVar.address.includes(".")
+            ? Math.floor(p.byteIndex / 8)
+            : p.byteIndex;
+        const width = bit
+          ? 1
+          : (LOCATED_WIDTH[elementType] ?? 1) * shape.slotCount;
+        if (first + width > limit) {
+          this.addError(
+            bit || width === 1
+              ? `${locVar.address} out of range: the %${p.area} area is ${limit} bytes`
+              : `${locVar.address} out of range: ${shape.slotCount > 1 ? `${shape.slotCount} x ${shape.elementTypeName}` : shape.elementTypeName} takes ${width} bytes, the %${p.area} area ${limit}`,
+            decl.sourceSpan.startLine,
+            decl.sourceSpan.startCol,
+            decl.sourceSpan.file,
+          );
+        }
       }
 
       // Rule 3: Validate bit index is 0-7 for bit addresses
@@ -5522,6 +5570,75 @@ export class SemanticAnalyzer {
     }
   }
 
+  /**
+   * CONCAT_DATE, CONCAT_TOD, CONCAT_DT and their long forms (IEC 61131-3
+   * Table 36): a constant part outside its range (a month 13, a minute 60,
+   * 30 February) is an error, as a result outside the range of its type is.
+   * A program that makes the IDE's own code reports this there.
+   */
+  private checkConcatTimeParts(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    args: FunctionCallExpression["arguments"],
+  ): void {
+    const date = ["YEAR", "MONTH", "DAY"];
+    const tod = ["HOUR", "MINUTE", "SECOND", "MILLISECOND"];
+    const parts: Record<string, string[]> = {
+      CONCAT_DATE: date,
+      CONCAT_TOD: tod,
+      CONCAT_LTOD: tod,
+      CONCAT_DT: [...date, ...tod],
+      CONCAT_LDT: [...date, ...tod],
+    };
+    const names = parts[nameUpper];
+    if (names === undefined) return;
+    const limits: Record<string, [number, number]> = {
+      MONTH: [1, 12],
+      DAY: [1, 31],
+      HOUR: [0, 23],
+      MINUTE: [0, 59],
+      SECOND: [0, 59],
+      MILLISECOND: [0, 999],
+    };
+    const value = new Map<string, number>();
+    names.forEach((name, i) => {
+      const arg =
+        args.find((a) => a.name?.toUpperCase() === name) ??
+        (args[i]?.name === undefined ? args[i] : undefined);
+      const v = evalConstantInteger(arg?.value);
+      if (arg === undefined || v === undefined) return;
+      value.set(name, v);
+      const range = limits[name];
+      if (range !== undefined && (v < range[0] || v > range[1])) {
+        this.addError(
+          `${nameUpper}: ${name} ${v} is outside ${range[0]}..${range[1]}`,
+          arg.sourceSpan.startLine,
+          arg.sourceSpan.startCol,
+          arg.sourceSpan.file,
+        );
+      }
+    });
+    // a constant date has its month's days: 30 February is not one
+    const y = value.get("YEAR");
+    const m = value.get("MONTH");
+    const d = value.get("DAY");
+    if (names[0] !== "YEAR" || d === undefined) return;
+    const last =
+      y !== undefined && m !== undefined && m >= 1 && m <= 12
+        ? new Date(Date.UTC(y, m, 0)).getUTCDate()
+        : 31;
+    if (d > last && d <= 31) {
+      const arg =
+        args.find((a) => a.name?.toUpperCase() === "DAY") ?? args[2] ?? expr;
+      this.addError(
+        `${nameUpper}: DAY ${d} is outside 1..${last} in month ${m} of ${y}`,
+        arg.sourceSpan.startLine,
+        arg.sourceSpan.startCol,
+        arg.sourceSpan.file,
+      );
+    }
+  }
+
   private checkStdFunctionArgs(expr: FunctionCallExpression): void {
     const nameUpper = expr.functionName.toUpperCase();
     const userArgs = stripEnEno(expr.arguments);
@@ -5576,6 +5693,9 @@ export class SemanticAnalyzer {
         this.checkRequiredFunctionInputs(expr, sym, userArgs);
       }
     }
+
+    if (desc !== undefined && this.rules.externalCodegen !== true)
+      this.checkConcatTimeParts(expr, nameUpper, userArgs);
 
     // Additional ADR / REF_LINK constraint: argument must be an l-value
     // (you can only take the address of / a reference to a variable).
@@ -7052,9 +7172,14 @@ export class SemanticAnalyzer {
 
     let noun: string | null = null;
     if (sym.kind === "functionBlock") noun = "function block";
-    // a program's values by its name (CODESYS, TwinCAT: `x := Prg.out`), given
-    // by an external code generator
-    else if (sym.kind === "program" && !this.rules.externalCodegen)
+    // a program's values by its name (CODESYS, TwinCAT: `x := Prg.out`) are
+    // the one set of values the program has; IEC 61131-3 has no such access, so
+    // only with the codesys option (or an external code generator, as before)
+    else if (
+      sym.kind === "program" &&
+      !this.rules.codesys &&
+      !this.rules.externalCodegen
+    )
       noun = "program";
     // Enum TYPEs intentionally allow `EnumType.Member` qualified
     // access — that's how the language disambiguates a member

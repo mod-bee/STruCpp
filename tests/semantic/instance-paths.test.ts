@@ -258,8 +258,8 @@ RESOURCE Res0 ON PLC
   PROGRAM instance0 WITH t : Main;
 END_RESOURCE
 RESOURCE Res1 ON PLC
-  TASK t(INTERVAL := T#20ms, PRIORITY := 1);
-  PROGRAM instance0 WITH t : Main;
+  TASK t1(INTERVAL := T#20ms, PRIORITY := 1);
+  PROGRAM instance0 WITH t1 : Main;
 END_RESOURCE
 END_CONFIGURATION
 `;
@@ -293,17 +293,26 @@ END_CONFIGURATION
     expect(
       messages(DECLS + unmarked("x := instance0.Main.Speed;") + CONFIG),
     ).toEqual(["Undeclared variable 'INSTANCE0'"]);
-    expect(messages(DECLS + unmarked("x := Main.Speed;") + CONFIG)).toEqual([
-      "Cannot access members of program 'MAIN' directly — declare a variable of type 'MAIN' first.",
-    ]);
     expect(messages(DECLS + unmarked("x := gCount;") + CONFIG)).toEqual([
       "Undeclared variable 'GCOUNT'",
     ]);
   });
 
-  it("keeps the program-type error in a marked POU", () => {
-    expect(messages(DECLS + screen("x := Main.Speed;") + CONFIG)).toEqual([
-      "Cannot access members of program 'MAIN' directly — declare a variable of type 'MAIN' first.",
+  it("reads a program by its name: the one instance a task runs (CODESYS)", () => {
+    const unmarked = (body: string): string =>
+      `FUNCTION_BLOCK Plain VAR x : INT; END_VAR ${body} END_FUNCTION_BLOCK`;
+    const codesys = { codesys: true };
+    expect(messages(DECLS + unmarked("x := Main.Speed;") + CONFIG, codesys)).toEqual([]);
+    expect(messages(DECLS + screen("x := Main.Speed;") + CONFIG, codesys)).toEqual([]);
+    // IEC 61131-3 has no such access: without the codesys option it is refused, as before
+    expect(messages(DECLS + unmarked("x := Main.Speed;") + CONFIG)).not.toEqual([]);
+    // two instances: the name alone does not say which
+    const twice = CONFIG.replace(
+      "PROGRAM mix0 WITH t : Mixer;",
+      "PROGRAM mix0 WITH t : Mixer; PROGRAM other0 WITH t : Main;",
+    );
+    expect(messages(DECLS + unmarked("x := Main.Speed;") + twice, codesys)).toEqual([
+      "program MAIN runs as INSTANCE0, OTHER0: its name alone does not say which of them a call or MAIN.x means",
     ]);
   });
 

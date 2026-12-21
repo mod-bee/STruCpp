@@ -438,9 +438,9 @@ END_PROGRAM
     expect(errors("r := A2[2];").join()).toMatch(/Cannot assign/);
   });
 
-  it("is refused by the C++ code generator", () => {
-    expect(errorsFor(src("s := SUM(A2[2]);")).join()).toMatch(
-      /names a row of it .* the C\+\+ code generator does not support/,
-    );
+  it("is taken by the C++ code generator too (a view of the row, iec_array.hpp)", () => {
+    expect(
+      errorsFor(src("s := SUM(A2[2]); row := A2[3]; A2[4] := row; s := A2[2][1];")),
+    ).toEqual([]);
   });
 });

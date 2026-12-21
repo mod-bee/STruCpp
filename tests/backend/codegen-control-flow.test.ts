@@ -371,7 +371,14 @@ describe("Phase 3.2: FOR Statement Code Generation", () => {
       END_PROGRAM
     `);
     expect(result.success).toBe(true);
-    expect(result.cppCode).toContain("for (I = 1; I <= 10; I++) {");
+    // the final value and the step evaluated once; the test on the next value
+    // in 64 bits (IEC 61131-3 7.3.3.4.2), see IEC_FOR
+    expect(result.cppCode).toContain(
+      "::strucpp::IEC_FOR<decltype(I)> __strucpp_for_0(10, 1, false);",
+    );
+    expect(result.cppCode).toContain(
+      "for (I = __strucpp_for_0_from; __strucpp_for_0.test(I); __strucpp_for_0.step(I)) {",
+    );
     expect(result.cppCode).toContain("SUM = SUM + I;");
   });
 
@@ -385,7 +392,9 @@ describe("Phase 3.2: FOR Statement Code Generation", () => {
       END_PROGRAM
     `);
     expect(result.success).toBe(true);
-    expect(result.cppCode).toContain("for (I = 1; I <= 10; I += 2) {");
+    expect(result.cppCode).toContain(
+      "::strucpp::IEC_FOR<decltype(I)> __strucpp_for_0(10, 2, false);",
+    );
   });
 
   it("should generate descending FOR loop with negative step", () => {
@@ -398,7 +407,9 @@ describe("Phase 3.2: FOR Statement Code Generation", () => {
       END_PROGRAM
     `);
     expect(result.success).toBe(true);
-    expect(result.cppCode).toContain("for (I = 10; I >= 1; I += -1) {");
+    expect(result.cppCode).toContain(
+      "const auto __strucpp_for_0_from = iec_unwrap(10); ::strucpp::IEC_FOR<decltype(I)> __strucpp_for_0(1, -1, false);",
+    );
   });
 
   it("should generate FOR loop with expression bounds", () => {
@@ -411,7 +422,10 @@ describe("Phase 3.2: FOR Statement Code Generation", () => {
       END_PROGRAM
     `);
     expect(result.success).toBe(true);
-    expect(result.cppCode).toContain("for (I = 0; I <= N; I++) {");
+    // a final value that is not a literal is a value of I's type first
+    expect(result.cppCode).toContain(
+      "::strucpp::IEC_FOR<decltype(I)> __strucpp_for_0(N, 1, true);",
+    );
   });
 });
 
@@ -509,7 +523,9 @@ describe("Phase 3.2: EXIT Statement Code Generation", () => {
       END_PROGRAM
     `);
     expect(result.success).toBe(true);
-    expect(result.cppCode).toContain("for (I = 1; I <= 100; I++) {");
+    expect(result.cppCode).toContain(
+      "::strucpp::IEC_FOR<decltype(I)> __strucpp_for_0(100, 1, false);",
+    );
     expect(result.cppCode).toContain("if (SUM > 50) {");
     expect(result.cppCode).toContain("goto __strucpp_loop_exit_0;");
     expect(result.cppCode).toContain("__strucpp_loop_exit_0: ;");
@@ -615,8 +631,12 @@ describe("Phase 3.2: Complex Control Flow", () => {
       END_PROGRAM
     `);
     expect(result.success).toBe(true);
-    expect(result.cppCode).toContain("for (I = 0; I <= 9; I++) {");
-    expect(result.cppCode).toContain("for (J = 0; J <= 9; J++) {");
+    expect(result.cppCode).toContain(
+      "for (I = __strucpp_for_0_from; __strucpp_for_0.test(I); __strucpp_for_0.step(I)) {",
+    );
+    expect(result.cppCode).toContain(
+      "for (J = __strucpp_for_1_from; __strucpp_for_1.test(J); __strucpp_for_1.step(J)) {",
+    );
     expect(result.cppCode).toContain("if (I == J) {");
     expect(result.cppCode).toContain("FOUND = true;");
     // EXIT in the inner FOR breaks only the inner loop. Inner loop's label

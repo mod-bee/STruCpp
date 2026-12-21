@@ -38,6 +38,11 @@ import { TestCodeGenerator } from "./test-codegen.js";
 import { TypeCodeGenerator } from "./type-codegen.js";
 import type { StlibArchive } from "../library/library-manifest.js";
 import { GENERATED_TU_MACRO } from "./codegen.js";
+import {
+  globalsNamedAsRuntimeFunctions,
+  renameReservedNames,
+  reservedStNames,
+} from "./reserved-names.js";
 
 /**
  * Information about a POU (Program Organization Unit) from compilation.
@@ -366,7 +371,16 @@ export function generateTestMain(
   lines.push("}");
   lines.push("");
 
-  return lines.join("\n");
+  // the program's names as compile() wrote them (reserved-names.ts)
+  return renameReservedNames(
+    lines.join("\n"),
+    reservedStNames(
+      options.ast,
+      options.libraryArchives?.map((a) => a.manifest),
+      testFiles,
+    ),
+    globalsNamedAsRuntimeFunctions(options.ast),
+  );
 }
 
 /**

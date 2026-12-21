@@ -242,8 +242,13 @@ describe("Phase 2.1 - Project Structure Tests", () => {
       `;
       const result = compile(source);
       expect(result.success).toBe(true);
-      // Should have a warning about no task assignment
-      expect(result.warnings.length).toBeGreaterThan(0);
+      // a program without a task runs freewheeling (as ModBee and CODESYS
+      // have it): in the task FREEWHEELING, without a warning
+      const tasks = result.projectModel!.configurations[0]!.resources[0]!.tasks;
+      expect(tasks.map((t) => [t.name, t.kind])).toEqual([
+        ["DEFAULTTASK", "cyclic"],
+        ["FREEWHEELING", "freewheeling"],
+      ]);
     });
   });
 

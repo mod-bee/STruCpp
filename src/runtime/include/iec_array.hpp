@@ -57,6 +57,9 @@ struct ArrayBounds {
 // Single-dimensional array
 // T is stored directly — caller controls wrapping (IECVar<INT_t> for elementary,
 // bare StructName for composites whose fields already contain IECVar leaves).
+template<typename T> class ArrayView1D;
+template<typename T> class ArrayView2D;
+
 template<typename T, typename Bounds>
 class IEC_ARRAY_1D {
 public:
@@ -67,7 +70,15 @@ public:
 
 private:
     strucpp_detail::FixedArray<T, size> data_;
-    
+
+public:
+    // `row := A2[3]`: the elements of a row of a larger array (IEC 61131-3
+    // 6.5.3); the type check has made its bounds these.
+    IEC_ARRAY_1D& operator=(const ArrayView1D<T>& row);
+    IEC_ARRAY_1D(const IEC_ARRAY_1D&) = default;
+    IEC_ARRAY_1D& operator=(const IEC_ARRAY_1D&) = default;
+
+private:
     // Convert IEC 1-based index to 0-based internal index
     static constexpr size_t to_internal_index(int64_t index) noexcept {
         return static_cast<size_t>(index - Bounds::lower);
@@ -209,6 +220,14 @@ private:
 public:
     constexpr IEC_ARRAY_2D() noexcept : data_{} {}
 
+    /** LOWER_BOUND and UPPER_BOUND (IEC 61131-3 Table 15) of dimension `dim`. */
+    static constexpr int64_t lower_bound(int dim) noexcept {
+        return dim == 2 ? Bounds2::lower : Bounds1::lower;
+    }
+    static constexpr int64_t upper_bound(int dim) noexcept {
+        return dim == 2 ? Bounds2::upper : Bounds1::upper;
+    }
+
     // Flat (row-major) initializer-list constructor — mirrors IEC_ARRAY_1D.
     // ST aggregate inits for a 2D array (e.g. `ARRAY[1..20,0..1] OF REAL := [..]`)
     // codegen to a flat brace list; fill row-major, ignoring any overflow.
@@ -278,6 +297,12 @@ public:
         return data_[to_linear_index(i, j)];
     }
     
+    // A row (IEC 61131-3 6.5.3: fewer subscripts than dimensions, `A2[2]` of
+    // ARRAY [1..20, -2..2] is an ARRAY [-2..2]): a view of its elements, which
+    // lie together. The index is checked as any subscript is.
+    ArrayView1D<var_type> at(int64_t i);
+    ArrayView1D<const var_type> at(int64_t i) const;
+
     // Size information
     static constexpr size_t dim1_size() noexcept { return rows; }
     static constexpr size_t dim2_size() noexcept { return cols; }
@@ -347,6 +372,14 @@ private:
     
 public:
     constexpr IEC_ARRAY_3D() noexcept : data_{} {}
+
+    /** LOWER_BOUND and UPPER_BOUND (IEC 61131-3 Table 15) of dimension `dim`. */
+    static constexpr int64_t lower_bound(int dim) noexcept {
+        return dim == 3 ? Bounds3::lower : dim == 2 ? Bounds2::lower : Bounds1::lower;
+    }
+    static constexpr int64_t upper_bound(int dim) noexcept {
+        return dim == 3 ? Bounds3::upper : dim == 2 ? Bounds2::upper : Bounds1::upper;
+    }
 
     // Flat (row-major) initializer-list constructor — mirrors IEC_ARRAY_1D/2D.
     // ST aggregate inits for a 3D array codegen to a flat brace list; fill
@@ -423,6 +456,11 @@ public:
         }
         return data_[to_linear_index(i, j, k)];
     }
+
+    // A row: one subscript names an array of the last two dimensions, two
+    // subscripts one of the last (IEC 61131-3 6.5.3).
+    ArrayView2D<var_type> at(int64_t i);
+    ArrayView1D<var_type> at(int64_t i, int64_t j);
 
     // Size information
     static constexpr size_t size1() noexcept { return dim1; }
@@ -523,6 +561,25 @@ public:
         , lower_(Bounds::lower)
         , upper_(Bounds::upper) {}
 
+    // A run of elements with these bounds: a row of a larger array.
+    ArrayView1D(T* data, int64_t lower, int64_t upper) noexcept
+        : data_(data), lower_(lower), upper_(upper) {}
+
+    ArrayView1D(const ArrayView1D&) = default;
+    // A named view (an FB's VAR_IN_OUT member) is bound to another array.
+    ArrayView1D& operator=(const ArrayView1D&) & = default;
+    // A row, `A2[4] := A3[1, 2]`, takes the other's elements.
+    ArrayView1D& operator=(const ArrayView1D& o) && {
+        for (int64_t i = 0; i < length() && i < o.length(); ++i) data_[i] = o.data_[i];
+        return *this;
+    }
+    // `A2[4] := row`: a row takes the elements of an array of its type.
+    template<typename Bounds>
+    ArrayView1D& operator=(const IEC_ARRAY_1D<T, Bounds>& arr) && {
+        for (int64_t i = 0; i < length() && i < static_cast<int64_t>(Bounds::size); ++i) data_[i] = arr.data()[i];
+        return *this;
+    }
+
     T& operator[](int64_t index) noexcept {
         return data_[index - lower_];
     }
@@ -586,6 +643,23 @@ public:
         , lower2_(Bounds2::lower), upper2_(Bounds2::upper)
         , dim2_(Bounds2::upper - Bounds2::lower + 1) {}
 
+    // A block of rows with these bounds: a row of a three-dimensional array.
+    ArrayView2D(T* data, int64_t lower1, int64_t upper1, int64_t lower2, int64_t upper2) noexcept
+        : data_(data), lower1_(lower1), upper1_(upper1)
+        , lower2_(lower2), upper2_(upper2), dim2_(upper2 - lower2 + 1) {}
+
+    // A row, as IEC_ARRAY_2D::at(i).
+    ArrayView1D<T> at(int64_t i) {
+        if (i < lower1_ || i > upper1_) {
+#if STRUCPP_HAS_EXCEPTIONS
+            throw std::out_of_range("Array index out of bounds");
+#else
+            iec_runtime_fault(IecFault::ArrayBounds);
+#endif
+        }
+        return ArrayView1D<T>(data_ + (i - lower1_) * dim2_, lower2_, upper2_);
+    }
+
     T& operator()(int64_t i, int64_t j) noexcept {
         return data_[(i - lower1_) * dim2_ + (j - lower2_)];
     }
@@ -626,6 +700,63 @@ public:
         for (int64_t i = 0; i < n; ++i) data_[i] = v;
     }
 };
+
+template<typename T, typename Bounds>
+IEC_ARRAY_1D<T, Bounds>& IEC_ARRAY_1D<T, Bounds>::operator=(const ArrayView1D<T>& row) {
+    for (int64_t i = 0; i < static_cast<int64_t>(size) && i < row.length(); ++i) data_[i] = row[row.lower_bound() + i];
+    return *this;
+}
+
+// Rows of the fixed arrays (declared in the classes above, defined here, where the views are complete).
+template<typename T, typename Bounds1, typename Bounds2>
+ArrayView1D<T> IEC_ARRAY_2D<T, Bounds1, Bounds2>::at(int64_t i) {
+    if (!Bounds1::in_bounds(i)) {
+#if STRUCPP_HAS_EXCEPTIONS
+        throw std::out_of_range("Array index out of bounds");
+#else
+        iec_runtime_fault(IecFault::ArrayBounds);
+#endif
+    }
+    return ArrayView1D<T>(data_.data() + (i - Bounds1::lower) * cols, Bounds2::lower, Bounds2::upper);
+}
+
+template<typename T, typename Bounds1, typename Bounds2>
+ArrayView1D<const T> IEC_ARRAY_2D<T, Bounds1, Bounds2>::at(int64_t i) const {
+    if (!Bounds1::in_bounds(i)) {
+#if STRUCPP_HAS_EXCEPTIONS
+        throw std::out_of_range("Array index out of bounds");
+#else
+        iec_runtime_fault(IecFault::ArrayBounds);
+#endif
+    }
+    return ArrayView1D<const T>(data_.data() + (i - Bounds1::lower) * cols, Bounds2::lower, Bounds2::upper);
+}
+
+template<typename T, typename Bounds1, typename Bounds2, typename Bounds3>
+ArrayView2D<T> IEC_ARRAY_3D<T, Bounds1, Bounds2, Bounds3>::at(int64_t i) {
+    if (!Bounds1::in_bounds(i)) {
+#if STRUCPP_HAS_EXCEPTIONS
+        throw std::out_of_range("Array index out of bounds");
+#else
+        iec_runtime_fault(IecFault::ArrayBounds);
+#endif
+    }
+    return ArrayView2D<T>(data_.data() + (i - Bounds1::lower) * dim2 * dim3,
+                          Bounds2::lower, Bounds2::upper, Bounds3::lower, Bounds3::upper);
+}
+
+template<typename T, typename Bounds1, typename Bounds2, typename Bounds3>
+ArrayView1D<T> IEC_ARRAY_3D<T, Bounds1, Bounds2, Bounds3>::at(int64_t i, int64_t j) {
+    if (!Bounds1::in_bounds(i) || !Bounds2::in_bounds(j)) {
+#if STRUCPP_HAS_EXCEPTIONS
+        throw std::out_of_range("Array index out of bounds");
+#else
+        iec_runtime_fault(IecFault::ArrayBounds);
+#endif
+    }
+    return ArrayView1D<T>(data_.data() + ((i - Bounds1::lower) * dim2 + (j - Bounds2::lower)) * dim3,
+                          Bounds3::lower, Bounds3::upper);
+}
 
 /**
  * `SIZEOF` on a variable-length array parameter — the data, not the view.

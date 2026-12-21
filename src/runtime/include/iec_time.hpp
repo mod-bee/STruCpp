@@ -92,14 +92,31 @@ inline IEC_TIME SUB_TIME(IEC_TIME a, IEC_TIME b) noexcept {
     return IEC_TIME(iec_unwrap(a) - iec_unwrap(b));
 }
 
+// A duration times or divided by a number: in 64-bit integers for an integer,
+// in double for a REAL or LREAL, the result toward zero (IEC 61131-3 Table 35 10, 11).
+namespace detail {
+template<typename S>
+inline TIME_t iec_time_scale(TIME_t t, S s, bool mul, std::true_type /*real*/) noexcept {
+    const double r = mul ? static_cast<double>(t) * static_cast<double>(s)
+                         : static_cast<double>(t) / static_cast<double>(s);
+    return static_cast<TIME_t>(r);
+}
+template<typename S>
+inline TIME_t iec_time_scale(TIME_t t, S s, bool mul, std::false_type) noexcept {
+    return mul ? t * static_cast<TIME_t>(s) : t / static_cast<TIME_t>(s);
+}
+}  // namespace detail
+
 template<typename S>
 inline IEC_TIME MUL_TIME(IEC_TIME t, S scalar) noexcept {
-    return IEC_TIME(static_cast<TIME_t>(iec_unwrap(t) * scalar));
+    const auto s = iec_unwrap(scalar);
+    return IEC_TIME(detail::iec_time_scale(iec_unwrap(t), s, true, std::is_floating_point<decltype(s)>{}));
 }
 
 template<typename S>
 inline IEC_TIME DIV_TIME(IEC_TIME t, S scalar) noexcept {
-    return IEC_TIME(static_cast<TIME_t>(iec_unwrap(t) / scalar));
+    const auto s = iec_unwrap(scalar);
+    return IEC_TIME(detail::iec_time_scale(iec_unwrap(t), s, false, std::is_floating_point<decltype(s)>{}));
 }
 
 // DIVTIME(a, b) returns the integer count of `b`-durations that fit in `a`

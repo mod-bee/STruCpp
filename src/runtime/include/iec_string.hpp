@@ -562,6 +562,11 @@ public:
         return (STRUCPP_FORCED(forced_) ? forced_value_ : value_)[index];
     }
 
+    /** s[i] of the variable: its byte i, counted from 0 (CODESYS); 0 past the text. */
+    uint8_t at(size_t index) const noexcept {
+        return static_cast<uint8_t>((*this)[index]);
+    }
+
     /**
      * Pointer to the character storage — the counterpart of
      * `IECVar::raw_ptr()`. NUL-terminated, `capacity() + 1` bytes. A caller
