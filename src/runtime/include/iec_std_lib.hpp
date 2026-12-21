@@ -100,6 +100,11 @@ struct ProgramBase {
     /** Execute one cycle of the program */
     virtual void run() = 0;
 
+    /** One run of a program another POU calls by name (CODESYS, TwinCAT:
+     *  `Prg(in := 1, out => x)`), as a block's call is written. Not virtual:
+     *  the vtable stays as the runtimes mirror it. */
+    void operator()() { run(); }
+
     // RESERVED vtable slots 2 and 3, formerly the per-program retain
     // descriptor table. Retained leaves now live in one project-wide
     // `retain_vars[]` addressed by debug-table (arr, elem) — see
@@ -933,9 +938,36 @@ inline double iec_round_half_even(T value) noexcept {
  * Helper: round-then-cast for REAL→integer conversions per IEC 61131-3
  */
 namespace detail {
+/** A whole double as int64, saturating at the ends of the range; NaN gives 0. */
+inline int64_t iec_saturate_i64(double d) noexcept {
+    if (d != d) return 0;
+    if (d >= 9223372036854775807.0) return INT64_MAX;
+    if (d <= -9223372036854775808.0) return INT64_MIN;
+    return static_cast<int64_t>(d);
+}
+/** A whole double as the 64 bits of an integer: through the unsigned range from
+ *  2^63 up (IEC 61131-3 6.6.2.5.3), as int64 below, saturating either way. */
+inline uint64_t iec_whole_to_bits64(double d, bool to_unsigned) noexcept {
+    if (to_unsigned && d >= 9223372036854775808.0) {
+        return static_cast<uint64_t>(iec_saturate_i64(d - 9223372036854775808.0)) ^ (uint64_t(1) << 63);
+    }
+    return static_cast<uint64_t>(iec_saturate_i64(d));
+}
+/** REAL/LREAL to an integer: nearest, ties to even, as int64 (saturating;
+ *  ULINT through the unsigned range), then the target's low bits. To BOOL:
+ *  TRUE when not 0. */
+template<typename ToVal, typename FromVal>
+inline ToVal iec_float_to_int(FromVal value, std::true_type /*bool*/) noexcept {
+    return static_cast<double>(value) != 0.0;
+}
+template<typename ToVal, typename FromVal>
+inline ToVal iec_float_to_int(FromVal value, std::false_type) noexcept {
+    return static_cast<ToVal>(iec_whole_to_bits64(
+        iec_round_half_even(value), std::is_unsigned<ToVal>::value && sizeof(ToVal) == 8));
+}
 template<typename ToVal, typename FromVal>
 inline ToVal iec_convert_value_impl(FromVal value, std::true_type /*round*/) noexcept {
-    return static_cast<ToVal>(iec_round_half_even(value));
+    return iec_float_to_int<ToVal>(value, std::is_same<ToVal, bool>{});
 }
 template<typename ToVal, typename FromVal>
 inline ToVal iec_convert_value_impl(FromVal value, std::false_type) noexcept {
@@ -959,6 +991,10 @@ template<typename T>
 inline auto iec_convert_source(const T& v) noexcept
     -> std::enable_if_t<!std::is_enum<T>::value, decltype(iec_unwrap(v))> {
     return iec_unwrap(v);
+}
+// A CHAR is a code from 0 to 255, whatever the signedness of C++'s char.
+inline unsigned char iec_convert_source(const IECVar<char>& v) noexcept {
+    return static_cast<unsigned char>(iec_unwrap(v));
 }
 template<typename E>
 inline auto iec_convert_source(E v) noexcept
@@ -1178,24 +1214,45 @@ inline IEC_DT TO_DT(const char* s) noexcept { return IEC_DT(iec_strparse::parse_
 // String / Wide String Conversion
 // =============================================================================
 //
-// STRING ↔ WSTRING per IEC 61131-3 §6.5.4.6: codepoint-by-codepoint
-// transcoding. Anything outside the BMP would require surrogate
-// handling that the runtime does not implement; OpenPLC programs in
-// practice deal in 7-bit ASCII or simple Latin-1, so a lossy narrow
-// (truncate the high byte) is documented behaviour rather than a
-// surprise. Callers that need full Unicode round-tripping should keep
-// data in WSTRING throughout.
+// STRING <-> WSTRING: a STRING's characters are Windows-1252, a WSTRING's
+// UTF-16 code units. Bytes 0x80..0x9F that Windows-1252 gives a character
+// become that character; a code unit STRING has no character for becomes '?'.
+
+namespace detail {
+/** The characters of Windows-1252's bytes 0x80..0x9F; 0 for the five it leaves out. */
+inline char16_t iec_cp1252_high(unsigned b) noexcept {
+    static const char16_t high[32] = {
+        0x20AC, 0, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,
+        0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017D, 0,
+        0, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014,
+        0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0, 0x017E, 0x0178};
+    return high[b - 0x80];
+}
+}  // namespace detail
+
+/** A STRING's character (Windows-1252) as UTF-16. */
+inline char16_t iec_char_widen(unsigned char b) noexcept {
+    if (b < 0x80 || b >= 0xA0) return b;
+    const char16_t c = detail::iec_cp1252_high(b);
+    return c != 0 ? c : static_cast<char16_t>(b);
+}
+
+/** A UTF-16 code unit as a STRING's character (Windows-1252), '?' where it has none. */
+inline unsigned char iec_char_narrow(char16_t c) noexcept {
+    if (c < 0x80 || (c >= 0xA0 && c <= 0xFF)) return static_cast<unsigned char>(c);
+    if (c < 0xA0) return detail::iec_cp1252_high(c) != 0 ? '?' : static_cast<unsigned char>(c);
+    for (unsigned b = 0x80; b < 0xA0; ++b) {
+        if (detail::iec_cp1252_high(b) == c) return static_cast<unsigned char>(b);
+    }
+    return '?';
+}
 
 template<size_t SrcLen>
 inline IECWString<SrcLen> STRING_TO_WSTRING(const IECString<SrcLen>& src) noexcept {
     IECWString<SrcLen> result;
     const size_t n = src.length();
     for (size_t i = 0; i < n; ++i) {
-        // Treat each STRING byte as a codepoint in the U+0000–U+00FF
-        // range. Multi-byte UTF-8 sequences pass through byte-for-byte
-        // and end up as Latin-1 — wrong for non-ASCII, but the IEC
-        // standard doesn't define UTF-8/UTF-16 transcoding either.
-        result.append(static_cast<char16_t>(static_cast<unsigned char>(src[i])));
+        result.append(iec_char_widen(static_cast<unsigned char>(src[i])));
     }
     return result;
 }
@@ -1211,10 +1268,7 @@ inline IECString<SrcLen> WSTRING_TO_STRING(const IECWString<SrcLen>& src) noexce
     IECString<SrcLen> result;
     const size_t n = src.length();
     for (size_t i = 0; i < n; ++i) {
-        // Truncate to the low byte. Codepoints > U+00FF lose
-        // information; surrogate pairs (rare in IEC programs) collapse
-        // to garbage. Document as "ASCII / Latin-1 only" round-trip.
-        result.append(static_cast<char>(src[i] & 0xFF));
+        result.append(static_cast<char>(iec_char_narrow(src[i])));
     }
     return result;
 }
@@ -1222,6 +1276,16 @@ inline IECString<SrcLen> WSTRING_TO_STRING(const IECWString<SrcLen>& src) noexce
 template<size_t SrcLen>
 inline IECString<SrcLen> WSTRING_TO_STRING(const IECWStringVar<SrcLen>& src) noexcept {
     return WSTRING_TO_STRING(iec_unwrap(src));
+}
+
+/** A STRING or WSTRING literal's text (a literal lowers to a C++ string literal). */
+template<size_t K>
+inline IECWString<254> STRING_TO_WSTRING(const char (&src)[K]) noexcept {
+    return STRING_TO_WSTRING(IECString<254>(src));
+}
+template<size_t K>
+inline IECString<254> WSTRING_TO_STRING(const char16_t (&src)[K]) noexcept {
+    return WSTRING_TO_STRING(IECWString<254>(src));
 }
 
 // `*_TO_*` resolution in the frontend collapses STRING_TO_WSTRING /
@@ -1292,6 +1356,65 @@ inline IECString<254> TO_STRING(const IEC_ENUM_Value<E>& v) noexcept {
 template<typename E, std::enable_if_t<std::is_enum<E>::value, int> = 0>
 inline IECString<254> TO_STRING(E v) noexcept {
     return iec_enum_to_string(v);
+}
+
+// =============================================================================
+// CHAR and WCHAR (IEC 61131-3 Table 22, Table 27)
+// =============================================================================
+// A CHAR is a STRING's character (Windows-1252), a WCHAR a WSTRING's (UTF-16).
+// Of a number or a bit string: its low 8 (16) bits; of a STRING (WSTRING):
+// its first character, 0 for an empty one; CHAR <-> WCHAR maps the character
+// sets, as STRING_TO_WSTRING does.
+
+template<typename T,
+         std::enable_if_t<std::is_arithmetic<decltype(detail::iec_convert_source(std::declval<const T&>()))>::value, int> = 0>
+inline IEC_CHAR TO_CHAR(const T& v) noexcept {
+    return IEC_CHAR(static_cast<CHAR_t>(iec_convert_value<uint8_t>(detail::iec_convert_source(v))));
+}
+template<typename T,
+         std::enable_if_t<std::is_arithmetic<decltype(detail::iec_convert_source(std::declval<const T&>()))>::value, int> = 0>
+inline IEC_WCHAR TO_WCHAR(const T& v) noexcept {
+    return IEC_WCHAR(static_cast<WCHAR_t>(iec_convert_value<uint16_t>(detail::iec_convert_source(v))));
+}
+inline IEC_CHAR TO_CHAR(const IECVar<char16_t>& c) noexcept {
+    return IEC_CHAR(static_cast<CHAR_t>(iec_char_narrow(iec_unwrap(c))));
+}
+inline IEC_WCHAR TO_WCHAR(const IECVar<char>& c) noexcept {
+    return IEC_WCHAR(iec_char_widen(static_cast<unsigned char>(iec_unwrap(c))));
+}
+template<typename S, enable_if_string_args<S> = 0>
+inline IEC_CHAR TO_CHAR(const S& s) noexcept {
+    return IEC_CHAR(iec_as_string(s)[0]);
+}
+template<typename S, std::enable_if_t<iec_wstring_arg_t<S>::value, int> = 0>
+inline IEC_WCHAR TO_WCHAR(const S& s) noexcept {
+    return IEC_WCHAR(iec_as_wstring(s)[0]);
+}
+
+/** CHAR_TO_STRING, WCHAR_TO_WSTRING: a string of the one character. */
+inline IECString<254> TO_STRING(const IECVar<char>& c) noexcept {
+    IECString<254> r;
+    r.append(iec_unwrap(c));
+    return r;
+}
+inline IECWString<254> TO_WSTRING(const IECVar<char16_t>& c) noexcept {
+    IECWString<254> r;
+    r.append(iec_unwrap(c));
+    return r;
+}
+
+/** BOOL as text, for a C++ bool (a literal) as for a BOOL variable. */
+inline IECString<254> TO_STRING(bool v) noexcept {
+    return IECString<254>(v ? "TRUE" : "FALSE");
+}
+
+/** A signed integer's bits as the unsigned integer of its width: a signed
+ *  number into a wider bit string fills the rightmost bytes, the others zero
+ *  (IEC 61131-3 6.6.2.5.5). */
+template<typename T>
+inline auto iec_zero_extend(const T& v) noexcept
+    -> std::make_unsigned_t<decltype(iec_unwrap(v))> {
+    return static_cast<std::make_unsigned_t<decltype(iec_unwrap(v))>>(iec_unwrap(v));
 }
 
 // =============================================================================
@@ -1443,6 +1566,230 @@ inline IEC_LWORD TO_LWORD(const IECWStringVar<N>& s) noexcept {
 }
 
 // =============================================================================
+// Typed truncation and BCD (IEC 61131-3 Table 22, 2b to 4)
+// =============================================================================
+
+/** REAL_TRUNC_INT, TRUNC_INT ...: toward zero, as int64 (saturating; ULINT
+ *  through the unsigned range), then the target's low bits. NaN gives 0. */
+template<typename To, typename T>
+inline To iec_trunc_to(const T& v) noexcept {
+    using V = typename To::value_type;
+    const double d = std::trunc(static_cast<double>(iec_unwrap(v)));
+    return To(static_cast<V>(detail::iec_whole_to_bits64(d, std::is_unsigned<V>::value && sizeof(V) == 8)));
+}
+
+/** The bits of a value as an unsigned 64-bit number (a signed one's own bits, zero-extended). */
+template<typename T>
+inline uint64_t iec_bits64(const T& v) noexcept {
+    using V = std::decay_t<decltype(iec_unwrap(v))>;
+    return static_cast<uint64_t>(static_cast<std::make_unsigned_t<V>>(iec_unwrap(v)));
+}
+
+/** Whether the low `digits` 4-bit groups of v are each 0 to 9. */
+inline bool iec_bcd_valid(uint64_t v, int digits) noexcept {
+    const uint64_t mask = digits >= 16 ? ~uint64_t(0) : ((uint64_t(1) << (4 * digits)) - 1);
+    // a group above 9 has bit 3 and bit 2 or bit 1 set
+    return ((v & ((v << 1) | (v << 2))) & (UINT64_C(0x8888888888888888) & mask)) == 0;
+}
+
+/** BCD of `digits` digits to a number; -1 (every bit set) when v is not BCD. */
+inline int64_t iec_bcd_decode(uint64_t v, int digits) noexcept {
+    if (!iec_bcd_valid(v, digits)) return -1;
+    int64_t r = 0, p = 1;
+    for (int i = 0; i < digits; ++i, p *= 10) r += static_cast<int64_t>((v >> (4 * i)) & 15) * p;
+    return r;
+}
+
+/** A number to BCD of `digits` digits; -1 (every bit set) when it is negative
+ *  or has more digits. */
+inline int64_t iec_bcd_encode(int64_t v, int digits) noexcept {
+    int64_t limit = 1;
+    for (int i = 0; i < digits; ++i) limit *= 10;
+    if (v < 0 || v > limit - 1) return -1;
+    uint64_t r = 0;
+    for (int i = 0; i < digits; ++i, v /= 10) r |= static_cast<uint64_t>(v % 10) << (4 * i);
+    return static_cast<int64_t>(r);
+}
+
+/** WORD_BCD_TO_INT, BCD_TO_UINT ...: the BCD of `digits` digits in v, as To. */
+template<typename To, typename T>
+inline To iec_from_bcd(const T& v, int digits) noexcept {
+    return To(static_cast<typename To::value_type>(iec_bcd_decode(iec_bits64(v), digits)));
+}
+
+/** INT_TO_BCD_WORD, TO_BCD_BYTE ...: v as BCD of `digits` digits, as To. */
+template<typename To, typename T>
+inline To iec_to_bcd(const T& v, int digits) noexcept {
+    return To(static_cast<typename To::value_type>(iec_bcd_encode(static_cast<int64_t>(iec_unwrap(v)), digits)));
+}
+
+// =============================================================================
+// Validate functions (IEC 61131-3 Table 39)
+// =============================================================================
+
+/** IS_VALID: FALSE for NaN and for an infinity. */
+template<typename T, enable_if_any_real<T> = 0>
+inline IEC_BOOL IS_VALID(const T& v) noexcept {
+    return IEC_BOOL(std::isfinite(static_cast<double>(iec_unwrap(v))));
+}
+
+/** IS_VALID_BCD: every 4 bits of the bit string 0 to 9. */
+template<typename T>
+inline IEC_BOOL IS_VALID_BCD(const T& v) noexcept {
+    return IEC_BOOL(iec_bcd_valid(iec_bits64(v), static_cast<int>(2 * sizeof(iec_unwrap(v)))));
+}
+
+// =============================================================================
+// Concatenate and split dates and times (IEC 61131-3 Table 36)
+// =============================================================================
+// The parts are numbers of any integer type; DATE counts days, the others
+// nanoseconds. 1970-01-01 was a Thursday.
+
+namespace detail {
+constexpr int64_t iec_ns_per_day = 86400000000000LL;
+inline int64_t iec_tod_ns(int64_t h, int64_t mi, int64_t s, int64_t ms) noexcept {
+    return ((h * 60 + mi) * 60 + s) * 1000000000LL + ms * 1000000LL;
+}
+/** Year, month and day of a number of days since 1970-01-01 (H. Hinnant's civil_from_days). */
+inline void iec_civil_from_days(int64_t z, int64_t& y, int64_t& m, int64_t& d) noexcept {
+    z += 719468;
+    const int64_t era = (z >= 0 ? z : z - 146096) / 146097;
+    const int64_t doe = z - era * 146097;
+    const int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    const int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    const int64_t mp = (5 * doy + 2) / 153;
+    d = doy - (153 * mp + 2) / 5 + 1;
+    m = mp < 10 ? mp + 3 : mp - 9;
+    y = yoe + era * 400 + (m <= 2);
+}
+/** Whole days of nanoseconds since 1970-01-01, rounded down. */
+inline int64_t iec_days_of_ns(int64_t ns) noexcept {
+    return ns / iec_ns_per_day - (ns % iec_ns_per_day < 0 ? 1 : 0);
+}
+template<typename P>
+inline void iec_set_part(P& out, int64_t v) noexcept {
+    out = static_cast<std::decay_t<decltype(iec_unwrap(out))>>(v);
+}
+inline void iec_split_tod(int64_t tod, int64_t& h, int64_t& mi, int64_t& s, int64_t& ms) noexcept {
+    h = tod / 3600000000000LL;
+    mi = (tod / 60000000000LL) % 60;
+    s = (tod / 1000000000LL) % 60;
+    ms = (tod / 1000000LL) % 1000;
+}
+}  // namespace detail
+
+template<typename Y, typename M, typename D>
+inline IEC_DATE CONCAT_DATE(const Y& year, const M& month, const D& day) noexcept {
+    return IEC_DATE(static_cast<DATE_t>(iec_strparse::days_from_civil(
+        static_cast<int64_t>(iec_unwrap(year)), static_cast<int64_t>(iec_unwrap(month)),
+        static_cast<int64_t>(iec_unwrap(day)))));
+}
+
+template<typename H, typename MI, typename S, typename MS>
+inline IEC_TOD CONCAT_TOD(const H& h, const MI& mi, const S& s, const MS& ms) noexcept {
+    return IEC_TOD(static_cast<TOD_t>(detail::iec_tod_ns(
+        static_cast<int64_t>(iec_unwrap(h)), static_cast<int64_t>(iec_unwrap(mi)),
+        static_cast<int64_t>(iec_unwrap(s)), static_cast<int64_t>(iec_unwrap(ms)))));
+}
+
+template<typename H, typename MI, typename S, typename MS>
+inline IEC_LTOD CONCAT_LTOD(const H& h, const MI& mi, const S& s, const MS& ms) noexcept {
+    return IEC_LTOD(static_cast<LTOD_t>(iec_unwrap(CONCAT_TOD(h, mi, s, ms))));
+}
+
+template<typename Y, typename M, typename D, typename H, typename MI, typename S, typename MS>
+inline IEC_DT CONCAT_DT(const Y& year, const M& month, const D& day, const H& h, const MI& mi,
+                        const S& s, const MS& ms) noexcept {
+    return IEC_DT(static_cast<DT_t>(iec_unwrap(CONCAT_DATE(year, month, day)) * detail::iec_ns_per_day +
+                                    iec_unwrap(CONCAT_TOD(h, mi, s, ms))));
+}
+
+template<typename Y, typename M, typename D, typename H, typename MI, typename S, typename MS>
+inline IEC_LDT CONCAT_LDT(const Y& year, const M& month, const D& day, const H& h, const MI& mi,
+                          const S& s, const MS& ms) noexcept {
+    return IEC_LDT(static_cast<LDT_t>(iec_unwrap(CONCAT_DT(year, month, day, h, mi, s, ms))));
+}
+
+inline IEC_LDT CONCAT_DATE_LTOD(IEC_DATE date, IEC_LTOD tod) noexcept {
+    return IEC_LDT(static_cast<LDT_t>(iec_unwrap(date) * detail::iec_ns_per_day + iec_unwrap(tod)));
+}
+
+template<typename Y, typename M, typename D>
+inline IEC_BOOL SPLIT_DATE(IEC_DATE in, Y& year, M& month, D& day) noexcept {
+    int64_t y, m, d;
+    detail::iec_civil_from_days(iec_unwrap(in), y, m, d);
+    detail::iec_set_part(year, y);
+    detail::iec_set_part(month, m);
+    detail::iec_set_part(day, d);
+    return IEC_BOOL(true);
+}
+
+template<typename H, typename MI, typename S, typename MS>
+inline IEC_BOOL SPLIT_TOD(IEC_TOD in, H& h, MI& mi, S& s, MS& ms) noexcept {
+    int64_t a, b, c, e;
+    detail::iec_split_tod(iec_unwrap(in), a, b, c, e);
+    detail::iec_set_part(h, a);
+    detail::iec_set_part(mi, b);
+    detail::iec_set_part(s, c);
+    detail::iec_set_part(ms, e);
+    return IEC_BOOL(true);
+}
+
+template<typename H, typename MI, typename S, typename MS>
+inline IEC_BOOL SPLIT_LTOD(IEC_LTOD in, H& h, MI& mi, S& s, MS& ms) noexcept {
+    return SPLIT_TOD(IEC_TOD(static_cast<TOD_t>(iec_unwrap(in))), h, mi, s, ms);
+}
+
+template<typename Y, typename M, typename D, typename H, typename MI, typename S, typename MS>
+inline IEC_BOOL SPLIT_DT(IEC_DT in, Y& year, M& month, D& day, H& h, MI& mi, S& s, MS& ms) noexcept {
+    const int64_t days = detail::iec_days_of_ns(iec_unwrap(in));
+    SPLIT_DATE(IEC_DATE(static_cast<DATE_t>(days)), year, month, day);
+    return SPLIT_TOD(IEC_TOD(static_cast<TOD_t>(iec_unwrap(in) - days * detail::iec_ns_per_day)), h, mi, s, ms);
+}
+
+template<typename Y, typename M, typename D, typename H, typename MI, typename S, typename MS>
+inline IEC_BOOL SPLIT_LDT(IEC_LDT in, Y& year, M& month, D& day, H& h, MI& mi, S& s, MS& ms) noexcept {
+    return SPLIT_DT(IEC_DT(static_cast<DT_t>(iec_unwrap(in))), year, month, day, h, mi, s, ms);
+}
+
+/** DAY_OF_WEEK: 0 for Sunday, 1 for Monday, ..., 6 for Saturday. Under its
+ *  own name, so a library's DAY_OF_WEEK (OSCAT's counts from Monday = 1)
+ *  is not hidden or made ambiguous by it (iec_date.hpp). */
+inline IEC_USINT IEC_DAY_OF_WEEK(IEC_DATE in) noexcept {
+    return IEC_USINT(static_cast<USINT_t>((iec_unwrap(in) % 7 + 11) % 7));
+}
+
+// =============================================================================
+// Endianness (IEC 61131-3 Table 37)
+// =============================================================================
+// The targets keep data little-endian. TO_BIG_ENDIAN and FROM_BIG_ENDIAN turn
+// the bytes of a value around; codegen calls this only for the types they turn.
+
+namespace detail {
+template<size_t N> struct iec_uint_of_size;
+template<> struct iec_uint_of_size<1> { using type = uint8_t; };
+template<> struct iec_uint_of_size<2> { using type = uint16_t; };
+template<> struct iec_uint_of_size<4> { using type = uint32_t; };
+template<> struct iec_uint_of_size<8> { using type = uint64_t; };
+}  // namespace detail
+
+template<typename T>
+inline T iec_byte_swap(const T& v) noexcept {
+    using V = std::decay_t<decltype(iec_unwrap(v))>;
+    using U = typename detail::iec_uint_of_size<sizeof(V)>::type;
+    const V value = iec_unwrap(v);
+    U bits;
+    std::memcpy(&bits, &value, sizeof(V));
+    U turned = 0;
+    for (size_t i = 0; i < sizeof(V); ++i) {
+        turned = static_cast<U>(turned | (((bits >> (8 * i)) & 0xFFu) << (8 * (sizeof(V) - 1 - i))));
+    }
+    V out;
+    std::memcpy(&out, &turned, sizeof(V));
+    return T(out);
+}
+
+// =============================================================================
 // Time Utilities
 // =============================================================================
 
@@ -1528,13 +1875,125 @@ inline T SUB(T a, T b) noexcept {
 }
 
 /**
+ * `a / b` as ST has it. An integer division by zero is an error (IEC 61131-3
+ * Table 71 note a): it throws DivisionByZeroException, or on a target without
+ * exceptions calls iec_runtime_fault(DivisionByZero), where C++ would be
+ * undefined (SIGFPE on most CPUs). The most negative value divided by -1
+ * wraps, as two's complement arithmetic in the result's width does, where C++
+ * would trap. A REAL division keeps IEEE 754 (an infinity or NaN).
+ */
+namespace detail {
+/** An integer division's divisor, checked: 0 is a fault. */
+template<typename R>
+inline void iec_check_divisor(R d) {
+    if (d == R(0)) {
+#if STRUCPP_HAS_EXCEPTIONS
+        throw DivisionByZeroException();
+#else
+        iec_runtime_fault(IecFault::DivisionByZero, "division");
+#endif
+    }
+}
+/** x / -1 of a signed integer: -x, wrapped (the most negative x stays). */
+template<typename R>
+inline bool iec_div_minus_one(R a, R d, R& out, std::true_type /*signed*/) {
+    using U = typename std::make_unsigned<R>::type;
+    if (d != R(-1)) return false;
+    out = static_cast<R>(U(0) - static_cast<U>(a));
+    return true;
+}
+template<typename R>
+inline bool iec_div_minus_one(R, R, R&, std::false_type) { return false; }
+
+template<typename R, typename A, typename B>
+inline R iec_divide_impl(const A& a, const B& b, std::true_type /*integer*/) {
+    const R d = static_cast<R>(b);
+    iec_check_divisor(d);
+    R out;
+    if (iec_div_minus_one<R>(static_cast<R>(a), d, out,
+                             std::integral_constant<bool, std::is_signed<R>::value>{}))
+        return out;
+    return static_cast<R>(a / b);
+}
+template<typename R, typename A, typename B>
+inline R iec_divide_impl(const A& a, const B& b, std::false_type) {
+    return a / b;
+}
+
+template<typename R, typename A, typename B>
+inline R iec_modulo_impl(const A& a, const B& b, std::true_type /*signed*/) {
+    const R d = static_cast<R>(b);
+    return d == R(0) || d == R(-1) ? R(0) : static_cast<R>(a % b);
+}
+template<typename R, typename A, typename B>
+inline R iec_modulo_impl(const A& a, const B& b, std::false_type) {
+    const R d = static_cast<R>(b);
+    return d == R(0) ? R(0) : static_cast<R>(a % b);
+}
+}  // namespace detail
+
+template<typename A, typename B>
+inline auto iec_divide(const A& a, const B& b) -> decltype(a / b) {
+    using R = decltype(a / b);
+    return detail::iec_divide_impl<R>(
+        a, b,
+        std::integral_constant<bool, std::is_integral<R>::value &&
+                                         !std::is_same<R, bool>::value>{});
+}
+
+/**
+ * The counting of a FOR loop (IEC 61131-3 7.3.3.4.2): the final value and the
+ * increment are evaluated once, before the loop; the test is made before each
+ * pass, on the next value as computed in 64 bits and before it is stored in
+ * the control variable, so a loop that runs up to the largest value of the
+ * variable's type ends (`FOR s := 120 TO 127` on a SINT runs 8 times and
+ * leaves s at -128) where a test of the stored variable would never fail.
+ */
+template<typename V>
+struct IEC_FOR {
+    using T = iec_underlying_type_t<std::decay_t<V>>;
+    using W = std::conditional_t<std::is_unsigned<T>::value && sizeof(T) == 8, uint64_t, int64_t>;
+    W to, by, next = 0;
+    bool started = false;
+    /** `wrap`: a final value that is not a literal is first a value of the variable's type. */
+    template<typename E, typename S>
+    IEC_FOR(const E& to_, const S& by_, bool wrap)
+        : to(wrap ? static_cast<W>(static_cast<T>(iec_unwrap(to_))) : static_cast<W>(iec_unwrap(to_))),
+          by(static_cast<W>(iec_unwrap(by_))) {}
+    /** Before each pass: the first sees the control variable as the start value left it. */
+    template<typename X>
+    bool test(const X& v) {
+        if (!started) { next = static_cast<W>(static_cast<T>(v)); started = true; }
+        return static_cast<int64_t>(by) < 0 ? next >= to : next <= to;
+    }
+    /** After each pass: the next value, stored in the variable in its own width. */
+    template<typename X>
+    void step(X& v) {
+        next = static_cast<W>(static_cast<T>(v)) + by;
+        v = static_cast<T>(next);
+    }
+};
+
+/**
+ * `a MOD b` as ST has it, of integers: IN1 - (IN1 / IN2) * IN2 (IEC 61131-3
+ * Table 29 note e), and 0 when IN2 is 0, as ModBee's VM gives it; x MOD -1 is
+ * 0 also for the most negative x, where C++ would trap.
+ */
+template<typename A, typename B>
+inline auto iec_modulo(const A& a, const B& b) -> decltype(a % b) {
+    using R = decltype(a % b);
+    return detail::iec_modulo_impl<R>(
+        a, b, std::integral_constant<bool, std::is_signed<R>::value>{});
+}
+
+/**
  * DIV - Division
  * Input: ANY_NUM, Output: ANY_NUM (same type)
  * Divides first value by second
  */
 template<typename T, enable_if_any_num<T> = 0>
-inline T DIV(T a, T b) noexcept {
-    return T(iec_unwrap(a) / iec_unwrap(b));
+inline T DIV(T a, T b) {
+    return T(iec_divide(iec_unwrap(a), iec_unwrap(b)));
 }
 
 /**
@@ -1549,7 +2008,7 @@ inline T iec_mod_impl(T a, T b, std::true_type /*floating*/) noexcept {
 }
 template<typename T>
 inline T iec_mod_impl(T a, T b, std::false_type) noexcept {
-    return T(iec_unwrap(a) % iec_unwrap(b));
+    return T(iec_modulo(iec_unwrap(a), iec_unwrap(b)));
 }
 }  // namespace detail
 

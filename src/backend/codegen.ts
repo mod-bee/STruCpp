@@ -49,6 +49,8 @@ import { StdFunctionRegistry } from "../semantic/std-function-registry.js";
 import type {
   ProjectModel,
   ConfigurationDecl,
+  ProgramInstanceDecl,
+  TaskedBlock,
   ProgramDecl,
   ProjectVarDeclaration,
 } from "../project-model.js";
@@ -81,6 +83,7 @@ import {
   sortInterfacesByExtends,
   translateIECString,
   iecStringLiteralLength,
+  iecStringLiteralCodes,
   CONFIG_GLOBAL_NAME,
 } from "./codegen-utils.js";
 import {
@@ -122,6 +125,7 @@ import {
   typeName as typeNameUtil,
   namedValuesBase,
 } from "../semantic/type-utils.js";
+import { exactIntegerLiteralValue } from "../literal-utils.js";
 import {
   generateInitializerValue,
   generateStructInitializerSetter,
@@ -148,6 +152,17 @@ function edgeMemoryName(member: string): string {
 
 /** `__VLA_<rank>D_<ElementType>`, the AST builder's name for an `ARRAY [*]`. */
 const VLA_TYPE_NAME = /^__VLA_(\d+)D_(.+)$/;
+
+/** The pointer to the one instance a program's name means when another POU
+ *  calls or reads it by name (ConfigurationDecl.byName): a function that
+ *  returns it by reference, one for every translation unit without C++17's
+ *  inline variables. */
+const byNamePointer = (programType: string): string =>
+  `__strucpp_prog_${programType.toUpperCase()}()`;
+
+/** The members of a block a task runs (TaskedBlock): `<name>_run` and so on. */
+const taskedBlockName = (b: { program: string; instance: string }): string =>
+  `__strucpp_tb_${b.program}_${b.instance}`;
 
 /** A method's VAR_OUTPUT parameter (a pointer) is `<name>` + this; the
  *  method binds `<name>` itself (methodOutputBindings). */
@@ -635,6 +650,66 @@ export function reguardLibraryHeader(header: string): string {
 function isScalarGlobal(type: TypeReference): boolean {
   return type.arrayDimensions === undefined && isElementaryType(type.name);
 }
+
+/**
+ * The typed time functions of IEC 61131-3 Table 35 that have no runtime
+ * function of their own: their operator, result type, and whether the
+ * operands are dates (stored in days).
+ */
+const TYPED_TIME_FUNCTIONS: Record<string, [string, string, boolean]> = {
+  ADD_LTIME: ["+", "LTIME", false],
+  SUB_LTIME: ["-", "LTIME", false],
+  MUL_LTIME: ["*", "LTIME", false],
+  DIV_LTIME: ["/", "LTIME", false],
+  ADD_TOD_TIME: ["+", "TOD", false],
+  ADD_LTOD_LTIME: ["+", "LTOD", false],
+  ADD_DT_TIME: ["+", "DT", false],
+  ADD_LDT_LTIME: ["+", "LDT", false],
+  SUB_DATE_DATE: ["-", "TIME", true],
+  SUB_LDATE_LDATE: ["-", "LTIME", true],
+  SUB_TOD_TIME: ["-", "TOD", false],
+  SUB_LTOD_LTIME: ["-", "LTOD", false],
+  SUB_TOD_TOD: ["-", "TIME", false],
+  SUB_LTOD_LTOD: ["-", "LTIME", false],
+  SUB_DT_TIME: ["-", "DT", false],
+  SUB_LDT_LTIME: ["-", "LDT", false],
+  SUB_DT_DT: ["-", "TIME", false],
+  SUB_LDT_LDT: ["-", "LTIME", false],
+};
+
+/** IEC 61131-3 Table 30. */
+const SHIFT_FUNCTIONS: ReadonlySet<string> = new Set([
+  "SHL",
+  "SHR",
+  "ROL",
+  "ROR",
+]);
+
+/** IEC 61131-3 Table 37. */
+const ENDIAN_FUNCTIONS = new Set([
+  "TO_BIG_ENDIAN",
+  "TO_LITTLE_ENDIAN",
+  "FROM_BIG_ENDIAN",
+  "FROM_LITTLE_ENDIAN",
+]);
+
+/** The types whose bytes TO_BIG_ENDIAN turns around (IEC 61131-3 6.6.2.5.13): integers and bit strings of 16 bits or more, REAL, LREAL, WCHAR and the durations. */
+const BYTE_ORDER_TYPES = new Set([
+  "INT",
+  "UINT",
+  "DINT",
+  "UDINT",
+  "LINT",
+  "ULINT",
+  "WORD",
+  "DWORD",
+  "LWORD",
+  "REAL",
+  "LREAL",
+  "WCHAR",
+  "TIME",
+  "LTIME",
+]);
 
 export class CodeGenerator {
   /** UPPER names of the function blocks some block EXTENDS: the project's
@@ -1754,7 +1829,11 @@ export class CodeGenerator {
       this.knownFBTypes.add(fb.name.toUpperCase());
     }
 
-    for (const fb of ast.functionBlocks) {
+    // A program called by name is called as a block is: its parameters too.
+    const calledPrograms = ast.programs.filter(
+      (p) => this.byNameProgram(p.name) !== undefined,
+    ) as unknown as typeof ast.functionBlocks;
+    for (const fb of [...ast.functionBlocks, ...calledPrograms]) {
       // Build ordered input parameter names for positional argument resolution
       const inputNames: string[] = [];
       const inoutNames: string[] = [];
@@ -2784,6 +2863,7 @@ export class CodeGenerator {
         this.generateConfigurationImplementationFromModel(config);
       }
       this.generateTaskCoreTable(this.projectModel.configurations);
+      this.generateTaskKindTable(this.projectModel.configurations);
       this.generateTaskStopOnStuckTable(this.projectModel.configurations);
       this.generateTaskStackTable(this.projectModel.configurations);
       this.generateTaskRestartOnFaultTable(this.projectModel.configurations);
@@ -4022,6 +4102,13 @@ export class CodeGenerator {
       this.emitHeader("");
       this.emitHeader("    // Implicit IEC 61131-3 ENO pin (mirrors EN)");
       this.emitHeader("    IEC_BOOL ENO = true;");
+    }
+    if (this.taskedFbTypes().has(fb.name.toUpperCase())) {
+      this.emitHeader("");
+      this.emitHeader(
+        "    // Set in the instance a task of its own runs (6.8.2 e): a call passes the inputs only",
+      );
+      this.emitHeader("    bool __STRUCPP_TASKED = false;");
     }
 
     this.emitHeader("");
@@ -5320,6 +5407,22 @@ export class CodeGenerator {
 
     if (astProg) this.emitStaticMembersHeader(astProg.varBlocks);
 
+    // A program called by name binds its in-outs at the call, as a block does
+    // (strucpp::InOut, or a pointer to a block instance); otherwise they are
+    // members of their own.
+    const calledInouts = new Map<string, { constant: boolean }>();
+    if (astProg && this.byNameProgram(prog.name) !== undefined) {
+      for (const block of astProg.varBlocks) {
+        if (block.blockType !== "VAR_IN_OUT") continue;
+        for (const decl of block.declarations)
+          if (!decl.type.name.toUpperCase().startsWith("__VLA_"))
+            for (const n of decl.names)
+              calledInouts.set(n.toUpperCase(), {
+                constant: block.isConstant === true,
+              });
+      }
+    }
+
     // Generate local variable members and collect located variables
     if (prog.varDeclarations.length > 0) {
       this.emitHeader("    // Local variables");
@@ -5361,7 +5464,14 @@ export class CodeGenerator {
           this.emitHeaderLineDirective(stLine);
         }
         const memberLine = this.currentHeaderLine;
-        if (decl.address) {
+        const inout = calledInouts.get(decl.name.toUpperCase());
+        if (inout !== undefined) {
+          this.emitHeader(
+            this.knownFBTypes.has(decl.typeName.toUpperCase())
+              ? `    ${cppType}* ${memberName} = nullptr;`
+              : `    strucpp::${inout.constant ? "InOutConst" : "InOut"}<${cppType}> ${memberName};`,
+          );
+        } else if (decl.address) {
           this.emitHeader(
             `    ${constQualifier}${cppType} ${memberName};  // AT ${decl.address}`,
           );
@@ -5483,6 +5593,14 @@ export class CodeGenerator {
       );
     }
 
+    const calledInouts = new Set(
+      this.byNameProgram(prog.name) !== undefined
+        ? (astProg?.varBlocks ?? [])
+            .filter((b) => b.blockType === "VAR_IN_OUT")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names))
+            .map((n) => n.toUpperCase())
+        : [],
+    );
     // Constructor
     if (prog.varExternal.length > 0) {
       // Same metadata-aware type resolution as the matching declaration
@@ -5499,7 +5617,10 @@ export class CodeGenerator {
       // Initializer list
       const inits: string[] = [];
       for (const decl of prog.varDeclarations) {
-        const initVal = this.projectVarInitializer(decl);
+        // an in-out bound at the call (a program called by name) has no value
+        const initVal = calledInouts.has(decl.name.toUpperCase())
+          ? undefined
+          : this.projectVarInitializer(decl);
         if (initVal) {
           // Name the member as `generateProgramHeaderFromModel` declared it —
           // `scale : Scale` is a collision (ST names are case-insensitive) and
@@ -5530,7 +5651,10 @@ export class CodeGenerator {
       // Initializer list for local variables
       const inits: string[] = [];
       for (const decl of prog.varDeclarations) {
-        const initVal = this.projectVarInitializer(decl);
+        // an in-out bound at the call (a program called by name) has no value
+        const initVal = calledInouts.has(decl.name.toUpperCase())
+          ? undefined
+          : this.projectVarInitializer(decl);
         if (initVal) {
           // Name the member as `generateProgramHeaderFromModel` declared it —
           // `scale : Scale` is a collision (ST names are case-insensitive) and
@@ -5559,6 +5683,14 @@ export class CodeGenerator {
     // VAR_EXTERNAL names for this program: body access to these is rewritten to
     // go through the GlobalVar pointer (g->read()/write()/with_lock).
     this.globalRefs = this.externalRefs(prog.varExternal);
+    // a program called by name reaches its in-outs as a block does
+    const called = this.byNameProgram(prog.name) !== undefined;
+    this.currentRefInouts = called
+      ? (this.fbRefInoutParams.get(prog.name.toUpperCase()) ?? new Set())
+      : new Set();
+    this.currentValueInouts = called
+      ? this.valueInoutsOf(prog.name)
+      : new Set();
     if (astProg) {
       this.enterScope(astProg.varBlocks);
       // R_EDGE / F_EDGE inputs (Table 47 6a 6b) and VAR_TEMP (created and
@@ -5577,6 +5709,8 @@ export class CodeGenerator {
       this.emitLineDirective(astProg.sourceSpan.endLine);
     }
     this.globalRefs = new Map();
+    this.currentRefInouts = new Set();
+    this.currentValueInouts = new Set();
     const closingBraceLine = this.currentLine;
     this.emit("}");
     this.emit("");
@@ -5880,6 +6014,13 @@ export class CodeGenerator {
   private generateConfigurationHeaderFromModel(
     config: ConfigurationDecl,
   ): void {
+    // The instance each program called or read by name means (byName), set by
+    // the configuration's constructor.
+    for (const p of config.byName ?? []) {
+      this.emitHeader(
+        `inline Program_${p.programType}*& ${byNamePointer(p.programType)} { static Program_${p.programType}* p = nullptr; return p; }`,
+      );
+    }
     this.emitHeader(
       `class Configuration_${config.name} : public ConfigurationInstance {`,
     );
@@ -5900,6 +6041,34 @@ export class CodeGenerator {
       }
       this.emitHeader("");
     }
+    // A run of an instance with connections (Table 62 8a to 9b) or blocks
+    // its tasks run (6.8.2 e), what its task runs in its place; and a run of
+    // each such block, with its three copies (TaskedBlock).
+    const connected = this.connectedInstances(config);
+    const blocks = this.taskedBlocks(config);
+    if (connected.length > 0 || blocks.length > 0) {
+      this.emitHeader(
+        "    // Runs of program instances with connections or tasked blocks",
+      );
+      for (const inst of connected) {
+        this.emitHeader(
+          `    struct __strucpp_run_${inst.instanceName} : ProgramBase { Configuration_${config.name}* c = nullptr; void run() override; };`,
+        );
+        this.emitHeader(
+          `    __strucpp_run_${inst.instanceName} __strucpp_conn_${inst.instanceName};`,
+        );
+      }
+      for (const b of blocks) {
+        const n = taskedBlockName(b);
+        const t = this.typeCodeGen.mapTypeToCpp(b.fbType);
+        this.emitHeader(`    ${t} ${n}_run, ${n}_in, ${n}_out;`);
+        this.emitHeader(
+          `    struct ${n}_runner : ProgramBase { Configuration_${config.name}* c = nullptr; void run() override; };`,
+        );
+        this.emitHeader(`    ${n}_runner ${n}_task;`);
+      }
+      this.emitHeader("");
+    }
 
     // Generate task and resource storage
     const taskCount = this.countTasks(config);
@@ -5907,8 +6076,9 @@ export class CodeGenerator {
     if (taskCount > 0) {
       this.emitHeader("    // Task storage");
       this.emitHeader(`    TaskInstance tasks_storage[${taskCount}];`);
+      const slots = allInstances.length + this.taskedBlocks(config).length;
       this.emitHeader(
-        `    ProgramBase* task_programs_storage[${allInstances.length > 0 ? allInstances.length : 1}];`,
+        `    ProgramBase* task_programs_storage[${slots > 0 ? slots : 1}];`,
       );
     }
     if (resourceCount > 0) {
@@ -5982,6 +6152,7 @@ export class CodeGenerator {
     let taskIndex = 0;
     let programIndex = 0;
     let resourceIndex = 0;
+    const wrapped = new Set(this.connectedInstances(config));
 
     for (const resource of config.resources) {
       const resourceTaskStart = taskIndex;
@@ -5991,16 +6162,32 @@ export class CodeGenerator {
 
         // Store program pointers for this task
         for (const inst of task.programInstances) {
-          this.emit(
-            `    task_programs_storage[${programIndex}] = &${inst.instanceName};`,
-          );
+          if (wrapped.has(inst)) {
+            this.emit(`    __strucpp_conn_${inst.instanceName}.c = this;`);
+            this.emit(
+              `    task_programs_storage[${programIndex}] = &__strucpp_conn_${inst.instanceName};`,
+            );
+          } else {
+            this.emit(
+              `    task_programs_storage[${programIndex}] = &${inst.instanceName};`,
+            );
+          }
+          programIndex++;
+        }
+
+        // the blocks the task runs, after its programs (6.8.2 e)
+        for (const b of task.blocks ?? []) {
+          const n = taskedBlockName(b);
+          this.emit(`    ${n}_task.c = this;`);
+          this.emit(`    task_programs_storage[${programIndex}] = &${n}_task;`);
           programIndex++;
         }
 
         // Initialize task
         const intervalNs = task.interval?.nanoseconds ?? 0;
         const priority = task.priority ?? 0;
-        const programCount = task.programInstances.length;
+        const programCount =
+          task.programInstances.length + (task.blocks?.length ?? 0);
         this.emit(
           `    tasks_storage[${taskIndex}] = TaskInstance("${task.name}", ${intervalNs}LL, ${priority}, &task_programs_storage[${taskProgramStart}], ${programCount});`,
         );
@@ -6015,6 +6202,17 @@ export class CodeGenerator {
       resourceIndex++;
     }
 
+    for (const p of config.byName ?? []) {
+      this.emit(`    ${byNamePointer(p.programType)} = &${p.instanceName};`);
+    }
+    // the copies of a tasked block start with its instance's values
+    for (const b of this.taskedBlocks(config)) {
+      const n = taskedBlockName(b);
+      const at = `${b.program}.${b.instance}`;
+      this.emit(`    ${n}_run = ${at}; ${n}_in = ${at}; ${n}_out = ${at};`);
+      this.emit(`    ${at}.__STRUCPP_TASKED = true;`);
+    }
+
     // #172: bind located VAR_GLOBAL descriptor pointers to the canonical
     // storage (through the GlobalVar<V> wrapper's `.value`). The runtime copies
     // the I/O image to/from these pointers (locking each global's mutex on the
@@ -6023,6 +6221,64 @@ export class CodeGenerator {
 
     this.emit("}");
     this.emit("");
+
+    const blocks = this.taskedBlocks(config);
+    for (const inst of this.connectedInstances(config)) {
+      const globals = new Set(
+        config.globalVars.map((g) => g.name.toUpperCase()),
+      );
+      const conns = inst.connections ?? [];
+      const mine = blocks.filter(
+        (b) => b.program === inst.instanceName.toUpperCase(),
+      );
+      this.emit(
+        `void Configuration_${config.name}::__strucpp_run_${inst.instanceName}::run() {`,
+      );
+      // what the blocks' last whole runs gave, but their inputs
+      for (const b of mine) {
+        const n = taskedBlockName(b);
+        const at = `c->${b.program}.${b.instance}`;
+        this.emit("    {");
+        b.inputs.forEach((x, i) =>
+          this.emit(`        auto __in${i} = ${at}.${x};`),
+        );
+        this.emit(`        ${at} = c->${n}_out;`);
+        b.inputs.forEach((x, i) => this.emit(`        ${at}.${x} = __in${i};`));
+        this.emit(`        ${at}.__STRUCPP_TASKED = true;`);
+        this.emit("    }");
+      }
+      for (const k of conns.filter((x) => x.direction === "input"))
+        this.emit(
+          `    c->${inst.instanceName}.${k.name.toUpperCase()} = ${this.connectionSource(k.value, globals)};`,
+        );
+      this.emit(`    c->${inst.instanceName}.run();`);
+      for (const b of mine)
+        for (const x of b.inputs)
+          this.emit(
+            `    c->${taskedBlockName(b)}_in.${x} = c->${b.program}.${b.instance}.${x};`,
+          );
+      for (const k of conns.filter((x) => x.direction === "output")) {
+        const from = `c->${inst.instanceName}.${k.name.toUpperCase()}`;
+        const v = k.value as VariableExpression;
+        this.emit(
+          globals.has(v.name.toUpperCase())
+            ? `    ${this.globalStorage(v.name.toUpperCase())}.write(${from});`
+            : `    ${v.name.toUpperCase()} = ${from};`,
+        );
+      }
+      this.emit("}");
+      this.emit("");
+    }
+    for (const b of blocks) {
+      const n = taskedBlockName(b);
+      this.emit(`void Configuration_${config.name}::${n}_runner::run() {`);
+      for (const x of b.inputs)
+        this.emit(`    c->${n}_run.${x} = c->${n}_in.${x};`);
+      this.emit(`    c->${n}_run();`);
+      this.emit(`    c->${n}_out = c->${n}_run;`);
+      this.emit("}");
+      this.emit("");
+    }
 
     // get_name()
     this.emit(`const char* Configuration_${config.name}::get_name() const {`);
@@ -6114,6 +6370,131 @@ export class CodeGenerator {
     this.emit("    return -1;");
     this.emit("}");
     this.emit("");
+  }
+
+  /**
+   * `strucpp_task_kind(resource, task)`: 0 a cyclic task (on its INTERVAL), 1
+   * an event task (SINGLE, IEC 61131-3 6.8.2 a, b: on each rising edge of its
+   * BOOL and, with an INTERVAL, on it while the BOOL is FALSE; with neither
+   * SINGLE nor INTERVAL never), 2 the freewheeling task FREEWHEELING of the
+   * programs without WITH (6.8.2 d: the lowest priority, again as soon as it
+   * ends). `strucpp_task_event(config, resource, task)`: the BOOL of an event
+   * task's SINGLE now, 1 or 0, for the runtime to sample; -1 for a task
+   * without SINGLE. Emitted only when a task is not cyclic; a runtime treats a
+   * missing symbol as every task cyclic. TaskInstance is left as it is (the
+   * Linux runtime reads that array by its layout).
+   */
+  private generateTaskKindTable(configs: ProjectModel["configurations"]): void {
+    const config = configs.find((c) =>
+      c.resources.some((r) =>
+        r.tasks.some((t) => (t.kind ?? "cyclic") !== "cyclic"),
+      ),
+    );
+    if (!config) return;
+    const code = { cyclic: 0, event: 1, freewheeling: 2 };
+    this.emit(
+      "// Task kinds: 0 cyclic, 1 event (SINGLE), 2 freewheeling (IEC 61131-3 6.8.2).",
+    );
+    this.emit(
+      'extern "C" int32_t strucpp_task_kind(uint32_t resource, uint32_t task) {',
+    );
+    config.resources.forEach((resource, r) => {
+      const kinds = resource.tasks.map((t) => code[t.kind ?? "cyclic"]);
+      if (kinds.every((k) => k === 0)) return;
+      this.emit(`    if (resource == ${r}) {`);
+      this.emit(
+        `        static const int8_t kinds[${kinds.length}] = {${kinds.join(", ")}};`,
+      );
+      this.emit(`        return task < ${kinds.length} ? kinds[task] : 0;`);
+      this.emit("    }");
+    });
+    this.emit("    return 0;");
+    this.emit("}");
+    this.emit(
+      "// The BOOL of an event task's SINGLE now: 1 or 0; -1 for a task without SINGLE.",
+    );
+    this.emit(
+      'extern "C" int32_t strucpp_task_event(void* configuration, uint32_t resource, uint32_t task) {',
+    );
+    this.emit(
+      `    auto& cfg = *static_cast<Configuration_${config.name}*>(configuration); (void)cfg;`,
+    );
+    const globals = new Set(config.globalVars.map((g) => g.name.toUpperCase()));
+    config.resources.forEach((resource, r) => {
+      resource.tasks.forEach((t, i) => {
+        if (t.single === undefined) return;
+        this.emit(
+          `    if (resource == ${r} && task == ${i}) return ${this.taskEventValue(t.single, globals)} ? 1 : 0;`,
+        );
+      });
+    });
+    this.emit("    return -1;");
+    this.emit("}");
+    this.emit("");
+  }
+
+  /** The program instances of a configuration that their task runs through
+   *  a run of their own: those with connections or blocks a task runs. */
+  private connectedInstances(config: ConfigurationDecl): ProgramInstanceDecl[] {
+    const tasked = new Set(this.taskedBlocks(config).map((b) => b.program));
+    return config.resources.flatMap((r) =>
+      r.tasks.flatMap((t) =>
+        t.programInstances.filter(
+          (i) =>
+            (i.connections?.length ?? 0) > 0 ||
+            tasked.has(i.instanceName.toUpperCase()),
+        ),
+      ),
+    );
+  }
+
+  /** The blocks the tasks of a configuration run (TaskDecl.blocks). */
+  private taskedBlocks(config: ConfigurationDecl): TaskedBlock[] {
+    return config.resources.flatMap((r) =>
+      r.tasks.flatMap((t) => t.blocks ?? []),
+    );
+  }
+
+  /** The block types with an instance a task runs (6.8.2 e). */
+  private taskedFbTypes(): Set<string> {
+    return new Set(
+      (this.projectModel?.configurations ?? []).flatMap((c) =>
+        this.taskedBlocks(c).map((b) => b.fbType.toUpperCase()),
+      ),
+    );
+  }
+
+  /** The C++ of a connection's source (checked by checkConnections): a
+   *  constant, a global variable (a configuration's in its GlobalVar), a
+   *  direct address (by now the located global it stands for) or an output of
+   *  a program instance (`P.out`), read inside a run that has the
+   *  configuration as `c`. */
+  private connectionSource(e: Expression, configGlobals: Set<string>): string {
+    if (e.kind === "VariableExpression" && e.subscripts.length === 0) {
+      const name = e.name.toUpperCase();
+      if (e.fieldAccess.length === 1)
+        return `c->${name}.${e.fieldAccess[0]!.toUpperCase()}`;
+      if (e.fieldAccess.length === 0)
+        return configGlobals.has(name)
+          ? `${this.globalStorage(name)}.read()`
+          : name;
+    }
+    return this.generateExpression(e);
+  }
+
+  /** The C++ of a SINGLE's BOOL: a global variable (of the configuration, in
+   *  its GlobalVar, or of a global variable list) or an output of a program
+   *  instance of the configuration (`P.out`). */
+  private taskEventValue(e: Expression, configGlobals: Set<string>): string {
+    if (e.kind === "VariableExpression" && e.subscripts.length === 0) {
+      if (e.fieldAccess.length === 0) {
+        return configGlobals.has(e.name.toUpperCase())
+          ? `static_cast<bool>(${this.globalStorage(e.name)}.value)`
+          : `static_cast<bool>(${e.name})`;
+      }
+      return `static_cast<bool>(cfg.${e.name}.${e.fieldAccess.map((f) => f.toUpperCase()).join(".")})`;
+    }
+    return `static_cast<bool>(${this.generateExpression(e)})`;
   }
 
   /**
@@ -6654,12 +7035,17 @@ export class CodeGenerator {
 
     const target = this.generateExpression(stmt.target);
     const value =
+      this.charLiteralOperand(stmt.value, stmt.target) ??
       (stmt.target.kind === "VariableExpression"
         ? this.interfaceArrayLiteral(stmt.value, this.accessType(stmt.target))
         : undefined) ??
       (this.isUntypedRealLiteral(stmt.value)
         ? this.generateRealOperand(stmt.value, this.inferExprType(stmt.target))
-        : this.generateSequencedExpression(stmt.value));
+        : this.inRealArithmetic(
+            stmt.value,
+            this.inferExprType(stmt.target),
+            () => this.generateSequencedExpression(stmt.value),
+          ));
 
     this.emit(`${indent}${target} = ${value};`);
   }
@@ -6924,36 +7310,22 @@ export class CodeGenerator {
     }
     const start = this.generateExpression(stmt.start);
     const end = this.generateExpression(stmt.end);
-
-    const stepVal = stmt.step && this.evaluateLiteralInt(stmt.step);
-    // A step that is not a literal may be negative: its sign picks the limit test at run time (IEC 61131-3 7.3.3.4.2).
-    const stepName =
-      stmt.step && stepVal === undefined
-        ? `__strucpp_step_${this.loopExitLabelCounter}`
-        : undefined;
-    if (stmt.step && stepName) {
-      this.emit(
-        `${indent}{ const auto ${stepName} = iec_unwrap(${this.generateExpression(stmt.step)});`,
-      );
-    }
-
+    // The final value and the increment are evaluated once, before the loop,
+    // and each test is on the next value in 64 bits before it is stored in
+    // the control variable (IEC_FOR, IEC 61131-3 7.3.3.4.2), so a loop up to
+    // the largest value of the variable's type ends. A final value that is not
+    // a literal is a value of the variable's type first, as ModBee's VM has it.
+    const step = stmt.step ? this.generateExpression(stmt.step) : "1";
+    const wrap = this.evaluateLiteralInt(stmt.end) === undefined;
+    const counter = `__strucpp_for_${this.loopExitLabelCounter}`;
+    // start, final value, increment: evaluated in this order, as written
+    this.emit(
+      `${indent}{ const auto ${counter}_from = iec_unwrap(${start}); ::strucpp::IEC_FOR<decltype(${varName})> ${counter}(${end}, ${step}, ${wrap});`,
+    );
     const forLine = this.currentLine;
-    if (stepName) {
-      this.emit(
-        `${indent}for (${varName} = ${start}; ${stepName} < 0 ? ${varName} >= ${end} : ${varName} <= ${end}; ${varName} += ${stepName}) {`,
-      );
-    } else if (stmt.step) {
-      const stepExpr = this.generateExpression(stmt.step);
-      const test = stepVal !== undefined && stepVal < 0 ? ">=" : "<=";
-      this.emit(
-        `${indent}for (${varName} = ${start}; ${varName} ${test} ${end}; ${varName} += ${stepExpr}) {`,
-      );
-    } else {
-      // Default step is 1, ascending
-      this.emit(
-        `${indent}for (${varName} = ${start}; ${varName} <= ${end}; ${varName}++) {`,
-      );
-    }
+    this.emit(
+      `${indent}for (${varName} = ${counter}_from; ${counter}.test(${varName}); ${counter}.step(${varName})) {`,
+    );
     this.recordLineMapping(stmt.sourceSpan.startLine, forLine);
 
     const exitLabel = {
@@ -6967,7 +7339,7 @@ export class CodeGenerator {
     const closingLine = this.currentLine;
     this.emit(`${indent}}`);
     if (exitLabel.used) this.emit(`${indent}${exitLabel.name}: ;`);
-    if (stepName) this.emit(`${indent}}`);
+    this.emit(`${indent}}`);
     this.recordLineMapping(stmt.sourceSpan.endLine, closingLine);
   }
 
@@ -7227,6 +7599,178 @@ export class CodeGenerator {
   }
 
   /**
+   * A signed integer converted to a wider bit string goes in as its own bits,
+   * the bytes to its left zero (IEC 61131-3 6.6.2.5.5: SINT_TO_DWORD(-1) is
+   * 16#000000FF).
+   */
+  private zeroExtendArg(generated: string, from: string, to: string): string {
+    const signed = ["SINT", "INT", "DINT", "LINT"];
+    const bits = ["BYTE", "WORD", "DWORD", "LWORD"];
+    if (!signed.includes(from) || !bits.includes(to)) return generated;
+    if ((getTypeBits(to) ?? 0) <= (getTypeBits(from) ?? 0)) return generated;
+    return `strucpp::iec_zero_extend(static_cast<IEC_${from}>(${generated}))`;
+  }
+
+  /**
+   * A string literal compared with or assigned to a CHAR or a WCHAR is that
+   * character (`c = 'A'`, `c := 'A'`), or undefined.
+   */
+  private charLiteralOperand(
+    operand: Expression,
+    other: Expression,
+  ): string | undefined {
+    if (
+      operand.kind !== "LiteralExpression" ||
+      operand.typePrefix !== undefined ||
+      (operand.literalType !== "STRING" && operand.literalType !== "WSTRING")
+    ) {
+      return undefined;
+    }
+    const otherType = this.inferExprType(other)?.toUpperCase();
+    if (otherType !== "CHAR" && otherType !== "WCHAR") return undefined;
+    return this.charLiteral(operand.rawValue, otherType === "WCHAR");
+  }
+
+  /**
+   * C++ of a call of a standard function's form that has no runtime function of
+   * its own, or undefined: a typed form (IEC 61131-3 Table 21 2a, ADD_INT,
+   * MUX_INT_REAL) as the generic function with its inputs of that type; typed
+   * truncation and the BCD conversions (Table 22 2b to 4); the typed time
+   * functions (Table 35); TO_/FROM_BIG_ENDIAN and _LITTLE_ENDIAN (Table 37).
+   * A function of the program's own of that name is left to the general path.
+   */
+  private standardFormCall(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+  ): string | undefined {
+    if (
+      this.ast?.functions.some((f) => f.name.toUpperCase() === nameUpper) ===
+        true ||
+      this.libraryFunctionBlocks.has(nameUpper)
+    ) {
+      return undefined;
+    }
+    const args = stripEnEno(expr.arguments);
+    const gen = (i: number): string => {
+      const arg = args[i];
+      return arg === undefined ? "0" : this.generateExpression(arg.value);
+    };
+    const typeOf = (i: number): string | undefined => {
+      const arg = args[i];
+      return arg === undefined
+        ? undefined
+        : this.inferExprType(arg.value)?.toUpperCase();
+    };
+    const cpp = (type: string): string => `IEC_${type.toUpperCase()}`;
+
+    // Table 35: durations, times of day and dates and times in nanoseconds,
+    // a DATE (LDATE) in days
+    const time = TYPED_TIME_FUNCTIONS[nameUpper];
+    if (time !== undefined && args.length === 2) {
+      const [op, result, dates] = time;
+      if (op === "*" || op === "/") {
+        return `${op === "*" ? "MUL_TIME" : "DIV_TIME"}(${gen(0)}, ${gen(1)})`;
+      }
+      const a = dates ? `DATE_TO_NS(${gen(0)})` : `iec_unwrap(${gen(0)})`;
+      const b = dates ? `DATE_TO_NS(${gen(1)})` : `iec_unwrap(${gen(1)})`;
+      return `${cpp(result)}(static_cast<int64_t>(${a} ${op} ${b}))`;
+    }
+
+    if (ENDIAN_FUNCTIONS.has(nameUpper) && args.length === 1) {
+      const type = typeOf(0);
+      const turns =
+        nameUpper.includes("BIG") &&
+        type !== undefined &&
+        BYTE_ORDER_TYPES.has(type);
+      return turns ? `strucpp::iec_byte_swap(${gen(0)})` : gen(0);
+    }
+
+    // a shift or rotation of a literal without a type works in the smallest
+    // bit string that holds it (CODESYS "ROL": "If this is a constant, then
+    // CODESYS uses the smallest possible data type"; IEC 61131-3 leaves it)
+    if (SHIFT_FUNCTIONS.has(nameUpper) && args.length === 2) {
+      const named = (n: string, i: number) =>
+        args.find((a) => a.name?.toUpperCase() === n) ??
+        (args[i]?.name === undefined ? args[i] : undefined);
+      const input = named("IN", 0);
+      const count = named("N", 1);
+      const lit = input?.value;
+      const v =
+        lit?.kind === "LiteralExpression" &&
+        lit.typePrefix === undefined &&
+        lit.literalType === "INT"
+          ? exactIntegerLiteralValue(lit.rawValue)
+          : undefined;
+      if (input && count && v !== undefined && v >= 0n) {
+        const type =
+          v <= 0xffn
+            ? "BYTE"
+            : v <= 0xffffn
+              ? "WORD"
+              : v <= 0xffffffffn
+                ? "DWORD"
+                : "LWORD";
+        const fn = this.stdRegistry.lookup(nameUpper)?.cppName ?? nameUpper;
+        return `${this.runtimeFunction(fn)}(static_cast<IEC_${type}>(${this.generateExpression(input.value)}), ${this.generateExpression(count.value)})`;
+      }
+    }
+
+    const desc = this.stdRegistry.lookup(nameUpper);
+    const f = desc?.form;
+    if (desc === undefined || f === undefined) return undefined;
+    if (f.kind === "trunc") {
+      return `strucpp::iec_trunc_to<${cpp(f.to)}>(${gen(0)})`;
+    }
+    if (f.kind === "bcd") {
+      const digits = (type: string | undefined): number =>
+        2 * ((getTypeBits(type ?? "") ?? 32) / 8);
+      if (!f.decode) {
+        return `strucpp::iec_to_bcd<${cpp(f.to)}>(${gen(0)}, ${digits(f.to)})`;
+      }
+      // the overloaded BCD_TO_*: the input's size; a literal's, the smallest
+      // bit string that holds it
+      let from = f.from ?? typeOf(0);
+      const arg = args[0]?.value;
+      if (
+        f.from === undefined &&
+        arg?.kind === "LiteralExpression" &&
+        arg.typePrefix === undefined
+      ) {
+        const v = exactIntegerLiteralValue(arg.rawValue) ?? 0n;
+        from =
+          v <= 0xffn
+            ? "BYTE"
+            : v <= 0xffffn
+              ? "WORD"
+              : v <= 0xffffffffn
+                ? "DWORD"
+                : "LWORD";
+      }
+      return `strucpp::iec_from_bcd<${cpp(f.to)}>(${gen(0)}, ${digits(from)})`;
+    }
+    // a typed form: each input of the generic type as the type of the name;
+    // a selector and a shift count keep their own
+    const base = this.stdRegistry.lookup(f.base);
+    if (base === undefined) return undefined;
+    const cast = args.map((a, i) => {
+      const param = desc.params[Math.min(i, desc.params.length - 1)];
+      const code = this.generateExpression(a.value);
+      return param?.constraint === "specific" && param.specificType
+        ? `static_cast<${cpp(param.specificType)}>(${code})`
+        : code;
+    });
+    return `${this.runtimeFunction(base.cppName)}(${cast.join(", ")})`;
+  }
+
+  /** C++ of a one-character literal as a CHAR (Windows-1252) or a WCHAR (UTF-16). */
+  private charLiteral(quoted: string, wide: boolean): string {
+    const code = iecStringLiteralCodes(quoted, wide)[0] ?? 0;
+    return wide
+      ? `IEC_WCHAR(static_cast<WCHAR_t>(${code}))`
+      : `IEC_CHAR(static_cast<CHAR_t>(${code}))`;
+  }
+
+  /**
    * Generate C++ for a literal expression.
    */
   private generateLiteralExpression(expr: LiteralExpression): string {
@@ -7235,6 +7779,10 @@ export class CodeGenerator {
       const cppType = `IEC_${expr.typePrefix}`;
       const hashIdx = expr.rawValue.indexOf("#");
       const valuePart = expr.rawValue.substring(hashIdx + 1);
+      // CHAR#'A', WCHAR#"$20AC": the character's code (IEC 61131-3 Table 6)
+      const prefix = expr.typePrefix.toUpperCase();
+      if ((prefix === "CHAR" || prefix === "WCHAR") && /^['"]/.test(valuePart))
+        return this.charLiteral(valuePart, prefix === "WCHAR");
       // An integer payload goes through the exact lowering too — `LINT#<64-bit>`
       // must not round, and `INT#0010` must not become a C++ octal constant.
       const cppValue =
@@ -7904,6 +8452,16 @@ export class CodeGenerator {
     return undefined;
   }
 
+  private static readonly ARITHMETIC_OPS: ReadonlySet<string> = new Set([
+    "+",
+    "-",
+    "*",
+    "/",
+  ]);
+
+  /** REAL while REAL arithmetic is written (generateRealOperand). */
+  private realArithmetic: string | undefined;
+
   private static readonly COMPARISON_OPS: ReadonlySet<string> = new Set([
     "=",
     "<>",
@@ -7919,14 +8477,21 @@ export class CodeGenerator {
    * `DATE - DATE` is emitted in nanoseconds, since DATE is stored in days and TIME in nanoseconds.
    */
   private generateBinaryExpression(expr: BinaryExpression): string {
-    const left = this.generateRealOperand(
-      expr.left,
-      this.realLiteralContext(expr.right),
-    );
-    const right = this.generateRealOperand(
-      expr.right,
-      this.realLiteralContext(expr.left),
-    );
+    const outer = CodeGenerator.ARITHMETIC_OPS.has(expr.operator)
+      ? this.realArithmetic
+      : undefined;
+    const left =
+      this.charLiteralOperand(expr.left, expr.right) ??
+      this.generateRealOperand(
+        expr.left,
+        this.realLiteralContext(expr.right) ?? outer,
+      );
+    const right =
+      this.charLiteralOperand(expr.right, expr.left) ??
+      this.generateRealOperand(
+        expr.right,
+        this.realLiteralContext(expr.left) ?? outer,
+      );
 
     if (expr.operator === "**") return this.powerCpp(expr, left, right);
 
@@ -7954,6 +8519,14 @@ export class CodeGenerator {
         return `static_cast<bool>((${left}) ${cppOp} (${right}))`;
       }
       return `(${left}) ${cppOp} (${right})`;
+    }
+
+    // An integer division by zero is an error (IEC 61131-3 Table 71 note a)
+    // and MOD by zero is 0; C++'s own / and % are undefined there (SIGFPE).
+    if (expr.operator === "/")
+      return `::strucpp::iec_divide(${left}, ${right})`;
+    if (expr.operator === "MOD") {
+      return `::strucpp::iec_modulo(${left}, ${right})`;
     }
 
     return `${left} ${cppOp} ${right}`;
@@ -8045,7 +8618,9 @@ export class CodeGenerator {
     expr: Expression,
     contextType: string | undefined,
   ): string {
-    const generated = this.generateExpression(expr);
+    const generated = this.inRealArithmetic(expr, contextType, () =>
+      this.generateExpression(expr),
+    );
     if (contextType?.toUpperCase() !== "REAL") return generated;
     if (
       this.isUntypedRealLiteral(expr) &&
@@ -8062,6 +8637,35 @@ export class CodeGenerator {
       if (/^[\d.eE+-]+$/.test(inner)) return `-${inner}f`;
     }
     return generated;
+  }
+
+  /**
+   * `generate()` with realArithmetic set to REAL when `expr` is arithmetic in
+   * a REAL context: REAL arithmetic is REAL down to two untyped literals that
+   * meet in it (`R := 3.0E38 + 3.0E38 - 3.0E38` overflows as the REAL it is).
+   */
+  private inRealArithmetic(
+    expr: Expression,
+    contextType: string | undefined,
+    generate: () => string,
+  ): string {
+    const arithmetic = (e: Expression): boolean =>
+      (e.kind === "BinaryExpression" &&
+        CodeGenerator.ARITHMETIC_OPS.has(e.operator)) ||
+      (e.kind === "ParenthesizedExpression" && arithmetic(e.expression)) ||
+      (e.kind === "UnaryExpression" &&
+        e.operator === "-" &&
+        arithmetic(e.operand));
+    const saved = this.realArithmetic;
+    this.realArithmetic =
+      contextType?.toUpperCase() === "REAL" && arithmetic(expr)
+        ? "REAL"
+        : undefined;
+    try {
+      return generate();
+    } finally {
+      this.realArithmetic = saved;
+    }
   }
 
   private isUntypedRealLiteral(expr: Expression): boolean {
@@ -8872,10 +9476,21 @@ export class CodeGenerator {
   private harmonizeStdFuncArgs(
     args: string[],
     argExprs: FunctionCallExpression["arguments"],
-    stdFunc: { params: Array<{ constraint: string }> },
+    stdFunc: {
+      params: Array<{
+        constraint: string;
+        isOutput?: boolean;
+        ownType?: boolean;
+      }>;
+    },
     typeOverrides: Array<string | undefined> = [],
   ): void {
     if (stdFunc.params.length === 0) return;
+    // an output (SPLIT_DATE's YEAR, MONTH, DAY) is written into its own
+    // variable, and an input of its own type (CONCAT_DATE's parts) keeps it:
+    // neither is cast
+    if (stdFunc.params.some((p) => p.isOutput === true || p.ownType === true))
+      return;
     // Infer types for all arguments
     const argTypes: (string | undefined)[] = argExprs.map(
       (a, i) => typeOverrides[i] ?? this.inferExprType(a.value),
@@ -9229,6 +9844,11 @@ export class CodeGenerator {
       return `${arrExpr}.${method}()`;
     }
 
+    // 0c. Forms of the standard functions written here: typed forms, typed
+    // truncation, BCD, the typed time functions, endianness.
+    const form = this.standardFormCall(expr, nameUpper);
+    if (form !== undefined) return form;
+
     // 1. Check for *_TO_* conversion pattern (e.g., INT_TO_REAL -> TO_REAL)
     const conversion = this.stdRegistry.resolveConversion(nameUpper);
     if (conversion) {
@@ -9254,8 +9874,12 @@ export class CodeGenerator {
         // expression is. Without it `TO_UINT(time_var)` lowers to a
         // `static_cast<uint16_t>(raw_ns)` and the user sees the low 16 bits of
         // a nanosecond count.
-        return this.scaleConversionArg(
-          generated,
+        return this.zeroExtendArg(
+          this.scaleConversionArg(
+            generated,
+            conversion.fromType.toUpperCase(),
+            conversion.toType.toUpperCase(),
+          ),
           conversion.fromType.toUpperCase(),
           conversion.toType.toUpperCase(),
         );
@@ -9263,9 +9887,16 @@ export class CodeGenerator {
       return `${this.runtimeFunction(conversion.cppName)}(${args.join(", ")})`;
     }
 
-    // 2. Check for standard function (may have different cppName)
+    // 2. Check for standard function (may have different cppName). A date
+    // and time function a linked library defines itself is the library's
+    // (OSCAT's DAY_OF_WEEK counts from Monday = 1; iec_date.hpp).
     const stdFunc = this.stdRegistry.lookup(nameUpper);
-    if (stdFunc) {
+    if (
+      stdFunc &&
+      !(
+        stdFunc.category === "time" && this.libraryFunctionBlocks.has(nameUpper)
+      )
+    ) {
       if (
         stdFunc.isConversion &&
         stdFunc.specificReturnType &&
@@ -9297,8 +9928,12 @@ export class CodeGenerator {
         if (idx === 0 && stdFunc.isConversion && stdFunc.specificReturnType) {
           const fromType = this.inferExprType(arg.value);
           if (fromType) {
-            generated = this.scaleConversionArg(
-              generated,
+            generated = this.zeroExtendArg(
+              this.scaleConversionArg(
+                generated,
+                fromType.toUpperCase(),
+                stdFunc.specificReturnType.toUpperCase(),
+              ),
               fromType.toUpperCase(),
               stdFunc.specificReturnType.toUpperCase(),
             );
@@ -9329,6 +9964,17 @@ export class CodeGenerator {
           argTypes[idx] = base;
         });
       }
+      // A CHAR (WCHAR) is a STRING (WSTRING) of one character where one is
+      // wanted (IEC 61131-3 Table 34, NOTE 2 and 3).
+      expr.arguments.forEach((arg, idx) => {
+        const param = stdFunc.params[Math.min(idx, stdFunc.params.length - 1)];
+        if (param?.constraint !== "ANY_STRING" || idx >= args.length) return;
+        const t = this.inferExprType(arg.value)?.toUpperCase();
+        if (t !== "CHAR" && t !== "WCHAR") return;
+        args[idx] =
+          `${t === "CHAR" ? "TO_STRING" : "TO_WSTRING"}(${args[idx]})`;
+        argTypes[idx] = t === "CHAR" ? "STRING" : "WSTRING";
+      });
       this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc, argTypes);
       this.castSelectionInputs(args, expr.arguments, stdFunc.name);
       return `${this.runtimeFunction(stdFunc.cppName)}(${args.join(", ")})`;
@@ -9375,7 +10021,7 @@ export class CodeGenerator {
     ) {
       const reordered = this.reorderNamedArguments(expr);
       if (reordered) {
-        return `${expr.functionName}(${reordered.join(", ")})`;
+        return `${this.functionCallee(expr.functionName)}(${reordered.join(", ")})`;
       }
     }
 
@@ -9480,7 +10126,22 @@ export class CodeGenerator {
       );
     }
 
-    return `${expr.functionName}(${args.join(", ")})`;
+    return `${this.functionCallee(expr.functionName)}(${args.join(", ")})`;
+  }
+
+  /**
+   * The C++ name a call of a user function uses: qualified when a variable of
+   * the scope has the function's name (`f : FB; x := F(5);`, names being
+   * case-insensitive), which would hide the function in C++.
+   */
+  private functionCallee(name: string): string {
+    return !name.includes(".") &&
+      this.currentScopeVarTypes.has(name.toUpperCase()) &&
+      this.ast?.functions.some(
+        (f) => f.name.toUpperCase() === name.toUpperCase(),
+      ) === true
+      ? `strucpp::${name}`
+      : name;
   }
 
   /**
@@ -10708,7 +11369,11 @@ export class CodeGenerator {
     }
     const declaredType =
       this.currentScopeVarTypes.get(functionName.toUpperCase()) ??
-      this.fileScopeGlobalTypes().get(functionName.toUpperCase());
+      this.fileScopeGlobalTypes().get(functionName.toUpperCase()) ??
+      (instance === undefined &&
+      !this.isVariableInScope(functionName.toUpperCase())
+        ? this.byNameProgram(functionName)?.programType
+        : undefined);
     if (!declaredType) {
       // A block reached through a structure: walk the members to its type.
       // A method name resolves to no member, so a method call falls through.
@@ -10854,6 +11519,51 @@ export class CodeGenerator {
             fieldAccess: [],
             isDereference: false,
           };
+
+    // EN FALSE: the block is not called and no input or output is passed
+    // (IEC 61131-3 6.6.1.5: IF EN THEN call; ENO := TRUE; ELSE ENO := FALSE)
+    const enArg = call.arguments.find(
+      (a) => a.name?.toUpperCase() === "EN" && !a.isOutput,
+    );
+    if (enArg !== undefined) {
+      const enoArg = call.arguments.find(
+        (a) => a.name?.toUpperCase() === "ENO" && a.isOutput,
+      );
+      const inner = indent + this.options.indent;
+      this.emit(`${indent}if (${this.generateExpression(enArg.value)}) {`);
+      this.generateFBInvocation(
+        { ...call, arguments: call.arguments.filter((a) => a !== enArg) },
+        inner,
+      );
+      this.emit(`${indent}} else {`);
+      if (this.isGlobalAccess(instanceExpr)) {
+        const lockUpper = instanceExpr.name.toUpperCase();
+        const target = this.renderUnderLock(lockUpper, inner, () =>
+          this.renderAccessTail("(*__glk)", instanceExpr, lockUpper),
+        );
+        this.emit(
+          `${inner}${this.globalRefOf(instanceExpr.name)!.acc}with_lock([&](auto* __glk){ ${target}.ENO = false; });`,
+        );
+      } else {
+        const instance =
+          call.instance !== undefined
+            ? this.generateExpression(call.instance)
+            : rawName.includes(".")
+              ? this.dottedInstanceName(rawName, call.sourceSpan)
+              : this.instanceBaseName(rawName);
+        this.emit(`${inner}${instance}.ENO = false;`);
+      }
+      if (enoArg !== undefined) {
+        this.emitCaptureToLvalue(
+          enoArg.value,
+          enoArg.negated === true ? "true" : "false",
+          inner,
+        );
+      }
+      this.emit(`${indent}}`);
+      return;
+    }
+
     if (this.isGlobalAccess(instanceExpr)) {
       const instanceFbType = this.getFBInvocationType(
         call.functionName,
@@ -11117,7 +11827,21 @@ export class CodeGenerator {
         for (const m of unbound) {
           this.emit(`${bi}${instanceName}.${m}.require();`);
         }
-        this.emitPOUCallLine(instanceName, call.functionName, bi);
+        if (
+          fbTypeName !== undefined &&
+          this.taskedFbTypes().has(fbTypeName.toUpperCase())
+        ) {
+          // an instance its own task runs: the call passes its inputs only
+          this.emit(`${bi}if (!${instanceName}.__STRUCPP_TASKED) {`);
+          this.emitPOUCallLine(
+            instanceName,
+            call.functionName,
+            bi + this.options.indent,
+          );
+          this.emit(`${bi}}`);
+        } else {
+          this.emitPOUCallLine(instanceName, call.functionName, bi);
+        }
       },
       `${instanceName}.ENO`,
       enoNegated,
@@ -11819,7 +12543,21 @@ export class CodeGenerator {
    * prefixes (e.g., "s." for SETUP variables in test codegen).
    */
   protected resolveVariableBaseName(name: string): string {
+    // a program called or read by name (CODESYS): its one instance
+    const prog = this.byNameProgram(name);
+    if (prog && !this.isVariableInScope(name.toUpperCase()))
+      return `(*${byNamePointer(prog.programType)})`;
     return name;
+  }
+
+  /** A program another POU calls or reads by name (ConfigurationDecl.byName). */
+  private byNameProgram(
+    name: string,
+  ): { programType: string; instanceName: string; own: boolean } | undefined {
+    const upper = name.toUpperCase();
+    return this.projectModel?.configurations[0]?.byName?.find(
+      (p) => p.programType.toUpperCase() === upper,
+    );
   }
 
   /**
@@ -12625,13 +13363,21 @@ export class CodeGenerator {
     // integer-address ctor (the `0` literal matches both the nullptr_t and the
     // uintptr_t overload). The default ctor sets the pointer to nullptr, which
     // is exactly the IEC default. References are bound later via REF= / :=
-    // REF(); pointers via := ADR()/&.
+    // REF(); pointers via := ADR()/&. A declared initial value (`r : REF_TO
+    // INT := REF(i)`, IEC 61131-3 Table 14 6) is the initialiser, as a
+    // FUNCTION_BLOCK's constructor has it.
     if (
       decl.referenceKind === "ref_to" ||
       decl.referenceKind === "reference_to" ||
       decl.referenceKind === "pointer_to"
     ) {
-      return undefined;
+      return decl.initialValue
+        ? this.generateInitializer(
+            decl.initialValue,
+            this.mapTypeRefToCpp(this.projectVarToTypeRef(decl)),
+            decl.typeName,
+          )
+        : undefined;
     }
     const inPlace = this.lifecycleCtorArgs(
       this.projectVarToTypeRef(decl),
@@ -12683,6 +13429,16 @@ export class CodeGenerator {
   ): string {
     const enumerator = this.enumeratorOfType(value, stTypeName);
     if (enumerator !== undefined) return enumerator;
+    // `c : CHAR := 'A'`: the literal is the character
+    const charType = stTypeName?.toUpperCase();
+    if (
+      (charType === "CHAR" || charType === "WCHAR") &&
+      value.kind === "LiteralExpression" &&
+      value.typePrefix === undefined &&
+      (value.literalType === "STRING" || value.literalType === "WSTRING")
+    ) {
+      return this.charLiteral(value.rawValue, charType === "WCHAR");
+    }
     if (!isStructInitializerValue(value)) {
       return this.generateExpression(value);
     }
@@ -12832,6 +13588,14 @@ export class CodeGenerator {
           instances.push(inst);
         }
       }
+    }
+    // a program called by name that no task runs: an instance of its own
+    for (const p of config.byName ?? []) {
+      if (p.own)
+        instances.push({
+          instanceName: p.instanceName,
+          programType: p.programType,
+        });
     }
     return instances;
   }

@@ -216,6 +216,17 @@ export function lowerDirectAddresses(
         used.set(n, d);
     declareExternal(fb.varBlocks, used);
   }
+  // a program instance's connection to a direct address (Table 62 8a, 9a):
+  // the configuration reaches its globals itself
+  if (inConfiguration)
+    for (const c of ast.configurations)
+      for (const r of c.resources)
+        for (const i of r.programInstances)
+          if (i.connections)
+            lower(
+              [],
+              i.connections.map((x) => x.value),
+            );
   const block = (): VarBlock =>
     ({
       kind: "VarBlock",

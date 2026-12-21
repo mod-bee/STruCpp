@@ -42,6 +42,12 @@ export interface StdFunctionParam {
   aliases?: readonly string[];
   /** An output of the function, bound with `=>` (SPLIT_DATE's YEAR, MONTH and DAY). */
   isOutput?: boolean;
+  /**
+   * An input of a generic type that does not share its type with the other
+   * inputs of that generic type (CONCAT_DATE's YEAR, MONTH and DAY are each
+   * of any integer type, IEC 61131-3 Table 36).
+   */
+  ownType?: boolean;
 }
 
 /**
@@ -66,6 +72,15 @@ export interface StdFunctionDescriptor {
   minArgs?: number;
   /** Whether this is a type conversion function */
   isConversion: boolean;
+  /**
+   * A form of a function the C++ writer lowers on its own: a typed form of a
+   * standard function (ADD_INT, MUX_INT_REAL), a typed truncation
+   * (REAL_TRUNC_INT) or a BCD conversion (WORD_BCD_TO_UINT, TO_BCD_WORD).
+   */
+  form?:
+    | { kind: "typed"; base: string; type: string }
+    | { kind: "trunc"; to: string }
+    | { kind: "bcd"; decode: boolean; from?: string; to: string };
   /** Function category */
   category:
     | "numeric"
@@ -275,19 +290,7 @@ const LONG_TIME_TYPE_NAMES = new Set([
 export class StdFunctionRegistry {
   private functions: Map<string, StdFunctionDescriptor> = new Map();
 
-  /**
-   * `frontendOnly`: STruC++ is the front end of another code generator
-   * (CompileOptions.externalCodegen), which also gives the standard functions
-   * that this runtime's C++ does not have: the typed forms (Table 21 2a, ADD_INT),
-   * TRUNC_* and the BCD conversions (Table 22), the typed time functions (Table
-   * 35), CONCAT/SPLIT/DAY_OF_WEEK (Table 36) and endianness (Table 37). Without
-   * it they stay unknown names, so this compiler's own C++ never calls a
-   * function the runtime lacks.
-   */
-  private readonly frontendOnly: boolean;
-
-  constructor(options: { frontendOnly?: boolean } = {}) {
-    this.frontendOnly = options.frontendOnly === true;
+  constructor() {
     this.registerAll();
   }
 
@@ -307,7 +310,6 @@ export class StdFunctionRegistry {
    * USINT_TO_BCD_BYTE, TO_BCD_WORD).
    */
   private resolveTyped(upper: string): StdFunctionDescriptor | undefined {
-    if (!this.frontendOnly) return undefined;
     const ints = INTEGER_TYPE_NAMES,
       bits = BCD_TYPE_NAMES;
     const conv = (
@@ -333,41 +335,64 @@ export class StdFunctionRegistry {
     });
     let m = /^(?:(REAL|LREAL)_)?TRUNC_([A-Z]+)$/.exec(upper);
     if (m && ints.has(m[2]!)) {
-      return conv(
-        upper,
-        m[1]
-          ? specific(m[1])
-          : { name: "IN", constraint: "ANY_REAL", isByRef: false },
-        m[2]!,
-      );
+      return {
+        ...conv(
+          upper,
+          m[1]
+            ? specific(m[1])
+            : { name: "IN", constraint: "ANY_REAL", isByRef: false },
+          m[2]!,
+        ),
+        form: { kind: "trunc", to: m[2]! },
+      };
     }
+    const bcd = (
+      desc: StdFunctionDescriptor,
+      decode: boolean,
+      from: string | undefined,
+      to: string,
+    ): StdFunctionDescriptor => ({
+      ...desc,
+      form: { kind: "bcd", decode, ...(from ? { from } : {}), to },
+    });
     m = /^(?:([A-Z]+)_)?BCD_TO_([A-Z]+)$/.exec(upper);
     if (m && ints.has(m[2]!) && (m[1] === undefined || bits.has(m[1]))) {
-      return conv(
-        upper,
-        m[1]
-          ? specific(m[1])
-          : { name: "IN", constraint: "ANY_BIT", isByRef: false },
+      return bcd(
+        conv(
+          upper,
+          m[1]
+            ? specific(m[1])
+            : { name: "IN", constraint: "ANY_BIT", isByRef: false },
+          m[2]!,
+        ),
+        true,
+        m[1],
         m[2]!,
       );
     }
     m = /^(?:([A-Z]+)_)?TO_BCD_([A-Z]+)$/.exec(upper);
     if (m && bits.has(m[2]!) && (m[1] === undefined || ints.has(m[1]))) {
-      return conv(
-        upper,
-        m[1]
-          ? specific(m[1])
-          : { name: "IN", constraint: "ANY_INT", isByRef: false },
+      return bcd(
+        conv(
+          upper,
+          m[1]
+            ? specific(m[1])
+            : { name: "IN", constraint: "ANY_INT", isByRef: false },
+          m[2]!,
+        ),
+        false,
+        m[1],
         m[2]!,
       );
     }
     // CODESYS Util: BCD_TO_BYTE/WORD/DWORD and BYTE/WORD/DWORD_TO_BCD keep
     // the bit string's type; INT_TO_BCD makes a BYTE of an INT
-    m =
-      /^BCD_TO_(BYTE|WORD|DWORD)$/.exec(upper) ??
-      /^(BYTE|WORD|DWORD)_TO_BCD$/.exec(upper);
-    if (m) return conv(upper, specific(m[1]!), m[1]!);
-    if (upper === "INT_TO_BCD") return conv(upper, specific("INT"), "BYTE");
+    m = /^BCD_TO_(BYTE|WORD|DWORD)$/.exec(upper);
+    if (m) return bcd(conv(upper, specific(m[1]!), m[1]!), true, m[1], m[1]!);
+    m = /^(BYTE|WORD|DWORD)_TO_BCD$/.exec(upper);
+    if (m) return bcd(conv(upper, specific(m[1]!), m[1]!), false, m[1], m[1]!);
+    if (upper === "INT_TO_BCD")
+      return bcd(conv(upper, specific("INT"), "BYTE"), false, "INT", "BYTE");
     // MUX_*_** (IEC 61131-3 Table 32, c): K of type *, the other inputs and the result of type **
     m = /^MUX_([A-Z]+)_([A-Z_]+)$/.exec(upper);
     const mux = this.functions.get("MUX");
@@ -380,6 +405,7 @@ export class StdFunctionRegistry {
       return {
         ...mux,
         name: upper,
+        form: { kind: "typed", base: "MUX", type: m[2]! },
         returnConstraint: "specific",
         returnMatchesFirstParam: false,
         specificReturnType: m[2]!,
@@ -403,6 +429,7 @@ export class StdFunctionRegistry {
     return {
       ...base,
       name: upper,
+      form: { kind: "typed", base: base.name, type },
       returnConstraint: base.returnConstraint === "BOOL" ? "BOOL" : "specific",
       returnMatchesFirstParam: false,
       specificReturnType: base.returnConstraint === "BOOL" ? "BOOL" : type,
@@ -1250,6 +1277,7 @@ export class StdFunctionRegistry {
                 name: pName,
                 constraint: pType as TypeConstraint,
                 isByRef: false,
+                ownType: true,
               }
             : {
                 name: pName,
@@ -1334,7 +1362,6 @@ export class StdFunctionRegistry {
     this.functions.get("CONCAT_DATE_TOD")!.params[1]!.aliases = ["TOD"];
     timeFn("DATE_OF_DT", "DATE", [["IN", "DT"]]);
     timeFn("TOD_OF_DT", "TOD", [["IN", "DT"]]);
-    if (!this.frontendOnly) return;
     // IEC 61131-3 Table 35: the typed time functions of both sets of types
     for (const [name, returns, in1, in2] of [
       ["ADD_LTIME", "LTIME", "LTIME", "LTIME"],
@@ -1409,6 +1436,7 @@ export class StdFunctionRegistry {
     split("SPLIT_DT", "DT", [...date, ...tod]);
     split("SPLIT_LDT", "LDT", [...date, ...tod]);
     timeFn("DAY_OF_WEEK", "USINT", [["IN", "DATE"]]);
+    this.functions.get("DAY_OF_WEEK")!.cppName = "IEC_DAY_OF_WEEK";
     // IEC 61131-3 Table 37: endianness
     for (const name of [
       "TO_BIG_ENDIAN",

@@ -89,6 +89,14 @@ export interface CompileOptions {
   iecIdentifiers?: boolean;
 
   /**
+   * A flat, byte-addressed image for located variables, with each area's size in bytes (ModBee: I 64, Q 64, M 128).
+   * An address's number is then the byte it starts at, whatever its size (`%IW21` is bytes 21 and 22; a bit with
+   * one level, `%IX9`, counts bits from the area's first byte), and a located variable whose bytes go past the end
+   * of its area is an error. Without it the runtime binds the addresses and sets their limits (OpenPLC's slots).
+   */
+  locatedAreas?: { I: number; Q: number; M: number };
+
+  /**
    * The checked AST goes to another code generator: rules that exist only for the C++ output are not applied
    * (a global named as a standard function's C++ name).
    */

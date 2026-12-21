@@ -98,4 +98,24 @@ describe("constants outside their type's range", () => {
       ).length,
     ).toBeGreaterThan(0);
   });
+
+  it("refuses a constant FOR final value outside the control variable's type (7.3.3.4.2)", () => {
+    expect(
+      errorsOf("s : SINT; c : INT;", "FOR s := 120 TO 200 DO c := c + 1; END_FOR;"),
+    ).toEqual(["200 is outside the range of SINT (-128..127)"]);
+    expect(
+      errorsOf(
+        "u : USINT; c : INT;",
+        "FOR u := 3 TO LAST BY -1 DO c := c + 1; END_FOR;",
+        "VAR_GLOBAL CONSTANT LAST : INT := -1; END_VAR",
+      ),
+    ).toEqual(["-1 is outside the range of USINT (0..255)"]);
+    // the type's own ends, and a final value held in a variable, compile
+    expect(
+      errorsOf(
+        "s : SINT; u : USINT; e : INT := 200; c : INT;",
+        "FOR s := 120 TO 127 DO c := c + 1; END_FOR; FOR u := 250 TO 255 DO c := c + 1; END_FOR; FOR s := 0 TO e DO c := c + 1; END_FOR;",
+      ),
+    ).toEqual([]);
+  });
 });

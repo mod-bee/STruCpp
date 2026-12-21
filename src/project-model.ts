@@ -22,7 +22,12 @@ import type {
   VarDeclaration,
   Expression,
   Argument,
+  Statement,
+  VariableExpression,
+  FunctionCallExpression,
+  ProgramConnection,
 } from "./frontend/ast.js";
+import { walkAST } from "./ast-utils.js";
 
 import type { CompileError, SourceSpan } from "./types.js";
 
@@ -148,6 +153,14 @@ export interface ProgramInstanceDecl {
   instanceName: string;
   programType: string;
   taskName?: string;
+  /** `PROGRAM RETAIN P WITH T : M` (IEC 61131-3 6.5.6.2): every variable of
+   *  the instance is retained but those declared NON_RETAIN or CONSTANT, the
+   *  inputs at %I, and those of its function block instances, which keep
+   *  their own declarations (as ModBee has it). */
+  retain?: boolean;
+  /** `P(x1 := %IX1.1, OUT1 => w)` (Table 62 8a to 9b): an input set before
+   *  each run of the instance, an output copied after it. */
+  connections?: ProgramConnection[];
 }
 
 /**
@@ -168,7 +181,37 @@ export interface TaskDecl {
    *  runtime error, a stuck scan, the PLC stopped by it) before the runtime
    *  recovers it - at most a few times a day; absent = stop and stay stopped. */
   restartOnFault?: number;
+  /** cyclic: on its INTERVAL; event: on each rising edge of `single` and, with
+   *  an INTERVAL, on it while `single` is FALSE (IEC 61131-3 6.8.2 a, b), and
+   *  without SINGLE or INTERVAL never; freewheeling: the task FREEWHEELING of
+   *  the programs without WITH, at the lowest priority, again as soon as it
+   *  ends (6.8.2 d). Absent: cyclic. */
+  kind?: "cyclic" | "event" | "freewheeling";
+  /** The BOOL of SINGLE as written: a global variable or an output of a
+   *  program instance (Annex A, Data_Source). */
+  single?: Expression;
   programInstances: ProgramInstanceDecl[];
+  /** The function block instances this task runs (`P2 : G(FB1 WITH SLOW_1)`,
+   *  IEC 61131-3 6.8.2 e), after its programs. */
+  blocks?: TaskedBlock[];
+}
+
+/**
+ * An instance of a program's VAR that a task of its own runs (Table 62 6b),
+ * as ModBee runs it: on a copy of its own (`run`); after each run the copy
+ * goes whole to an `outbox`, which the program's task copies into the
+ * program's instance (all but its inputs) before each run of the program; the
+ * inputs the program sets go to an `inbox` after it, and into `run` before
+ * the block's next run. A call of the instance in the program passes its
+ * inputs only (6.8.2 e, g).
+ */
+export interface TaskedBlock {
+  /** The program instance and its block instance (upper case). */
+  program: string;
+  instance: string;
+  /** The block's type as declared, and its VAR_INPUTs (its bases' too). */
+  fbType: string;
+  inputs: string[];
 }
 
 /**
@@ -187,6 +230,12 @@ export interface ConfigurationDecl {
   name: string;
   globalVars: ProjectVarDeclaration[];
   resources: ResourceDecl[];
+  /** Programs another POU calls or reads by name (`Prg(in := 1)`, `x :=
+   *  Prg.out`), as CODESYS and TwinCAT have them: "Programs do not have
+   *  instances", so the name means the one instance a task runs, or, when no
+   *  task runs the program, an instance of its own (`own`), named as the
+   *  program, that only those calls run. */
+  byName?: Array<{ programType: string; instanceName: string; own: boolean }>;
 }
 
 /**
@@ -417,10 +466,8 @@ export function parseDateLiteralToDays(literal: string): bigint {
  * rounding mode). Returns 0 for unparsable input.
  */
 export function parseTodLiteralToNs(literal: string): bigint {
-  const stripped = literal.replace(
-    /^(LTIME_OF_DAY|LTOD|TIME_OF_DAY|TOD)#/i,
-    "",
-  );
+  // the literal's value comes with its underscores taken out (TIMEOFDAY#)
+  const stripped = literal.replace(/^(L?TIME_?OF_?DAY|L?TOD)#/i, "");
   const m = stripped.match(/^(\d+):(\d+)(?::(\d+)(?:\.(\d+))?)?$/);
   if (!m) return 0n;
   const hh = m[1] ?? "0";
@@ -445,10 +492,7 @@ export function parseTodLiteralToNs(literal: string): bigint {
  * Returns 0 for unparsable input.
  */
 export function parseDtLiteralToNs(literal: string): bigint {
-  const stripped = literal.replace(
-    /^(LDATE_AND_TIME|LDT|DATE_AND_TIME|DT)#/i,
-    "",
-  );
+  const stripped = literal.replace(/^(L?DATE_?AND_?TIME|L?DT)#/i, "");
   const m = stripped.match(
     /^(\d+)-(\d+)-(\d+)-(\d+):(\d+)(?::(\d+)(?:\.(\d+))?)?$/,
   );
@@ -517,7 +561,7 @@ export function parseTimeLiteral(literal: string): TimeValue {
  */
 export class ProjectModelBuilder {
   /** A back end of the caller's runs the tasks: STruC++'s own C++ output's
-   *  limits (periodic tasks only, no connections) are not checked. */
+   *  limits (no connections) are not checked. */
   constructor(private readonly options: { externalCodegen?: boolean } = {}) {}
   private errors: CompileError[] = [];
   private warnings: CompileError[] = [];
@@ -525,6 +569,12 @@ export class ProjectModelBuilder {
   private functions: Map<string, FunctionDecl> = new Map();
   private functionBlocks: Map<string, FunctionBlockDecl> = new Map();
   private configurations: ConfigurationDecl[] = [];
+
+  /** The VAR_GLOBAL CONSTANTs of the configuration being processed, by
+   *  upper-case name: what a task's INTERVAL may name. */
+  private timeConstants: Map<string, Expression> = new Map();
+  /** The tasks of the configuration being processed, by upper-case name. */
+  private configTaskNames: Set<string> = new Set();
 
   /** File-level VAR_GLOBALs by upper-case name — see collectFileScopeGlobals. */
   private fileScopeGlobals: Map<string, ProjectVarDeclaration> = new Map();
@@ -573,6 +623,12 @@ export class ProjectModelBuilder {
         second.sourceSpan.startLine,
         second.sourceSpan.startCol,
       );
+    }
+
+    if (!this.options.externalCodegen) {
+      this.checkConnections(ast);
+      this.assignTaskedBlocks(ast);
+      this.resolveProgramsByName(ast);
     }
 
     // Third pass: validate VAR_EXTERNAL references
@@ -749,6 +805,23 @@ export class ProjectModelBuilder {
    */
   private processConfiguration(config: ConfigurationDeclaration): void {
     const globalVars: ProjectVarDeclaration[] = [];
+    // the VAR_GLOBAL CONSTANTs an INTERVAL may name: the configuration's,
+    // its resources' and those outside it
+    this.timeConstants = new Map();
+    this.configTaskNames = new Set();
+    for (const block of [
+      ...config.varBlocks,
+      ...config.resources.flatMap((r) => r.varBlocks),
+    ]) {
+      if (block.blockType !== "VAR_GLOBAL" || !block.isConstant) continue;
+      for (const decl of block.declarations)
+        for (const n of decl.names)
+          if (decl.initialValue)
+            this.timeConstants.set(n.toUpperCase(), decl.initialValue);
+    }
+    for (const [n, g] of this.fileScopeGlobals)
+      if (g.isConstant && g.initialValue && !this.timeConstants.has(n))
+        this.timeConstants.set(n, g.initialValue);
 
     // Collect VAR_GLOBAL declarations
     for (const block of config.varBlocks) {
@@ -775,6 +848,299 @@ export class ProjectModelBuilder {
   }
 
   /**
+   * The instances `FB1 WITH SLOW_1` of the program instances (6.8.2 e), each
+   * given to its task (TaskDecl.blocks), checked as ModBee checks them: a
+   * function block instance of the program's VAR, of a block without
+   * VAR_IN_OUT or methods (its task runs it on a copy of its own), declared
+   * in this source (not a block of a library).
+   */
+  private assignTaskedBlocks(ast: CompilationUnit): void {
+    const config = ast.configurations[0];
+    const model = this.configurations[0];
+    if (config === undefined || model === undefined) return;
+    const tasks = new Map(
+      model.resources.flatMap((r) =>
+        r.tasks.map((t) => [t.name.toUpperCase(), t] as const),
+      ),
+    );
+    const fbOf = (name: string): FunctionBlockDeclaration | undefined =>
+      ast.functionBlocks.find(
+        (f) => f.name.toUpperCase() === name.toUpperCase(),
+      );
+    for (const resource of config.resources)
+      for (const instance of resource.programInstances)
+        for (const b of instance.fbTasks ?? []) {
+          const program = instance.instanceName.toUpperCase();
+          const name = b.instanceName.toUpperCase();
+          const report = (message: string): void =>
+            this.addError(
+              message,
+              b.sourceSpan.startLine,
+              b.sourceSpan.startCol,
+            );
+          const task = tasks.get(b.taskName.toUpperCase());
+          if (!task) {
+            report(
+              `${name} WITH ${b.taskName.toUpperCase()}: there is no TASK ${b.taskName.toUpperCase()}`,
+            );
+            continue;
+          }
+          if (
+            [...tasks.values()].some((t) =>
+              t.blocks?.some(
+                (x) => x.program === program && x.instance === name,
+              ),
+            )
+          ) {
+            report(`${program}.${name} is given a task twice`);
+            continue;
+          }
+          const prog = ast.programs.find(
+            (p) => p.name.toUpperCase() === instance.programType.toUpperCase(),
+          );
+          if (!prog) continue;
+          const where = `${prog.name.toUpperCase()}.${name} WITH a task`;
+          let section: VarBlock | undefined;
+          let decl: VarDeclaration | undefined;
+          for (const vb of prog.varBlocks)
+            for (const d of vb.declarations)
+              if (d.names.some((n) => n.toUpperCase() === name)) {
+                section = vb;
+                decl = d;
+              }
+          if (!section || !decl) {
+            report(
+              `${where}: PROGRAM ${prog.name.toUpperCase()} declares no ${name}`,
+            );
+            continue;
+          }
+          const fb = fbOf(decl.type.name);
+          if (!fb || decl.type.arrayDimensions || decl.type.isReference) {
+            const library = (ast.libraryFunctionBlocks ?? []).some(
+              (f) => f.name.toUpperCase() === decl.type.name.toUpperCase(),
+            );
+            report(
+              library
+                ? `${where}: ${decl.type.name.toUpperCase()} is a block of the host (C++), which runs where it is called`
+                : `${where}: ${name} is not a function block instance (IEC 61131-3 6.8.2 e: a task runs a function block instance)`,
+            );
+            continue;
+          }
+          if (section.blockType !== "VAR" || decl.address !== undefined) {
+            report(
+              `${where}: the instance is declared in ${section.blockType}${decl.address !== undefined ? " AT" : ""}; a task runs an instance of the program's VAR`,
+            );
+            continue;
+          }
+          const inputs: string[] = [];
+          let bad = false;
+          for (
+            let t: FunctionBlockDeclaration | undefined = fb;
+            t;
+            t = t.extends ? fbOf(t.extends) : undefined
+          ) {
+            const tn = t.name.toUpperCase();
+            if (t.varBlocks.some((vb) => vb.blockType === "VAR_IN_OUT")) {
+              report(
+                `${where}: ${tn} has VAR_IN_OUT, which would reach the program's variables while its task runs it`,
+              );
+              bad = true;
+              break;
+            }
+            if (t.methods.length > 0) {
+              report(
+                `${where}: ${tn} has methods, which run in the POU that calls them (IEC 61131-3 6.8.2 NOTE 2), not under the block's task`,
+              );
+              bad = true;
+              break;
+            }
+            for (const vb of t.varBlocks)
+              if (vb.blockType === "VAR_INPUT")
+                for (const d of vb.declarations)
+                  inputs.push(...d.names.map((n) => n.toUpperCase()));
+          }
+          if (bad) continue;
+          (task.blocks ??= []).push({
+            program,
+            instance: name,
+            fbType: fb.name,
+            inputs,
+          });
+        }
+  }
+
+  /**
+   * The connections of the program instances (IEC 61131-3 Table 62 8a to 9b;
+   * Annex A Prog_Data_Source, Data_Sink), as ModBee checks them: an input
+   * `:=` a constant, a global variable, a directly represented variable or an
+   * output of a program instance; an output `=>` a global variable or a
+   * directly represented variable. A direct address is by now the located
+   * global it stands for (lowerDirectAddresses).
+   */
+  private checkConnections(ast: CompilationUnit): void {
+    const config = ast.configurations[0];
+    if (config === undefined) return;
+    const programOf = (type: string): ProgramDeclaration | undefined =>
+      ast.programs.find((p) => p.name.toUpperCase() === type.toUpperCase());
+    const instances = new Map(
+      config.resources.flatMap((r) =>
+        r.programInstances.map(
+          (i) => [i.instanceName.toUpperCase(), i.programType] as const,
+        ),
+      ),
+    );
+    const globals = new Set<string>([
+      ...this.fileScopeGlobals.keys(),
+      ...[...config.varBlocks, ...config.resources.flatMap((r) => r.varBlocks)]
+        .filter((b) => b.blockType === "VAR_GLOBAL")
+        .flatMap((b) => b.declarations.flatMap((d) => d.names))
+        .map((n) => n.toUpperCase()),
+    ]);
+    const dir = (type: string, name: string): string | undefined =>
+      programOf(type)?.varBlocks.find((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === name.toUpperCase()),
+        ),
+      )?.blockType;
+    const literal = (e: Expression): boolean =>
+      e.kind === "LiteralExpression" ||
+      (e.kind === "UnaryExpression" &&
+        e.operator === "-" &&
+        literal(e.operand));
+    const plain = (e: Expression): e is VariableExpression =>
+      e.kind === "VariableExpression" &&
+      e.subscripts.length === 0 &&
+      (e.accessChain ?? []).every((s) => s.kind === "field");
+    for (const resource of config.resources)
+      for (const instance of resource.programInstances)
+        for (const c of instance.connections ?? []) {
+          const name = c.name.toUpperCase();
+          const output = c.direction === "output";
+          const at = `${instance.instanceName.toUpperCase()}(${name} ${output ? "=>" : ":="} ...)`;
+          const report = (message: string, span = c.sourceSpan): void =>
+            this.addError(message, span.startLine, span.startCol);
+          const want = output ? "VAR_OUTPUT" : "VAR_INPUT";
+          if (dir(instance.programType, name) !== want) {
+            report(
+              `${at}: ${name} is not a ${want} of PROGRAM ${instance.programType.toUpperCase()}`,
+            );
+            continue;
+          }
+          const v = c.value;
+          const global =
+            plain(v) &&
+            v.fieldAccess.length === 0 &&
+            globals.has(v.name.toUpperCase());
+          if (output) {
+            if (!global)
+              report(
+                `${at}: an output goes to a global variable or a direct address (IEC 61131-3 Annex A, Data_Sink)`,
+                v.sourceSpan,
+              );
+            continue;
+          }
+          const programOutput =
+            plain(v) &&
+            v.fieldAccess.length === 1 &&
+            instances.has(v.name.toUpperCase()) &&
+            dir(instances.get(v.name.toUpperCase())!, v.fieldAccess[0]!) ===
+              "VAR_OUTPUT";
+          if (!(literal(v) || global || programOutput))
+            report(
+              `${at}: an input takes a constant, a global variable, a direct address or an output of a program instance (IEC 61131-3 Annex A, Prog_Data_Source)`,
+              v.sourceSpan,
+            );
+        }
+  }
+
+  /**
+   * The programs a POU calls or reads by name, and the instance each name
+   * means (ConfigurationDecl.byName), in the first configuration: the one this
+   * controller runs.
+   */
+  private resolveProgramsByName(ast: CompilationUnit): void {
+    const config = this.configurations[0];
+    if (config === undefined || this.programs.size === 0) return;
+    const used = new Map<string, SourceSpan>();
+    const pous: Array<{ varBlocks: VarBlock[]; body: Statement[] }> = [
+      ...ast.programs,
+      ...ast.functions,
+      ...ast.functionBlocks,
+      ...ast.functionBlocks.flatMap((fb) =>
+        (fb.methods ?? []).map((m) => ({
+          varBlocks: [...fb.varBlocks, ...m.varBlocks],
+          body: m.body,
+        })),
+      ),
+    ];
+    for (const pou of pous) {
+      const own = new Set(
+        pou.varBlocks.flatMap((b) =>
+          b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+        ),
+      );
+      const note = (name: string, span: SourceSpan): void => {
+        const upper = name.split(".")[0]!.toUpperCase();
+        if (
+          this.programs.has(upper) &&
+          !own.has(upper) &&
+          !this.fileScopeGlobals.has(upper) &&
+          !config.globalVars.some((g) => g.name.toUpperCase() === upper) &&
+          !used.has(upper)
+        )
+          used.set(upper, span);
+      };
+      for (const stmt of pou.body)
+        walkAST(stmt, (node) => {
+          if (node.kind === "VariableExpression")
+            note((node as VariableExpression).name, node.sourceSpan);
+          else if (node.kind === "FunctionCallExpression")
+            note(
+              (node as FunctionCallExpression).functionName,
+              node.sourceSpan,
+            );
+        });
+    }
+    if (used.size === 0) return;
+    const instances = config.resources.flatMap((r) =>
+      r.tasks.flatMap((t) => t.programInstances),
+    );
+    config.byName = [];
+    for (const [upper, span] of used) {
+      const prog = this.programs.get(upper)!;
+      const runs = instances.filter(
+        (i) => i.programType.toUpperCase() === upper,
+      );
+      if (runs.length > 1) {
+        this.addError(
+          `program ${prog.name} runs as ${runs.map((r) => r.instanceName).join(", ")}: its name alone does not say which of them a call or ${prog.name}.x means`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        continue;
+      }
+      if (
+        runs.length === 0 &&
+        instances.some((i) => i.instanceName.toUpperCase() === upper)
+      ) {
+        this.addError(
+          `program ${prog.name} is called by name, but a program instance of another program has that name`,
+          span.startLine,
+          span.startCol,
+          span.file,
+        );
+        continue;
+      }
+      config.byName.push({
+        programType: prog.name,
+        instanceName: runs[0]?.instanceName ?? prog.name,
+        own: runs.length === 0,
+      });
+    }
+  }
+
+  /**
    * Process a resource declaration.
    */
   private processResource(
@@ -786,31 +1152,37 @@ export class ProjectModelBuilder {
     // First, collect all tasks
     const taskMap = new Map<string, TaskDecl>();
     for (const task of resource.tasks) {
+      // one name among the tasks of all resources, as ModBee runs them
+      if (
+        !this.options.externalCodegen &&
+        (taskMap.has(task.name.toUpperCase()) ||
+          this.configTaskNames.has(task.name.toUpperCase()))
+      )
+        this.addError(
+          `TASK ${task.name} is declared twice`,
+          task.sourceSpan.startLine,
+          task.sourceSpan.startCol,
+        );
+      this.configTaskNames.add(task.name.toUpperCase());
       const taskDecl = this.processTask(task);
       taskMap.set(task.name.toUpperCase(), taskDecl);
       tasks.push(taskDecl);
     }
 
     // Then, assign program instances to tasks
+    const instanceNames = new Set<string>();
     for (const instance of resource.programInstances) {
       const instanceDecl = this.processProgramInstance(instance, configName);
-      if (!this.options.externalCodegen) {
-        const unsupported = [
-          ...(instance.retain ? [`PROGRAM ${instance.retain}`] : []),
-          ...(instance.fbTasks
-            ? ["a function block WITH a task (Table 62 6b)"]
-            : []),
-          ...(instance.connections
-            ? ["connections to its inputs and outputs (Table 62 8, 9)"]
-            : []),
-        ];
-        if (unsupported.length > 0)
-          this.addError(
-            `Program instance '${instance.instanceName}': STruC++'s C++ output does not support ${unsupported.join(", ")}`,
-            instance.sourceSpan.startLine,
-            instance.sourceSpan.startCol,
-          );
-      }
+      if (
+        !this.options.externalCodegen &&
+        instanceNames.has(instance.instanceName.toUpperCase())
+      )
+        this.addError(
+          `program instance ${instance.instanceName} is declared twice`,
+          instance.sourceSpan.startLine,
+          instance.sourceSpan.startCol,
+        );
+      instanceNames.add(instance.instanceName.toUpperCase());
 
       // Validate program type exists
       if (!this.programs.has(instance.programType.toUpperCase())) {
@@ -834,17 +1206,28 @@ export class ProjectModelBuilder {
           );
         }
       } else if (!this.options.externalCodegen) {
-        // Program instance without task: STruC++'s C++ output runs it in the
-        // first task. (The external code generator runs it at the lowest
-        // priority, again as soon as it ends, IEC 61131-3 6.8.2 d.)
-        const firstTask = tasks[0];
-        if (firstTask !== undefined) {
-          firstTask.programInstances.push(instanceDecl);
-          this.addWarning(
-            `Program instance '${instance.instanceName}' has no task assignment, assigned to '${firstTask.name}'`,
+        // No task association: the lowest priority, released again as soon as
+        // it ends (IEC 61131-3 6.8.2 d), in the task FREEWHEELING, as ModBee's
+        // runtime has it (CODESYS's freewheeling task).
+        let free = taskMap.get("FREEWHEELING");
+        if (free !== undefined && free.kind !== "freewheeling") {
+          this.addError(
+            `PROGRAM ${instance.instanceName} has no task, so it runs in the freewheeling task FREEWHEELING (IEC 61131-3 6.8.2 d); a task of that name is declared already`,
             instance.sourceSpan.startLine,
             instance.sourceSpan.startCol,
           );
+        } else {
+          if (free === undefined) {
+            free = {
+              name: "FREEWHEELING",
+              kind: "freewheeling",
+              priority: 255,
+              programInstances: [],
+            };
+            taskMap.set("FREEWHEELING", free);
+            tasks.push(free);
+          }
+          free.programInstances.push(instanceDecl);
         }
       }
     }
@@ -862,6 +1245,7 @@ export class ProjectModelBuilder {
   private processTask(task: TaskDeclaration): TaskDecl {
     let interval: TimeValue | undefined;
     let priority: number | undefined;
+    let single: Expression | undefined;
 
     // Task_Init: '(' ( 'SINGLE' ':=' Data_Source ',' )? ( 'INTERVAL' ':='
     // Data_Source ',' )? 'PRIORITY' ':=' Unsigned_Int ')' (IEC 61131-3 Annex A)
@@ -880,7 +1264,21 @@ export class ProjectModelBuilder {
         continue;
       }
       if (upperName === "INTERVAL") {
-        interval = this.extractTimeValue(expr);
+        // a constant TIME, a literal or a VAR_GLOBAL CONSTANT, as CODESYS's
+        // task configuration has it
+        const constant =
+          expr.kind === "VariableExpression" &&
+          expr.fieldAccess.length === 0 &&
+          expr.subscripts.length === 0
+            ? this.timeConstants.get(expr.name.toUpperCase())
+            : undefined;
+        interval = this.extractTimeValue(constant ?? expr);
+        if (interval === undefined && !this.options.externalCodegen)
+          this.addError(
+            `TASK ${task.name}: INTERVAL is a constant TIME here, a literal such as T#20ms or a VAR_GLOBAL CONSTANT (as CODESYS's task configuration has it)`,
+            at.startLine,
+            at.startCol,
+          );
       } else if (upperName === "PRIORITY") {
         priority = this.extractIntValue(expr);
         if (
@@ -892,12 +1290,8 @@ export class ProjectModelBuilder {
             at.startLine,
             at.startCol,
           );
-      } else if (!this.options.externalCodegen) {
-        this.addError(
-          `TASK '${task.name}': STruC++'s C++ output runs periodic tasks only, not SINGLE (Table 62 5b)`,
-          at.startLine,
-          at.startCol,
-        );
+      } else {
+        single = expr;
       }
     }
     // the parameters in the grammar's order, each once, PRIORITY at the end
@@ -923,6 +1317,10 @@ export class ProjectModelBuilder {
     return {
       name: task.name,
       programInstances: [],
+      // SINGLE, or neither SINGLE nor INTERVAL (scheduled never, 6.8.2 a, b)
+      kind:
+        single !== undefined || !seen.includes("INTERVAL") ? "event" : "cyclic",
+      ...(single !== undefined ? { single } : {}),
       ...(interval !== undefined ? { interval } : {}),
       ...(priority !== undefined ? { priority } : {}),
       ...(core !== undefined ? { core } : {}),
@@ -1040,6 +1438,8 @@ export class ProjectModelBuilder {
       ...(instance.taskName !== undefined
         ? { taskName: instance.taskName }
         : {}),
+      ...(instance.retain?.toUpperCase() === "RETAIN" ? { retain: true } : {}),
+      ...(instance.connections ? { connections: instance.connections } : {}),
     };
   }
 

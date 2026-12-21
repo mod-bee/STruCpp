@@ -47,10 +47,10 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
 
       // Implementation: method bodies
       expect(result.cppCode).toContain("void MOTOR::START() {");
-      expect(result.cppCode).toContain("_SPEED = 100;");
+      expect(result.cppCode).toContain("st_SPEED = 100;");
       expect(result.cppCode).toContain("IEC_INT MOTOR::GETSPEED() {");
       expect(result.cppCode).toContain("IEC_INT GETSPEED_result;");
-      expect(result.cppCode).toContain("GETSPEED_result = _SPEED;");
+      expect(result.cppCode).toContain("GETSPEED_result = st_SPEED;");
       expect(result.cppCode).toContain("return GETSPEED_result;");
     });
 
@@ -443,7 +443,7 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
         PROGRAM Main END_PROGRAM
       `);
 
-      expect(result.cppCode).toContain("this->_SPEED = 100;");
+      expect(result.cppCode).toContain("this->st_SPEED = 100;");
     });
 
     it("should translate THIS in expressions", () => {
@@ -489,14 +489,14 @@ describe("Codegen - OOP Features (Phase 5.2)", () => {
 
       // Implementation: getter body
       expect(result.cppCode).toContain("IEC_INT MOTOR::get_SPEED() {");
-      expect(result.cppCode).toContain("SPEED_result = _SPEED;");
+      expect(result.cppCode).toContain("SPEED_result = st_SPEED;");
       expect(result.cppCode).toContain("return SPEED_result;");
 
       // Implementation: setter body
       expect(result.cppCode).toContain(
         "void MOTOR::set_SPEED(IEC_INT SPEED) {",
       );
-      expect(result.cppCode).toContain("_SPEED = SPEED;");
+      expect(result.cppCode).toContain("st_SPEED = SPEED;");
     });
 
     it("should generate read-only property (GET only)", () => {

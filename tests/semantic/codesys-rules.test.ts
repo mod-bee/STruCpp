@@ -48,8 +48,10 @@ describe("conversions from 64-bit time types", () => {
 
 describe("externalCodegen option", () => {
   it("a global may be named as a standard function's C++ name", () => {
+    // with or without it: STruC++'s own C++ writes such a global st<NAME>
+    // (std-function-name-variables-cpp.test.ts)
     const src = `VAR_GLOBAL MID : INT; END_VAR PROGRAM Main END_PROGRAM`;
-    expect(messages(src).length).toBe(1);
+    expect(messages(src)).toEqual([]);
     expect(messages(src, { externalCodegen: true })).toEqual([]);
   });
 });

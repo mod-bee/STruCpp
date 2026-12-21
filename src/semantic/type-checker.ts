@@ -63,6 +63,7 @@ import {
   resolveArrayElementType,
   resolveArrayShape,
   resolveArrayShapeByName,
+  MAX_TYPE_ALIAS_DEPTH,
   type ArrayShape,
   typeName as typeNameUtil,
   isGenericGroupType,
@@ -328,6 +329,8 @@ export interface AnalyzerRules {
   incompleteCalls?: boolean;
   /** IEC 61131-3 6.1.2's identifier form (CompileOptions.iecIdentifiers). */
   iecIdentifiers?: boolean;
+  /** The sizes of a flat located-variable image (CompileOptions.locatedAreas). */
+  locatedAreas?: { I: number; Q: number; M: number };
 }
 
 /**
@@ -1486,6 +1489,158 @@ export class TypeChecker {
   }
 
   /**
+   * Rules of standard functions that ModBee's code generator enforces and
+   * STruC++'s C++ output would otherwise compile, so both outputs refuse the
+   * same programs (the external code generator checks them itself):
+   * NE takes 2 inputs (IEC 61131-3 Table 33, 6); a negative literal N of a
+   * shift or rotation is an error (Table 30 a); a string function does not
+   * mix STRING or CHAR with WSTRING or WCHAR (6.6.2.5.11); LOWER_BOUND and
+   * UPPER_BOUND name a dimension the array has (6.5.3).
+   */
+  /**
+   * The dimensions of an array expression, the element arrays' included
+   * (`ARRAY [1..2] OF ARRAY [1..3] OF INT` is [1..2], [1..3]), with its
+   * innermost element type's name; `null` for a dimension of `ARRAY [*]`.
+   * An inline array is typed `__INLINE_ARRAY_<T>`, so its bounds are read
+   * from the declaration. Undefined when it is no array or is not known here.
+   */
+  private arrayShapeOf(
+    e: Expression,
+    scope: Scope,
+  ):
+    | { dims: Array<{ start: number; end: number } | null>; element: string }
+    | undefined {
+    if (!this.ast) return undefined;
+    let shape: ArrayShape | undefined;
+    if (
+      e.kind === "VariableExpression" &&
+      e.instancePath === undefined &&
+      (e.accessChain ?? []).length === 0 &&
+      e.subscripts.length === 0 &&
+      e.fieldAccess.length === 0
+    ) {
+      const sym = scope.lookup(e.name);
+      const decl =
+        sym?.kind === "variable" || sym?.kind === "constant"
+          ? sym.declaration?.type
+          : undefined;
+      if (decl) shape = resolveArrayShape(decl, this.ast);
+    } else if (e.resolvedType?.typeKind === "array") {
+      const at = e.resolvedType as ArrayType;
+      shape = {
+        dims: at.dimensions.map((d) =>
+          Number.isFinite(d.start) && d.end >= d.start ? d : null,
+        ),
+        elementTypeName:
+          "name" in at.elementType
+            ? String((at.elementType as { name: string }).name)
+            : "",
+      };
+    }
+    if (!shape) return undefined;
+    const dims = [...shape.dims];
+    let element = shape.elementTypeName;
+    for (let depth = 0; depth < MAX_TYPE_ALIAS_DEPTH; depth++) {
+      const inner = resolveArrayShapeByName(element, this.ast);
+      if (!inner) break;
+      dims.push(...inner.dims);
+      element = inner.elementTypeName;
+    }
+    return { dims, element: element.toUpperCase() };
+  }
+
+  private checkStandardCallRules(
+    expr: FunctionCallExpression,
+    nameUpper: string,
+    scope: Scope,
+  ): void {
+    if (this.rules.externalCodegen === true) return;
+    if (
+      this.ast?.functions.some((f) => f.name.toUpperCase() === nameUpper) ===
+      true
+    )
+      return;
+    const args = stripEnEno(expr.arguments).filter((a) => !a.isOutput);
+    const span = expr.sourceSpan;
+    const report = (message: string): void =>
+      this.addError(message, span.startLine, span.startCol, span.file);
+    const named = (name: string, i: number): Expression | undefined =>
+      (
+        args.find((a) => a.name?.toUpperCase() === name) ??
+        (args[i]?.name === undefined ? args[i] : undefined)
+      )?.value;
+    const intLiteral = (e: Expression | undefined): number | undefined => {
+      if (e?.kind === "LiteralExpression" && typeof e.value === "number")
+        return e.value;
+      if (
+        e?.kind === "UnaryExpression" &&
+        e.operator === "-" &&
+        e.operand.kind === "LiteralExpression" &&
+        typeof e.operand.value === "number"
+      )
+        return -e.operand.value;
+      return undefined;
+    };
+    if (nameUpper === "NE" && args.length > 2) {
+      report(
+        "NE takes 2 inputs: it is not extensible (IEC 61131-3 Table 33, 6)",
+      );
+    }
+    if (["SHL", "SHR", "ROL", "ROR"].includes(nameUpper)) {
+      const n = intLiteral(named("N", 1));
+      if (n !== undefined && n < 0)
+        report(
+          `${nameUpper} shifts by a negative N: it is an error (IEC 61131-3 Table 30 a)`,
+        );
+    }
+    if (
+      [
+        "CONCAT",
+        "INSERT",
+        "DELETE",
+        "REPLACE",
+        "FIND",
+        "LEFT",
+        "RIGHT",
+        "MID",
+      ].includes(nameUpper)
+    ) {
+      // a literal takes the width of the variables beside it; literals alone
+      // are mixed when their quotes are
+      const width = (e: Expression): boolean | undefined => {
+        const t = e.resolvedType;
+        const n =
+          t?.typeKind === "elementary"
+            ? (t as ElementaryType).name.toUpperCase()
+            : "";
+        if (n === "STRING" || n === "CHAR") return false;
+        if (n === "WSTRING" || n === "WCHAR") return true;
+        return undefined;
+      };
+      const xs = args.map((a) => a.value).filter((e) => width(e) !== undefined);
+      const fixed = new Set(
+        xs.filter((e) => e.kind !== "LiteralExpression").map(width),
+      );
+      const all = new Set(xs.map(width));
+      if (fixed.size > 1 || (fixed.size === 0 && all.size > 1))
+        report(
+          `${nameUpper} mixes STRING or CHAR with WSTRING or WCHAR (IEC 61131-3 6.6.2.5.11); convert one, e.g. STRING_TO_WSTRING`,
+        );
+    }
+    if (nameUpper === "LOWER_BOUND" || nameUpper === "UPPER_BOUND") {
+      const dim = intLiteral(named("DIM", 1));
+      const arr = named("ARR", 0);
+      const shape = arr && this.arrayShapeOf(arr, scope);
+      // an ARRAY [*] has its bounds only when the program runs (ModBee
+      // checks a fixed array's DIM only)
+      if (dim === undefined || !shape || shape.dims.includes(null)) return;
+      const dims = shape.dims.length;
+      if (dim < 1 || dim > dims)
+        report(`${nameUpper}: the array has no dimension ${dim}`);
+    }
+  }
+
+  /**
    * Infer type of a binary expression.
    */
   private inferBinaryType(
@@ -1510,6 +1665,7 @@ export class TypeChecker {
     // untyped let NOT's generic ANY_BIT result through to an IF condition.
     if (["=", "<>", "<", ">", "<=", ">="].includes(expr.operator)) {
       this.validateInterfaceComparison(expr, resolvedLeft, resolvedRight);
+      this.checkAggregateComparison(expr, resolvedLeft, resolvedRight, scope);
       const bool = ELEMENTARY_TYPES["BOOL"];
       if (bool) expr.resolvedType = bool;
       return bool;
@@ -1553,12 +1709,98 @@ export class TypeChecker {
     // Arithmetic operators return the "wider" type
     else if (["+", "-", "*", "/", "MOD", "**"].includes(expr.operator)) {
       type = getCommonType(leftType, rightType) ?? leftType;
+      // MOD is of integers (IEC 61131-3 Table 29: ANY_INT), as ModBee's code
+      // generator has it; it checks this itself for its own output
+      if (
+        expr.operator === "MOD" &&
+        this.rules.externalCodegen !== true &&
+        type.typeKind === "elementary" &&
+        _isTypeInCategory(type, "ANY_REAL")
+      )
+        this.addError(
+          `operator MOD is not defined for ${(type as ElementaryType).name}`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
     } else {
       type = leftType;
     }
 
     if (type) expr.resolvedType = type;
     return type;
+  }
+
+  /**
+   * = and <> of two structures or arrays compare them element by element, and
+   * "the data types of A and B shall be the same" (IEC 61131-3 7.3.3.2.2), as
+   * ModBee's code generator checks for its own output.
+   */
+  private checkAggregateComparison(
+    expr: BinaryExpression,
+    left: IECType | undefined,
+    right: IECType | undefined,
+    scope: Scope,
+  ): void {
+    if (this.rules.externalCodegen === true || !left || !right) return;
+    const ls = this.arrayShapeOf(expr.left, scope);
+    const rs = this.arrayShapeOf(expr.right, scope);
+    // both shapes known: a side read through a member or an instance path
+    // is left alone here
+    if (ls && rs) {
+      const text = (x: NonNullable<typeof ls>): string =>
+        `ARRAY[${x.dims.map((d) => (d ? `${d.start}..${d.end}` : "*")).join(", ")}] OF ${x.element}`;
+      const fits =
+        // a STRING's length does not count (ModBee: assignment truncates)
+        ls.element.replace(/\s*[[(].*$/, "") ===
+          rs.element.replace(/\s*[[(].*$/, "") &&
+        ls.dims.length === rs.dims.length &&
+        ls.dims.every((d, i) => {
+          const o = rs.dims[i];
+          return d === null || !o || (d.start === o.start && d.end === o.end);
+        });
+      if (!fits)
+        this.addError(
+          `cannot compare ${text(ls)} with ${text(rs)}: the two sides must have the same type (IEC 61131-3 7.3.3.2.2)`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      return;
+    }
+    // an inline array read through a member is typed by its element's name
+    // alone: its shape is not known here
+    const unknownShape = (t: IECType): boolean =>
+      t.typeKind === "elementary" &&
+      /^__(INLINE_ARRAY|VLA)_/i.test((t as ElementaryType).name);
+    if (ls || rs || unknownShape(left) || unknownShape(right)) return;
+    const aggregate = (t: IECType): boolean =>
+      t.typeKind === "array" || t.typeKind === "struct";
+    if (!aggregate(left) && !aggregate(right)) return;
+    const same = (a: IECType, b: IECType): boolean => {
+      if (a.typeKind !== b.typeKind) return false;
+      if (a.typeKind === "array") {
+        const x = a as ArrayType;
+        const y = b as ArrayType;
+        return (
+          x.dimensions.length === y.dimensions.length &&
+          x.dimensions.every(
+            (d, i) =>
+              d.start === y.dimensions[i]!.start &&
+              d.end === y.dimensions[i]!.end,
+          ) &&
+          same(x.elementType, y.elementType)
+        );
+      }
+      return typeNameUtil(a).toUpperCase() === typeNameUtil(b).toUpperCase();
+    };
+    if (!same(left, right))
+      this.addError(
+        `cannot compare ${typeNameUtil(left)} with ${typeNameUtil(right)}: the two sides must have the same type (IEC 61131-3 7.3.3.2.2)`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
   }
 
   /**
@@ -1743,6 +1985,7 @@ export class TypeChecker {
     );
 
     const nameUpper = expr.functionName.toUpperCase();
+    this.checkStandardCallRules(expr, nameUpper, scope);
 
     if (
       nameUpper === "__ISVALIDREF" ||
@@ -1863,10 +2106,13 @@ export class TypeChecker {
     if (globalSymbol?.kind === "functionBlock") {
       return undefined; // FB invocation, no direct return type
     }
-    // A program called by name (CODESYS, TwinCAT: `Prg(in := 1, out => x)`),
-    // which an external code generator gives the one set of values the program
-    // has; its arguments are checked there.
-    if (globalSymbol?.kind === "program" && this.rules.externalCodegen) {
+    // A program called by name (CODESYS, TwinCAT: `Prg(in := 1, out => x)`):
+    // the one set of values the program has; its arguments are checked as a
+    // block's. Only with the codesys option (or an external code generator).
+    if (
+      globalSymbol?.kind === "program" &&
+      (this.rules.codesys || this.rules.externalCodegen)
+    ) {
       return undefined;
     }
 
@@ -2956,6 +3202,11 @@ export class TypeChecker {
               stmt.sourceSpan.file,
             );
           }
+          // IEC 61131-3 7.3.3.4.2: the final value has the control variable's
+          // type. A constant one that is not a value of it would leave the loop
+          // to wrap round forever (s : SINT; FOR s := 120 TO 200), so it is an
+          // error, as in ModBee's bytecode compiler.
+          if (ctrlType) this.constantOutOfRange(ctrlType, stmt.end, scope);
           // Validate start/end compatibility with control variable
           // Use warnings instead of errors — CODESYS is lenient with FOR bounds
           if (

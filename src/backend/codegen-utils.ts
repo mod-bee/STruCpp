@@ -147,7 +147,10 @@ export function translateIECString(inner: string, wide = false): string {
     afterHex = false;
   };
   const putChar = (ch: string): void => {
-    put(afterHex && /^[0-9A-Fa-f]$/.test(ch) ? octal(ch.charCodeAt(0)) : ch);
+    const code = ch.charCodeAt(0);
+    // a STRING holds Windows-1252: a character outside ASCII as its byte
+    if (!wide && code >= 0x80) put(octal(cp1252Byte(code)));
+    else put(afterHex && /^[0-9A-Fa-f]$/.test(ch) ? octal(code) : ch);
   };
   for (let i = 0; i < inner.length; i++) {
     const ch = inner[i]!;
@@ -213,6 +216,72 @@ export function translateIECString(inner: string, wide = false): string {
     }
   }
   return result;
+}
+
+/** Windows-1252's characters of the bytes 0x80..0x9F (0 for the five it leaves out). */
+const CP1252_HIGH = [
+  0x20ac, 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021, 0x02c6, 0x2030,
+  0x0160, 0x2039, 0x0152, 0, 0x017d, 0, 0, 0x2018, 0x2019, 0x201c, 0x201d,
+  0x2022, 0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e,
+  0x0178,
+];
+
+/** A character as a STRING's byte (Windows-1252); '?' for one it lacks. */
+export function cp1252Byte(code: number): number {
+  if (code < 0x80 || (code >= 0xa0 && code <= 0xff)) return code;
+  if (code < 0xa0) return CP1252_HIGH[code - 0x80] === 0 ? code : 0x3f;
+  const i = CP1252_HIGH.indexOf(code);
+  return i >= 0 ? 0x80 + i : 0x3f;
+}
+
+/**
+ * The codes of a quoted STRING or WSTRING literal's characters, its `$`
+ * escapes and doubled quotes decoded: bytes of Windows-1252 for a STRING,
+ * UTF-16 code units for a WSTRING (IEC 61131-3 6.3.3).
+ */
+export function iecStringLiteralCodes(
+  literal: string,
+  wide: boolean,
+): number[] {
+  const quote = literal[0];
+  const inner =
+    (quote === "'" || quote === '"') && literal.endsWith(quote)
+      ? literal.slice(1, -1)
+      : literal;
+  const codes: number[] = [];
+  const named: Record<string, number> = {
+    N: 10,
+    L: 10,
+    R: 13,
+    T: 9,
+    P: 12,
+    $: 0x24,
+    "'": 0x27,
+    '"': 0x22,
+  };
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i]!;
+    if (ch === "$" && i + 1 < inner.length) {
+      const digits = wide ? 4 : 2;
+      const hex = inner.substring(i + 1, i + 1 + digits);
+      if (hex.length === digits && /^[0-9A-Fa-f]+$/.test(hex)) {
+        codes.push(parseInt(hex, 16));
+        i += digits;
+        continue;
+      }
+      const code = named[inner[i + 1]!.toUpperCase()];
+      if (code !== undefined) {
+        codes.push(code);
+        i++;
+        continue;
+      }
+    } else if (ch === quote && inner[i + 1] === quote) {
+      i++;
+    }
+    const c = ch.charCodeAt(0);
+    codes.push(wide ? c : cp1252Byte(c));
+  }
+  return codes;
 }
 
 /**

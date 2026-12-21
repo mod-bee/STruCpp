@@ -21,6 +21,9 @@
 #pragma once
 
 #include <cstdint>
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS) || defined(_CPPUNWIND)
+#include <stdexcept>
+#endif
 
 // Are C++ exceptions available in this translation unit? GCC/Clang define
 // __cpp_exceptions / __EXCEPTIONS with -fexceptions (the hosted default) and
@@ -42,6 +45,7 @@ enum class IecFault : uint8_t {
     NullReference = 0,  ///< Dereferenced a NULL IEC pointer/reference.
     ArrayBounds   = 1,  ///< IEC array index out of bounds.
     BadLocation   = 2,  ///< Invalid located-variable area/size character.
+    DivisionByZero = 3, ///< Integer division by zero (IEC 61131-3 Table 71 a).
 };
 
 /**
@@ -59,5 +63,12 @@ enum class IecFault : uint8_t {
  * @param context optional human-readable context; may be nullptr
  */
 [[noreturn]] void iec_runtime_fault(IecFault reason, const char* context = nullptr) noexcept;
+
+#if STRUCPP_HAS_EXCEPTIONS
+/** An integer division by zero, an error (IEC 61131-3 7.3.2, Table 71 note a). */
+struct DivisionByZeroException : std::runtime_error {
+    DivisionByZeroException() : std::runtime_error("Integer division by zero") {}
+};
+#endif
 
 }  // namespace strucpp

@@ -869,6 +869,26 @@ END_PROGRAM${CFG_R}`,
     expect(byPath.get("INSTANCE0.C.SCRATCH")).not.toHaveProperty("retain");
   });
 
+  it("retains a RETAIN program instance's own variables (IEC 61131-3 6.5.6.2)", () => {
+    // NON_RETAIN and CONSTANT stay out, and its function block instances keep
+    // their own declarations (as ModBee's VM has it).
+    const { map } = mapOf(
+      `FUNCTION_BLOCK Inner VAR a : INT; END_VAR VAR RETAIN b : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM M
+  VAR x : INT; END_VAR
+  VAR NON_RETAIN y : INT; END_VAR
+  VAR CONSTANT k : INT := 1; END_VAR
+  VAR f : Inner; END_VAR
+  VAR RETAIN g : Inner; END_VAR
+END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1);
+PROGRAM RETAIN P WITH T : M; PROGRAM Q WITH T : M; END_RESOURCE END_CONFIGURATION`,
+    );
+    expect(map.retainVars?.map((v) => v.path)).toEqual([
+      "P.X", "P.F.B", "P.G.A", "P.G.B", "Q.F.B", "Q.G.A", "Q.G.B",
+    ]);
+  });
+
   it("lets NON_RETAIN opt a member out of a retained container", () => {
     // The case the walk threads flags as a PARAMETER for: the bit is cleared
     // partway down a subtree, and must not leak into the following sibling.
