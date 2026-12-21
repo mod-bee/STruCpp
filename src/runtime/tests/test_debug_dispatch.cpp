@@ -74,7 +74,7 @@ TEST(DebugDispatch, HandleArrayCount) {
 
 TEST(DebugDispatch, HandleElemCount) {
     reset_vars();
-    EXPECT_EQ(sd::handle_elem_count(0), 7u);
+    EXPECT_EQ(sd::handle_elem_count(0), 8u);
     EXPECT_EQ(sd::handle_elem_count(1), 0u);  // out of range
     EXPECT_EQ(sd::handle_elem_count(255), 0u);
 }
@@ -262,7 +262,7 @@ TEST(DebugDispatch, SetWithInsufficientDataReturnsError) {
 TEST(DebugDispatch, PtrScalarGivesPayloadAndFixedWidth) {
     reset_vars();
     t_int = 1234;
-    uint16_t len = 0xFFFF;
+    uint32_t len = 0xFFFFFFFF;
     const void* p = sd::handle_ptr(0, 1, &len);
     ASSERT_NE(p, nullptr);
     EXPECT_EQ(p, static_cast<const void*>(t_int.read_ptr()));
@@ -277,7 +277,7 @@ TEST(DebugDispatch, PtrScalarAddressesTheForcedObject) {
     reset_vars();
     t_int = 10;
     t_int.force(999);
-    uint16_t len = 0;
+    uint32_t len = 0;
     const void* p = sd::handle_ptr(0, 1, &len);
     ASSERT_NE(p, nullptr);
     EXPECT_EQ(*static_cast<const INT_t*>(p), 999);
@@ -288,7 +288,7 @@ TEST(DebugDispatch, PtrStringAddressesTheForcedBuffer) {
     reset_vars();
     t_str = IECString<23>("plain");
     t_str.force(IECString<23>("forced"));
-    uint16_t len = 0;
+    uint32_t len = 0;
     const void* p = sd::handle_ptr(0, 6, &len);
     ASSERT_NE(p, nullptr);
     EXPECT_EQ(len, 6u);
@@ -298,7 +298,7 @@ TEST(DebugDispatch, PtrStringAddressesTheForcedBuffer) {
 TEST(DebugDispatch, PtrStringGivesCharactersAndLiveLength) {
     reset_vars();
     t_str = IECString<23>("hello");
-    uint16_t len = 0xFFFF;
+    uint32_t len = 0xFFFFFFFF;
     const void* p = sd::handle_ptr(0, 6, &len);
     ASSERT_NE(p, nullptr);
     // The LIVE length, not DEBUG_STRING_WIDTH, and not the declared capacity.
@@ -314,7 +314,7 @@ TEST(DebugDispatch, PtrStringGivesCharactersAndLiveLength) {
 TEST(DebugDispatch, PtrEmptyStringIsZeroLengthButNotNull) {
     reset_vars();
     t_str = IECString<23>("");
-    uint16_t len = 0xFFFF;
+    uint32_t len = 0xFFFFFFFF;
     const void* p = sd::handle_ptr(0, 6, &len);
     EXPECT_NE(p, nullptr);
     EXPECT_EQ(len, 0u);
@@ -323,7 +323,7 @@ TEST(DebugDispatch, PtrEmptyStringIsZeroLengthButNotNull) {
 TEST(DebugDispatch, PtrWStringReportsBytesNotCodeUnits) {
     reset_vars();
     t_wstr = IECWString<16>(u"wide");
-    uint16_t len = 0xFFFF;
+    uint32_t len = 0xFFFFFFFF;
     const void* p = sd::handle_ptr(0, 7, &len);
     ASSERT_NE(p, nullptr);
     // Four code units, eight bytes. Reporting 4 here would have the caller
@@ -336,10 +336,10 @@ TEST(DebugDispatch, PtrWStringReportsBytesNotCodeUnits) {
 
 TEST(DebugDispatch, PtrOutOfBoundsReturnsNullAndZeroLength) {
     reset_vars();
-    uint16_t len = 0xFFFF;
+    uint32_t len = 0xFFFFFFFF;
     EXPECT_EQ(sd::handle_ptr(5, 0, &len), nullptr);
     EXPECT_EQ(len, 0u);
-    len = 0xFFFF;
+    len = 0xFFFFFFFF;
     EXPECT_EQ(sd::handle_ptr(0, 99, &len), nullptr);
     EXPECT_EQ(len, 0u);
 }

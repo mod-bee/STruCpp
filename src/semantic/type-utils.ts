@@ -29,6 +29,8 @@ import type {
   VariableExpression,
 } from "../frontend/ast.js";
 import type { TypeConstraint } from "./std-function-registry.js";
+import type { AnySymbol } from "./symbol-table.js";
+import { isQualifiedOnly } from "../frontend/attributes.js";
 import { IEC_BASE_TYPES, lookupBaseType } from "./iec-types-data.js";
 
 /**
@@ -1293,6 +1295,29 @@ export interface EnumMemberEntry {
   conflictingTypes: string[];
 }
 
+/** Narrows a type to an enumeration. */
+export function isEnumType(type: IECType | undefined): type is EnumType {
+  return type?.typeKind === "enum";
+}
+
+/**
+ * The enumerations of a scope whose members may be written unqualified: the unit's own, neither inline (owned by one
+ * POU) nor declared under `{attribute 'qualified_only'}`. A linked library's enumerations are reached only qualified.
+ */
+export function unqualifiedEnumDescriptors(
+  symbols: Iterable<AnySymbol>,
+): Array<{ name: string; members: string[] }> {
+  const out: Array<{ name: string; members: string[] }> = [];
+  for (const sym of symbols) {
+    if (sym.kind !== "type" || !isEnumType(sym.resolvedType)) continue;
+    if (sym.declaration.inline?.owner !== undefined) continue;
+    if (sym.declaration.library !== undefined) continue;
+    if (isQualifiedOnly(sym.declaration.attributes)) continue;
+    out.push({ name: sym.resolvedType.name, members: sym.resolvedType.values });
+  }
+  return out;
+}
+
 /**
  * Build a reverse lookup map from enum member names to their owning enum type.
  * When a member name exists in multiple enum types the entry is marked
@@ -1304,20 +1329,30 @@ export interface EnumMemberEntry {
  * @returns Map keyed by uppercase member name.
  */
 export function buildEnumMemberMap(
-  enumTypes: Iterable<{ name: string; members: string[] }>,
+  enumTypes: Iterable<{ name: string; members: string[]; library?: boolean }>,
 ): Map<string, EnumMemberEntry> {
   const map = new Map<string, EnumMemberEntry>();
+  // The unit's own enumerations first: a linked library's member of the same
+  // name does not make an own member ambiguous, the own one is meant.
+  const all = [...enumTypes];
+  const ordered = [
+    ...all.filter((t) => t.library !== true),
+    ...all.filter((t) => t.library === true),
+  ];
+  const ownMembers = new Set<string>();
   // One enum may be described twice: a library compiling against a dependency
   // that re-exports its types sees each from both sides. The same type named
   // twice is one type, not a conflict — otherwise every member of it reads as
   // ambiguous with itself.
   const seenTypes = new Set<string>();
-  for (const enumType of enumTypes) {
+  for (const enumType of ordered) {
     const typeKey = enumType.name.toUpperCase();
     if (seenTypes.has(typeKey)) continue;
     seenTypes.add(typeKey);
     for (const member of enumType.members) {
       const key = member.toUpperCase();
+      if (enumType.library !== true) ownMembers.add(key);
+      else if (ownMembers.has(key)) continue;
       const existing = map.get(key);
       if (existing) {
         // Mark ambiguous and track all conflicting types

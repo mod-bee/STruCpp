@@ -9,6 +9,7 @@
 
 import type {
   LibraryFBEntry,
+  LibraryFunctionEntry,
   LibraryInterfaceEntry,
   LibraryManifest,
   LibraryMethodEntry,
@@ -17,6 +18,7 @@ import type {
   LibraryVarType,
   StlibArchive,
 } from "./library-manifest.js";
+import type { LibraryRequirement } from "./library-manifest.js";
 import type { SymbolTables, VariableSymbol } from "../semantic/symbol-table.js";
 import { DuplicateSymbolError } from "../semantic/symbol-table.js";
 import { HEADER_NAME_RE } from "./library-manifest.js";
@@ -25,6 +27,7 @@ import { parse as parseSource } from "../frontend/parser.js";
 import { buildAST } from "../frontend/ast-builder.js";
 import type {
   ElementaryType,
+  EnumDefinition,
   EnumType,
   Expression,
   FunctionBlockDeclaration,
@@ -97,13 +100,38 @@ function isReferenceKind(
  *
  * A struct that exported its fields gets a real `StructDefinition`, so anything
  * walking the type — the debug table above all — can descend into its members.
+ * An enumeration that exported its members gets an `EnumDefinition` (names and
+ * base type; values stay in the library's C++), so it is debugged like a local one.
  * Everything else keeps the historical self-referential `TypeReference`, which
  * the walk reads as "opaque library type": an alias points at its base, and a
  * struct without exported fields genuinely has nothing to descend into.
  */
 function buildLibraryTypeDefinition(
   t: LibraryTypeEntry,
-): StructDefinition | TypeReference {
+): StructDefinition | EnumDefinition | TypeReference {
+  if (t.kind === "enum" && t.members !== undefined) {
+    return {
+      kind: "EnumDefinition",
+      sourceSpan: createDefaultSourceSpan(),
+      ...(t.baseType !== undefined
+        ? {
+            baseType: {
+              kind: "TypeReference" as const,
+              sourceSpan: createDefaultSourceSpan(),
+              name: t.baseType,
+              isReference: false,
+              referenceKind: "none" as const,
+            },
+          }
+        : {}),
+      members: t.members.map((m) => ({
+        kind: "EnumMember" as const,
+        sourceSpan: createDefaultSourceSpan(),
+        name: m.name,
+        ...(m.attributes !== undefined ? { attributes: m.attributes } : {}),
+      })),
+    };
+  }
   if (t.kind === "struct" && t.fields && t.fields.length > 0) {
     return {
       kind: "StructDefinition",
@@ -118,6 +146,8 @@ function buildLibraryTypeDefinition(
       })),
     };
   }
+  if (t.kind === "alias" && t.aliasOf !== undefined)
+    return makeSizedTypeRef({ name: t.name, ...t.aliasOf });
   return {
     kind: "TypeReference",
     sourceSpan: createDefaultSourceSpan(),
@@ -281,6 +311,7 @@ function validateDescriptions(obj: Record<string, unknown>): void {
           );
         }
         if (key !== "methods") return;
+        validateMethodParameters(m.parameters, at);
         for (const params of ["inputs", "outputs", "inouts"] as const) {
           if (!Array.isArray(m[params])) {
             throw new LibraryManifestError(
@@ -539,6 +570,16 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
           `Invalid library manifest: types[${i}].kind must be "struct", "enum", or "alias"`,
         );
       }
+      if (
+        t.aliasOf !== undefined &&
+        (typeof t.aliasOf !== "object" ||
+          t.aliasOf === null ||
+          typeof (t.aliasOf as { type?: unknown }).type !== "string")
+      ) {
+        throw new LibraryManifestError(
+          `Invalid library manifest: types[${i}].aliasOf must be a type reference`,
+        );
+      }
       if (t.fields !== undefined && !Array.isArray(t.fields)) {
         throw new LibraryManifestError(
           `Invalid library manifest: types[${i}].fields must be an array`,
@@ -626,6 +667,24 @@ export function loadLibraryManifest(json: unknown): LibraryManifest {
     result.interfaces = interfaces;
   }
 
+  if (obj.headerVersions !== undefined) {
+    if (!isRecord(obj.headerVersions)) {
+      throw new LibraryManifestError(
+        "Invalid library manifest: headerVersions must be an object",
+      );
+    }
+    const headerVersions: Record<string, string> = {};
+    for (const [name, version] of Object.entries(obj.headerVersions)) {
+      if (typeof version !== "string" || !result.headers.includes(name)) {
+        throw new LibraryManifestError(
+          `Invalid library manifest: headerVersions["${name}"] must be the string version of a listed header`,
+        );
+      }
+      headerVersions[name] = version;
+    }
+    result.headerVersions = headerVersions;
+  }
+
   if (Array.isArray(obj.globals)) {
     result.globals = globals;
   }
@@ -689,6 +748,67 @@ function makeVarBlock(
       return decl;
     }),
   } as VarBlock;
+}
+
+/** A plain object (not null, not an array). */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Refuses a malformed `parameters` list of a method: when present, an array of
+ * entries with a non-empty string name, a string type and an input, output or
+ * inout direction.
+ */
+function validateMethodParameters(parameters: unknown, at: string): void {
+  if (parameters === undefined) return;
+  if (!Array.isArray(parameters)) {
+    throw new LibraryManifestError(
+      `Invalid library manifest: ${at}.parameters must be an array`,
+    );
+  }
+  parameters.forEach((p: unknown, k) => {
+    if (
+      !isRecord(p) ||
+      typeof p.name !== "string" ||
+      p.name === "" ||
+      typeof p.type !== "string" ||
+      typeof p.direction !== "string" ||
+      !["input", "output", "inout"].includes(p.direction)
+    ) {
+      throw new LibraryManifestError(
+        `Invalid library manifest: ${at}.parameters[${k}] must have a non-empty string name, a string type and an input, output or inout direction`,
+      );
+    }
+  });
+}
+
+/** The direction of a library function parameter as the block that declares it. */
+const PARAMETER_BLOCKS: Readonly<
+  Record<LibraryFunctionEntry["parameters"][number]["direction"], VarBlockType>
+> = { input: "VAR_INPUT", output: "VAR_OUTPUT", inout: "VAR_IN_OUT" };
+
+/**
+ * The parameters of a library function as var blocks, one per run of the same
+ * direction so the declaration order (the C++ signature's order) is kept, with
+ * the input defaults parsed back: a caller binds named arguments and fills the
+ * inputs it omits from them.
+ */
+export function libraryFunctionVarBlocks(fn: LibraryFunctionEntry): VarBlock[] {
+  const blocks: VarBlock[] = [];
+  let run: LibraryVarType[] = [];
+  let runType: VarBlockType | undefined;
+  for (const p of fn.parameters) {
+    const blockType = PARAMETER_BLOCKS[p.direction];
+    if (blockType !== runType && runType !== undefined) {
+      blocks.push(makeVarBlock(runType, run));
+      run = [];
+    }
+    runType = blockType;
+    run.push(p);
+  }
+  if (runType !== undefined) blocks.push(makeVarBlock(runType, run));
+  return blocks;
 }
 
 /**
@@ -793,21 +913,56 @@ function makeMethodDeclaration(
   variables?: ReadonlySet<string>,
 ): MethodDeclaration {
   const varBlocks: VarBlock[] = [];
-  if (m.inputs.length > 0) {
-    varBlocks.push(makeVarBlock("VAR_INPUT", m.inputs, constants, variables));
-  }
-  if (m.outputs.length > 0) {
-    varBlocks.push(makeVarBlock("VAR_OUTPUT", m.outputs));
-  }
   // A VAR_IN_OUT CONSTANT (CODESYS) keeps its own CONSTANT block.
-  const inouts = m.inouts.filter((v) => v.readOnly !== true);
-  const constantInouts = m.inouts.filter((v) => v.readOnly === true);
-  if (inouts.length > 0) varBlocks.push(makeVarBlock("VAR_IN_OUT", inouts));
-  if (constantInouts.length > 0) {
-    varBlocks.push({
-      ...makeVarBlock("VAR_IN_OUT", constantInouts),
-      isConstant: true,
-    });
+  const block = (
+    type: VarBlockType,
+    vars: LibraryVarType[],
+    isConstant = false,
+  ): VarBlock => {
+    const b =
+      type === "VAR_INPUT"
+        ? makeVarBlock(type, vars, constants, variables)
+        : makeVarBlock(type, vars);
+    return isConstant ? { ...b, isConstant: true } : b;
+  };
+  if (m.parameters !== undefined) {
+    // Declaration order, one block per run of one direction; each parameter
+    // with its full entry from the grouped lists.
+    const grouped = new Map<string, LibraryVarType>();
+    for (const [dir, list] of [
+      ["input", m.inputs],
+      ["output", m.outputs],
+      ["inout", m.inouts],
+    ] as const) {
+      for (const v of list) grouped.set(`${dir}:${v.name.toUpperCase()}`, v);
+    }
+    let run: LibraryVarType[] = [];
+    let runType: VarBlockType | undefined;
+    let runConstant = false;
+    for (const p of m.parameters) {
+      const type = PARAMETER_BLOCKS[p.direction];
+      const v = grouped.get(`${p.direction}:${p.name.toUpperCase()}`) ?? p;
+      const constant = type === "VAR_IN_OUT" && v.readOnly === true;
+      if (
+        (type !== runType || constant !== runConstant) &&
+        runType !== undefined
+      ) {
+        varBlocks.push(block(runType, run, runConstant));
+        run = [];
+      }
+      runType = type;
+      runConstant = constant;
+      run.push(v);
+    }
+    if (runType !== undefined) varBlocks.push(block(runType, run, runConstant));
+  } else {
+    if (m.inputs.length > 0) varBlocks.push(block("VAR_INPUT", m.inputs));
+    if (m.outputs.length > 0) varBlocks.push(block("VAR_OUTPUT", m.outputs));
+    const inouts = m.inouts.filter((v) => v.readOnly !== true);
+    const constantInouts = m.inouts.filter((v) => v.readOnly === true);
+    if (inouts.length > 0) varBlocks.push(block("VAR_IN_OUT", inouts));
+    if (constantInouts.length > 0)
+      varBlocks.push(block("VAR_IN_OUT", constantInouts, true));
   }
   return {
     kind: "MethodDeclaration",
@@ -1068,6 +1223,7 @@ export function registerLibrarySymbols(
           if (p.initialValue !== undefined) sym.initialValue = p.initialValue;
           return sym;
         }),
+        ...(fn.variadic !== undefined ? { variadic: fn.variadic } : {}),
       });
     } catch (e) {
       // Skip duplicate symbol errors (first definition wins), re-throw others
@@ -1196,6 +1352,7 @@ export function registerLibrarySymbols(
           kind: "TypeDeclaration",
           sourceSpan: createDefaultSourceSpan(),
           name: t.name,
+          library: manifest.name,
           declaredName: t.displayName ?? t.name,
           // A struct with exported fields gets a REAL StructDefinition, not the
           // self-referential alias the other kinds fall back to.
@@ -1312,6 +1469,61 @@ export function registerLibrarySymbols(
   }
 }
 
+/** A `{name, version}` pair, or a LibraryManifestError naming `where`. */
+function validateRequirement(
+  value: unknown,
+  where: string,
+): LibraryRequirement {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw new LibraryManifestError(
+      `Invalid stlib archive: ${where} must be an object`,
+    );
+  }
+  const v = value as Record<string, unknown>;
+  if (typeof v.name !== "string" || v.name === "") {
+    throw new LibraryManifestError(
+      `Invalid stlib archive: ${where}.name must be a non-empty string`,
+    );
+  }
+  if (typeof v.version !== "string") {
+    throw new LibraryManifestError(
+      `Invalid stlib archive: ${where}.version must be a string`,
+    );
+  }
+  return { name: v.name, version: v.version };
+}
+
+/** A chunk's optional `headers` list must hold `{name, version?}` entries naming valid include files. */
+function validateChunkHeaders(chunk: unknown, index: number): void {
+  if (chunk === null || typeof chunk !== "object") return;
+  const headers = (chunk as Record<string, unknown>).headers;
+  if (headers === undefined) return;
+  const where = `chunks[${index}].headers`;
+  if (!Array.isArray(headers)) {
+    throw new LibraryManifestError(
+      `Invalid stlib archive: ${where} must be an array`,
+    );
+  }
+  headers.forEach((h: unknown, i: number) => {
+    if (h === null || typeof h !== "object" || Array.isArray(h)) {
+      throw new LibraryManifestError(
+        `Invalid stlib archive: ${where}[${i}] must be an object`,
+      );
+    }
+    const e = h as Record<string, unknown>;
+    if (typeof e.name !== "string" || !HEADER_NAME_RE.test(e.name)) {
+      throw new LibraryManifestError(
+        `Invalid stlib archive: ${where}[${i}].name is not a valid include filename`,
+      );
+    }
+    if (e.version !== undefined && typeof e.version !== "string") {
+      throw new LibraryManifestError(
+        `Invalid stlib archive: ${where}[${i}].version must be a string`,
+      );
+    }
+  });
+}
+
 /**
  * Load a `.stlib` archive from a parsed JSON object.
  * Validates the archive structure including formatVersion, manifest, headerCode,
@@ -1362,12 +1574,16 @@ export function loadStlibArchive(json: unknown): StlibArchive {
       "Invalid stlib archive: 'dependencies' must be an array",
     );
   }
+  const dependencies = (obj.dependencies as unknown[]).map((d, i) =>
+    validateRequirement(d, `dependencies[${i}]`),
+  );
+  (obj.chunks as unknown[]).forEach((c, i) => validateChunkHeaders(c, i));
 
   const archive: StlibArchive = {
     formatVersion: 1,
     manifest,
     chunks: obj.chunks as StlibArchive["chunks"],
-    dependencies: obj.dependencies as Array<{ name: string; version: string }>,
+    dependencies,
   };
 
   // The calling convention it was built for; absent in an older archive.
@@ -1404,7 +1620,25 @@ export function loadStlibArchive(json: unknown): StlibArchive {
     archive.globalConstants = gc;
   }
 
-  return archive;
+  // C++ built for another calling convention is rebuilt from the archive's
+  // sources here when it needs no other archive; with dependencies, the
+  // compile does it (see library/archive-upgrade.ts).
+  return archive.dependencies.length === 0 && upgradeOnLoad !== undefined
+    ? upgradeOnLoad(archive)
+    : archive;
+}
+
+let upgradeOnLoad: ((archive: StlibArchive) => StlibArchive) | undefined;
+
+/**
+ * Sets how `loadStlibArchive` rebuilds an archive of another calling
+ * convention. The package entry sets it; a hook rather than an import keeps
+ * the compiler out of this module's import graph.
+ */
+export function setArchiveUpgradeOnLoad(
+  upgrade: ((archive: StlibArchive) => StlibArchive) | undefined,
+): void {
+  upgradeOnLoad = upgrade;
 }
 
 /**

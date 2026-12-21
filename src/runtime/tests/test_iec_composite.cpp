@@ -510,8 +510,9 @@ TEST(IECStdLibTest, TRUNC) {
     IEC_REAL pos(3.7f);
     IEC_REAL neg(-3.7f);
     
-    EXPECT_FLOAT_EQ(TRUNC(pos).get(), 3.0f);
-    EXPECT_FLOAT_EQ(TRUNC(neg).get(), -3.0f);
+    EXPECT_EQ(TRUNC(pos).get(), 3);
+    EXPECT_EQ(TRUNC(neg).get(), -3);
+    EXPECT_EQ(TRUNC(IEC_LREAL(-1e9 - 0.9)).get(), -1000000000);
 }
 
 TEST(IECStdLibTest, ROUND) {

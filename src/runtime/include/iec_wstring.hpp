@@ -15,7 +15,6 @@
 
 #include <cstdint>
 #include <cstring>
-#include <algorithm>
 #include <type_traits>
 #include "iec_types.hpp"
 
@@ -387,15 +386,15 @@ public:
      * unforced; assignment routes through set() so the destination keeps its
      * own forcing state. */
     IECWStringVar(const IECWStringVar& other) noexcept
-        : value_{other.forced_ ? other.forced_value_ : other.value_},
+        : value_{STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_},
           forced_{false},
           forced_value_{} {}
     IECWStringVar(IECWStringVar&& other) noexcept
-        : value_{other.forced_ ? other.forced_value_ : other.value_},
+        : value_{STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_},
           forced_{false},
           forced_value_{} {}
     IECWStringVar& operator=(const IECWStringVar& other) noexcept {
-        set(other.forced_ ? other.forced_value_ : other.value_);
+        set(STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_);
         return *this;
     }
 
@@ -413,7 +412,7 @@ public:
     IECWStringVar(const IECVar<IECWString<OtherLen>>& other) noexcept
         : value_(static_cast<IECWString<OtherLen>>(other).c_str()), forced_{false}, forced_value_{} {}
     IECWStringVar& operator=(IECWStringVar&& other) noexcept {
-        set(other.forced_ ? other.forced_value_ : other.value_);
+        set(STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_);
         return *this;
     }
 
@@ -446,16 +445,16 @@ public:
     }
 
     value_type get() const noexcept {
-        return forced_ ? forced_value_ : value_;
+        return STRUCPP_FORCED(forced_) ? forced_value_ : value_;
     }
 
     // Ignored while forced, mirroring IECStringVar and IECVar.
     void set(const value_type& v) noexcept {
-        if (!forced_) { value_ = v; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = v; }
     }
 
     void set(const char16_t* str) noexcept {
-        if (!forced_) { value_ = str; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = str; }
     }
 
     value_type get_underlying() const noexcept {
@@ -465,13 +464,15 @@ public:
     void force(const value_type& v) noexcept {
         forced_ = true;
         forced_value_ = v;
-        value_ = v;  // Update raw value so external readers (raw_ptr) see forced value
+        // Raw value too, so external readers (raw_ptr) see the forced value.
+        if (STRUCPP_FORCED(true)) value_ = v;
     }
 
     void force(const char16_t* str) noexcept {
         forced_ = true;
         forced_value_ = str;
-        value_ = str;  // Update raw value so external readers (raw_ptr) see forced value
+        // Raw value too, so external readers (raw_ptr) see the forced value.
+        if (STRUCPP_FORCED(true)) value_ = str;
     }
 
     void unforce() noexcept {
@@ -507,13 +508,13 @@ public:
     // every cross-class compare path, and adding member operators
     // would risk overload ambiguity at ST call sites).
     constexpr size_t length() const noexcept {
-        return (forced_ ? forced_value_ : value_).length();
+        return (STRUCPP_FORCED(forced_) ? forced_value_ : value_).length();
     }
     const char16_t* c_str() const noexcept {
-        return (forced_ ? forced_value_ : value_).c_str();
+        return (STRUCPP_FORCED(forced_) ? forced_value_ : value_).c_str();
     }
     char16_t operator[](size_t index) const noexcept {
-        return (forced_ ? forced_value_ : value_)[index];
+        return (STRUCPP_FORCED(forced_) ? forced_value_ : value_)[index];
     }
 
 
@@ -640,8 +641,8 @@ inline void iec_wstring_store(char16_t* data, uint16_t* length, size_t cap, cons
 }
 
 template<size_t MaxLen>
-inline size_t WLEN(const IECWString<MaxLen>& s) noexcept {
-    return s.length();
+inline INT_t WLEN(const IECWString<MaxLen>& s) noexcept {
+    return static_cast<INT_t>(s.length());
 }
 
 template<size_t MaxLen>
@@ -700,9 +701,9 @@ inline IECWString<iec_concat_capacity(MaxLen, MaxLen2)> WREPLACE(const IECWStrin
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t WFIND(const IECWString<MaxLen1>& s1, const IECWString<MaxLen2>& s2) noexcept {
+inline INT_t WFIND(const IECWString<MaxLen1>& s1, const IECWString<MaxLen2>& s2) noexcept {
     size_t pos = s1.find(s2);
-    return pos == IECWString<MaxLen1>::npos ? 0 : pos + 1;
+    return pos == IECWString<MaxLen1>::npos ? INT_t{0} : static_cast<INT_t>(pos + 1);
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
@@ -946,19 +947,14 @@ template<typename A, typename B, typename... Rest>
 struct iec_mixed_sized_wstrings<A, B, Rest...>
     : std::integral_constant<bool,
           iec_sized_wstring<std::decay_t<A>>::value && iec_sized_wstring<std::decay_t<B>>::value &&
-              (iec_sized_wstring<std::decay_t<Rest>>::value && ...) &&
+              iec_all_of<iec_sized_wstring<std::decay_t<Rest>>::value...>::value &&
               !(std::is_same<std::decay_t<A>, std::decay_t<B>>::value &&
-                (std::is_same<std::decay_t<A>, std::decay_t<Rest>>::value && ...))> {};
+                iec_all_of<std::is_same<std::decay_t<A>, std::decay_t<Rest>>::value...>::value)> {};
 
 /** The longest of the wide strings' lengths. */
 template<typename... Ts>
 constexpr size_t iec_longest_wstring_length() noexcept {
-    size_t n = 0;
-    ((n = std::decay_t<decltype(iec_as_wstring(std::declval<const Ts&>()))>::max_length > n
-              ? std::decay_t<decltype(iec_as_wstring(std::declval<const Ts&>()))>::max_length
-              : n),
-     ...);
-    return n;
+    return iec_max_of<std::decay_t<decltype(iec_as_wstring(std::declval<const Ts&>()))>::max_length...>::value;
 }
 
 template<typename A, typename B, std::enable_if_t<iec_mixed_sized_wstrings<A, B>::value, int> = 0>

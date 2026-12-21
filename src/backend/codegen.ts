@@ -27,6 +27,8 @@ import type {
   UnaryExpression,
   LiteralExpression,
   VariableExpression,
+  InstancePathRef,
+  ASTNode,
   ReferenceKind,
   TypeReference,
   AccessStep,
@@ -36,9 +38,10 @@ import type {
   PropertyDeclaration,
   Visibility,
   FunctionBlockDeclaration,
+  VarBlock,
 } from "../frontend/ast.js";
 
-import { createDefaultSourceSpan, hasAttribute } from "../frontend/ast.js";
+import { createDefaultSourceSpan } from "../frontend/ast.js";
 import { parseInitialValueText } from "../frontend/expression-text.js";
 import type { SymbolTables } from "../semantic/symbol-table.js";
 import type { LineMapEntry, SourceSpan } from "../types.js";
@@ -64,6 +67,9 @@ import {
 } from "../project-model.js";
 import { isElementaryType, TypeRegistry } from "../semantic/type-registry.js";
 import { TypeClassifier } from "./type-descriptor-gen.js";
+import { libraryFunctionVarBlocks } from "../library/library-loader.js";
+import { isQualifiedOnly } from "../frontend/attributes.js";
+import { isHostOwned } from "../semantic/instance-paths.js";
 import { wrapReferenceChain } from "./reference-types.js";
 import { TypeCodeGenerator, IEC_TO_CPP_VAR_TYPE } from "./type-codegen.js";
 import { chunkDefinesTypeDesc } from "./type-descriptor-gen.js";
@@ -75,6 +81,7 @@ import {
   sortInterfacesByExtends,
   translateIECString,
   iecStringLiteralLength,
+  CONFIG_GLOBAL_NAME,
 } from "./codegen-utils.js";
 import {
   fbMethodNames,
@@ -88,7 +95,7 @@ import {
   implementsInterface,
   interfaceClosure,
 } from "../semantic/interface-utils.js";
-import { walkAST } from "../ast-utils.js";
+import { declaresVariable, stripEnEno, walkAST } from "../ast-utils.js";
 import { parseConversionName } from "../semantic/type-utils.js";
 import {
   arrayElementTypeName,
@@ -105,6 +112,7 @@ import {
   resolveFieldDeclaration as resolveFieldDeclarationUtil,
   type AccessLookup,
   resolveArrayElementType as resolveArrayElementTypeUtil,
+  MAX_TYPE_ALIAS_DEPTH,
   resolveArrayShapeByName,
   resolveFieldType as resolveFieldTypeUtil,
   type EnumMemberEntry,
@@ -354,6 +362,15 @@ export interface CodeGenOptions {
    */
   separateLibraryFiles?: boolean;
 
+  /**
+   * Compile instance paths and globals of `instance_paths` POUs as `strucpp::external_read` / `external_write`
+   * calls, and emit neither the programs, the configurations nor the globals.
+   */
+  externalInstancePaths?: boolean;
+
+  /** With `externalInstancePaths`: the source files whose programs, configurations and globals the host owns. */
+  externalSources?: readonly string[];
+
   /** Global constants injected as constexpr into the header preamble (before namespace) */
   globalConstants: Record<string, number>;
 
@@ -558,6 +575,67 @@ export function guardedIdentifiers(lines: readonly string[]): string[] {
   return [...names].sort();
 }
 
+/**
+ * A libraries header (`separateLibraryFiles`) with its macro guard, the
+ * `push_macro`/`#undef` pairs and the `pop_macro` lines, recomputed from the
+ * declarations its namespace still holds. For a tool that splits a library
+ * into parts and keeps in each part's copy of the header only the
+ * declarations that part reaches: the copy then guards only those names, so
+ * it does not change when a declaration it does not hold does. The guard of
+ * an unchanged header is the one it has. A text without that guard, or
+ * without one namespace, is returned unchanged.
+ */
+export function reguardLibraryHeader(header: string): string {
+  const eol = header.includes("\r\n") ? "\r\n" : "\n";
+  const lines = header.split(eol);
+  const pushOf = (line: string | undefined): string | undefined =>
+    /^#pragma push_macro\("(\w+)"\)$/.exec(line ?? "")?.[1];
+  const first = lines.findIndex(
+    (line, i) =>
+      pushOf(line) !== undefined && lines[i + 1] === `#undef ${pushOf(line)}`,
+  );
+  if (first < 0) return header;
+  let pushEnd = first;
+  while (
+    pushOf(lines[pushEnd]) !== undefined &&
+    lines[pushEnd + 1] === `#undef ${pushOf(lines[pushEnd])}`
+  ) {
+    pushEnd += 2;
+  }
+  const open = lines.findIndex(
+    (line, i) => i >= pushEnd && /^namespace \w+ \{$/.test(line),
+  );
+  const last = (match: (line: string) => boolean): number => {
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i];
+      if (line !== undefined && match(line)) return i;
+    }
+    return -1;
+  };
+  const close = last((line) => line.startsWith("}  // namespace "));
+  const popStart = last((line) => line === `#ifndef ${GENERATED_TU_MACRO}`);
+  if (open < 0 || close < open || popStart < close) return header;
+  let popEnd = popStart + 1;
+  while (/^#pragma pop_macro\("\w+"\)$/.test(lines[popEnd] ?? "")) popEnd++;
+  if (lines[popEnd] !== "#endif") return header;
+  const guarded = guardedIdentifiers(lines.slice(open + 1, close));
+  return [
+    ...lines.slice(0, first),
+    ...guarded.flatMap((m) => [`#pragma push_macro("${m}")`, `#undef ${m}`]),
+    ...lines.slice(pushEnd, popStart + 1),
+    ...guarded.map((m) => `#pragma pop_macro("${m}")`),
+    ...lines.slice(popEnd),
+  ].join(eol);
+}
+
+/**
+ * True when a global of this declared type is accessed whole through `read()` / `write()`; struct, array and
+ * function-block globals go through `with_lock`, as for VAR_EXTERNAL.
+ */
+function isScalarGlobal(type: TypeReference): boolean {
+  return type.arrayDimensions === undefined && isElementaryType(type.name);
+}
+
 export class CodeGenerator {
   /** UPPER names of the function blocks some block EXTENDS: the project's
    *  and the libraries'. */
@@ -585,6 +663,8 @@ export class CodeGenerator {
   private libraryHeader: { name: string; content: string } | undefined;
   /** Library chunks held back to follow program blocks (see generateHeader). */
   private deferredLibraryChunkNames = new Set<string>();
+  /** Header line index of each C stdlib macro's `#ifdef`/`#undef`/`#endif` triple, by macro name. */
+  private stdlibUndefLines = new Map<string, number>();
   private lineMap: Map<number, LineMapEntry> = new Map();
   private headerLineMap: Map<number, LineMapEntry> = new Map();
   private currentHeaderLine = 1;
@@ -674,14 +754,17 @@ export class CodeGenerator {
   /** Lazily built hooks for structure-initializer lowering (see getStructInitEmitter). */
   private structInitEmitter?: StructInitEmitter;
 
-  /** Lazily built set of file-level VAR_GLOBAL names (see fileScopeGlobalNames). */
-  private fileScopeGlobalNameCache?: Set<string>;
+  /** Lazily built type names of the file-level VAR_GLOBALs, by upper-case name (see fileScopeGlobalTypes). */
+  private fileScopeGlobalTypeCache?: Map<string, string>;
 
   /** Library FB field type map: "FBNAME.FIELDNAME" → type name (for field mangling in test codegen) */
   private libraryFBFieldTypes: Map<string, string> = new Map();
 
   /** Extended type metadata for library FB fields (array dims, reference kind) */
   private libraryFBFieldTypeRefs: Map<string, LibraryFieldShape> = new Map();
+
+  /** Parameters of the linked libraries' functions with a concrete signature, by upper-case name. */
+  private libraryFunctionBlocks: Map<string, readonly VarBlock[]> = new Map();
 
   /** Set of known program type names (upper case) for program invocation detection */
   protected knownProgramTypes: Set<string> = new Set();
@@ -923,7 +1006,8 @@ export class CodeGenerator {
   /** Map of UPPER(fbTypeName) → set of VAR_IN_OUT parameter names (UPPER case).
    *  FB inout params are stored as by-value members with copy-in at the call
    *  site; this set drives the matching copy-back after the call so a callee's
-   *  mutations propagate to the caller's variable (true inout semantics). */
+   *  mutations propagate to the caller's variable (true inout semantics).
+   *  ARRAY[*] params are left out: their ArrayView member aliases the caller's array. */
   private fbInoutParams: Map<string, Set<string>> = new Map();
 
   /** UPPER(fbTypeName) → its `VAR_IN_OUT CONSTANT` parameters (CODESYS):
@@ -946,6 +1030,30 @@ export class CodeGenerator {
 
   /** TypeCodeGenerator instance for type mapping */
   private typeCodeGen = new TypeCodeGenerator();
+
+  /** Whether instance paths and `instance_paths` globals compile to host calls. */
+  private get externalInstancePaths(): boolean {
+    return this.options.externalInstancePaths === true;
+  }
+
+  /** Upper-case names of the programs the host owns under external instance paths, which are not emitted. */
+  private hostPrograms = new Set<string>();
+
+  /** Upper-case names of the configurations the host owns under external instance paths, which are not emitted. */
+  private hostConfigurations = new Set<string>();
+
+  /** A PROGRAM, CONFIGURATION or top-level VAR_GLOBAL block the host owns. */
+  private isHostOwned(node: ASTNode): boolean {
+    return isHostOwned(node, {
+      external: this.externalInstancePaths,
+      ...(this.options.externalSources !== undefined
+        ? { externalSources: this.options.externalSources }
+        : {}),
+    });
+  }
+
+  /** The unit has an instance path (`external`: or a global) compiled through an `InstancePathRef`. */
+  private usesInstancePaths = { external: false, configuration: false };
 
   /** Get symbol tables (for future use in Phase 3+) */
   get symbolTables(): SymbolTables {
@@ -1285,6 +1393,8 @@ export class CodeGenerator {
   /**
    * Register type info from library manifests (enum types for :: emission,
    * struct types for known-type detection). Private — use registerLibraryArchives().
+   *
+   * An ARRAY[*] in-out member of a library block is a view of the caller's array, so it has no copy-back.
    */
   private registerLibraryTypes(
     types: Array<{
@@ -1308,11 +1418,7 @@ export class CodeGenerator {
             new Set(members.map((m) => m.toUpperCase())),
           );
         }
-        // A qualified_only enumeration's values have no bare name.
-        const qualifiedOnly = (t.attributes ?? []).some(
-          (a) => a.name.toLowerCase() === "qualified_only",
-        );
-        if (members.length > 0 && !qualifiedOnly) {
+        if (members.length > 0 && !isQualifiedOnly(t.attributes)) {
           this.libraryEnumDescriptors.push({ name: t.name, members });
         }
       }
@@ -1344,7 +1450,10 @@ export class CodeGenerator {
           return {
             name: fb.name,
             inputNames: fb.inputs.map((i) => i.name),
-            inoutNames: fb.inouts.map((i) => i.name),
+            // An ARRAY[*] in-out member is a view of the caller's array: no copy-back.
+            inoutNames: fb.inouts
+              .filter((i) => !VLA_TYPE_NAME.test(i.type))
+              .map((i) => i.name),
             constantInoutNames: fb.inouts
               .filter((i) => i.readOnly === true)
               .map((i) => i.name),
@@ -1360,6 +1469,18 @@ export class CodeGenerator {
         this.registerLibraryTypes(archive.manifest.types);
       }
       this.registerLibraryFunctions(archive.manifest.functions);
+      if (!archive.manifest.isBuiltin) {
+        for (const fn of archive.manifest.functions) {
+          const generic = (fn.parameters ?? []).some((p) =>
+            p.type.toUpperCase().startsWith("ANY"),
+          );
+          if (fn.variadic !== undefined || generic) continue;
+          const key = fn.name.toUpperCase();
+          if (!this.libraryFunctionBlocks.has(key)) {
+            this.libraryFunctionBlocks.set(key, libraryFunctionVarBlocks(fn));
+          }
+        }
+      }
     }
 
     // A block from an archive built before in-outs were bound by reference
@@ -1467,6 +1588,16 @@ export class CodeGenerator {
         this.functionParamOrder.set(key, order);
       }
     }
+  }
+
+  /** Parameter blocks of a function the unit declares, else of a linked library's function with a concrete signature. */
+  private functionVarBlocks(
+    nameUpper: string,
+  ): readonly VarBlock[] | undefined {
+    const own = this.ast?.functions.find(
+      (f) => f.name.toUpperCase() === nameUpper,
+    );
+    return own?.varBlocks ?? this.libraryFunctionBlocks.get(nameUpper);
   }
 
   /**
@@ -1790,6 +1921,8 @@ export class CodeGenerator {
 
   /**
    * Generate C++ code from a compilation unit.
+   *
+   * An ARRAY[*] in-out member is an ArrayView bound to the caller's array by the copy-in, so it has no copy-back.
    */
   generate(ast: CompilationUnit): CodeGenResult {
     this.outputFiles = new Map();
@@ -1907,18 +2040,14 @@ export class CodeGenerator {
         const memberNames = td.definition.members.map((m) => m.name);
         const members = new Set(memberNames.map((m) => m.toUpperCase()));
         this.enumTypeMembers.set(td.name.toUpperCase(), members);
-        if (
-          td.inline?.owner === undefined &&
-          !hasAttribute(td, "qualified_only")
-        ) {
+        if (td.inline?.owner === undefined && !isQualifiedOnly(td.attributes)) {
           enumDescriptors.push({ name: td.name, members: memberNames });
         }
       }
     }
-    // The project's own last, so a name declared on both sides is reported as
-    // ambiguous rather than quietly taking the library's.
+    // A name declared on both sides is the project's own.
     this.enumMemberToType = buildEnumMemberMap([
-      ...this.libraryEnumDescriptors,
+      ...this.libraryEnumDescriptors.map((d) => ({ ...d, library: true })),
       ...enumDescriptors,
     ]);
 
@@ -1944,6 +2073,25 @@ export class CodeGenerator {
         this.declaredVariableNames.add(name.toUpperCase());
       }
     });
+    this.hostPrograms = new Set(
+      ast.programs
+        .filter((p) => this.isHostOwned(p))
+        .map((p) => p.name.toUpperCase()),
+    );
+    this.hostConfigurations = new Set(
+      ast.configurations
+        .filter((c) => this.isHostOwned(c))
+        .map((c) => c.name.toUpperCase()),
+    );
+    this.usesInstancePaths = { external: false, configuration: false };
+    walkAST(ast, (node) => {
+      if (node.kind !== "VariableExpression") return;
+      const ref = (node as VariableExpression).instancePath;
+      if (ref === undefined) return;
+      if (ref.id >= 0) this.usesInstancePaths.external = true;
+      else if (ref.kind === "instance")
+        this.usesInstancePaths.configuration = true;
+    });
 
     // Generate header
     this.generateHeader(ast);
@@ -1955,6 +2103,7 @@ export class CodeGenerator {
     const cppFiles = Array.from(this.outputFiles.entries()).map(
       ([name, lines]) => ({ name, content: lines.join(eol) }),
     );
+    this.pruneStdlibUndefs(cppFiles);
     return {
       cppFiles,
       // Legacy concatenation — preserves the historical single-blob
@@ -2150,8 +2299,41 @@ export class CodeGenerator {
   }
 
   /**
-   * Generate the C++ header file.
+   * Generate the C++ header file. When instance paths reach program instances in the default mode, it ends with an
+   * `extern` declaration of the configuration object the runtime defines (the one the debug table names).
    */
+  /**
+   * Blanks the `#undef` triple of every C stdlib macro no generated identifier uses, in the unit header and the
+   * libraries header, keeping line numbers. A standard header included after them then still sees those macros.
+   */
+  private pruneStdlibUndefs(
+    cppFiles: ReadonlyArray<{ content: string }>,
+  ): void {
+    const undefLines = new Set<number>();
+    for (const start of this.stdlibUndefLines.values())
+      for (let i = 0; i < 3; i++) undefLines.add(start + i);
+    const eol = this.options.lineEnding;
+    const libraryLines = this.libraryHeader?.content.split(eol) ?? [];
+    const corpus = [
+      ...this.headerOutput.filter((_, i) => !undefLines.has(i)),
+      ...libraryLines.filter((_, i) => !undefLines.has(i)),
+      ...cppFiles.map((f) => f.content),
+    ].join("\n");
+    for (const [macro, start] of this.stdlibUndefLines) {
+      if (new RegExp(`\\b${macro}\\b`).test(corpus)) continue;
+      for (let i = start; i < start + 3; i++) {
+        this.headerOutput[i] = "";
+        if (i < libraryLines.length) libraryLines[i] = "";
+      }
+    }
+    if (this.libraryHeader)
+      this.libraryHeader = {
+        ...this.libraryHeader,
+        content: libraryLines.join(eol),
+      };
+  }
+
+  /** After the runtime includes, it undefines the C standard-library macros the generated code uses as identifiers (`TMP_MAX` in OSCAT's T_AVG24). Reachable library chunks come before the unit's declarations: per archive, forward declarations of its FB classes, then each chunk's header slice in chunk order. */
   private generateHeader(ast: CompilationUnit): void {
     // Determine the namespace for this project
     const ns = this.projectModel
@@ -2179,14 +2361,12 @@ export class CodeGenerator {
     this.emitHeader('#include "iec_interface.hpp"');
     this.emitHeader('#include "iec_string.hpp"');
     this.emitHeader('#include "iec_wstring.hpp"');
-    this.emitHeader("#include <array>");
+    if (this.externalInstancePaths) {
+      this.emitHeader('#include "iec_external.hpp"');
+    }
     this.emitHeader("#include <cstddef>");
-    this.emitHeader("#include <string>");
 
-    // Undefine C standard-library macros that collide with legal ST identifiers
-    // (e.g. OSCAT's T_AVG24 has a local `TMP_MAX`, which <cstdio> #defines).
-    // Done after the runtime includes so the runtime still sees the real macros;
-    // user code below only ever uses these names as ordinary identifiers.
+    this.stdlibUndefLines.clear();
     this.emitHeader("");
     this.emitHeader(
       "// Avoid clashes between ST identifiers and C stdlib macros",
@@ -2201,6 +2381,7 @@ export class CodeGenerator {
       "EXIT_SUCCESS",
       "EXIT_FAILURE",
     ]) {
+      this.stdlibUndefLines.set(m, this.headerOutput.length);
       this.emitHeader(`#ifdef ${m}`);
       this.emitHeader(`#undef ${m}`);
       this.emitHeader(`#endif`);
@@ -2421,6 +2602,7 @@ export class CodeGenerator {
     if (this.projectModel) {
       // Use project model for enhanced generation with VAR_EXTERNAL support
       for (const prog of this.projectModel.programs.values()) {
+        if (this.hostPrograms.has(prog.name.toUpperCase())) continue;
         this.emitHeaderChunkMarker(
           "begin",
           "functionBlock",
@@ -2436,6 +2618,7 @@ export class CodeGenerator {
     } else {
       // Fallback to AST-based generation
       for (const prog of ast.programs) {
+        if (this.hostPrograms.has(prog.name.toUpperCase())) continue;
         this.emitHeaderChunkMarker(
           "begin",
           "functionBlock",
@@ -2460,10 +2643,12 @@ export class CodeGenerator {
     // Generate configuration class declarations
     if (this.projectModel) {
       for (const config of this.projectModel.configurations) {
+        if (this.hostConfigurations.has(config.name.toUpperCase())) continue;
         this.generateConfigurationHeaderFromModel(config);
       }
     } else {
       for (const config of ast.configurations) {
+        if (this.hostConfigurations.has(config.name.toUpperCase())) continue;
         this.generateConfigurationHeaderDeclaration(config);
       }
     }
@@ -2477,6 +2662,19 @@ export class CodeGenerator {
 
     this.emitHeader(`}  // namespace ${ns}`);
 
+    // Instance paths reach program instances through the configuration object
+    // the runtime defines (the same one the debug table names).
+    const config = this.projectModel?.configurations[0];
+    if (
+      this.usesInstancePaths.configuration &&
+      !this.externalInstancePaths &&
+      config !== undefined
+    ) {
+      this.emitHeader("");
+      this.emitHeader(
+        `extern ::${ns}::Configuration_${config.name} ${CONFIG_GLOBAL_NAME};`,
+      );
+    }
     const guarded = guardedIdentifiers(
       this.headerOutput.slice(macroGuardAt + 1),
     );
@@ -2582,6 +2780,7 @@ export class CodeGenerator {
 
     if (this.projectModel) {
       for (const config of this.projectModel.configurations) {
+        if (this.hostConfigurations.has(config.name.toUpperCase())) continue;
         this.generateConfigurationImplementationFromModel(config);
       }
       this.generateTaskCoreTable(this.projectModel.configurations);
@@ -2590,6 +2789,7 @@ export class CodeGenerator {
       this.generateTaskRestartOnFaultTable(this.projectModel.configurations);
     } else {
       for (const config of ast.configurations) {
+        if (this.hostConfigurations.has(config.name.toUpperCase())) continue;
         this.generateConfigurationImplementation(config);
       }
     }
@@ -2602,6 +2802,7 @@ export class CodeGenerator {
     // 2. One TU per program.
     if (this.projectModel) {
       for (const prog of this.projectModel.programs.values()) {
+        if (this.hostPrograms.has(prog.name.toUpperCase())) continue;
         this.startTranslationUnit(this.pouFileName(prog.name));
         this.emitCppChunkMarker(
           "begin",
@@ -2614,6 +2815,7 @@ export class CodeGenerator {
       }
     } else {
       for (const prog of ast.programs) {
+        if (this.hostPrograms.has(prog.name.toUpperCase())) continue;
         this.startTranslationUnit(this.pouFileName(prog.name));
         this.emitCppChunkMarker(
           "begin",
@@ -2681,12 +2883,22 @@ export class CodeGenerator {
 
   /** Upper-case names of the compilation unit's file-level VAR_GLOBALs. */
   private fileScopeGlobalNames(): Set<string> {
-    if (!this.fileScopeGlobalNameCache) {
-      this.fileScopeGlobalNameCache = this.ast
-        ? new Set(collectFileScopeGlobals(this.ast).keys())
-        : new Set<string>();
+    return new Set(this.fileScopeGlobalTypes().keys());
+  }
+
+  /** Type names of the compilation unit's file-level VAR_GLOBALs, by upper-case name. */
+  private fileScopeGlobalTypes(): Map<string, string> {
+    if (!this.fileScopeGlobalTypeCache) {
+      this.fileScopeGlobalTypeCache = new Map(
+        this.ast
+          ? [...collectFileScopeGlobals(this.ast)].map(([name, decl]) => [
+              name,
+              decl.typeName,
+            ])
+          : [],
+      );
     }
-    return this.fileScopeGlobalNameCache;
+    return this.fileScopeGlobalTypeCache;
   }
 
   // ===========================================================================
@@ -3803,7 +4015,10 @@ export class CodeGenerator {
     // (matches the standard: ENO defaults to TRUE when EN is omitted).
     // Only emitted on the leaf FB; if it extends another FB, the parent
     // already provides ENO.
-    if (!fb.extends) {
+    if (
+      (fb.extends === undefined || fb.extends === "") &&
+      !declaresVariable(fb.varBlocks, "ENO")
+    ) {
       this.emitHeader("");
       this.emitHeader("    // Implicit IEC 61131-3 ENO pin (mirrors EN)");
       this.emitHeader("    IEC_BOOL ENO = true;");
@@ -3955,8 +4170,10 @@ export class CodeGenerator {
     // program (or the test framework that wraps a program as a UUT and
     // invokes it like an FB) resolves. Default true matches the
     // standard's "ENO defaults to TRUE when EN is omitted".
-    this.emitHeader("    // Implicit IEC 61131-3 ENO pin (mirrors EN)");
-    this.emitHeader("    IEC_BOOL ENO = true;");
+    if (!declaresVariable(prog.varBlocks, "ENO")) {
+      this.emitHeader("    // Implicit IEC 61131-3 ENO pin (mirrors EN)");
+      this.emitHeader("    IEC_BOOL ENO = true;");
+    }
     this.emitHeader("");
     this.emitHeader("    // Constructor");
     this.emitHeader(`    Program_${prog.name}();`);
@@ -4368,6 +4585,18 @@ export class CodeGenerator {
    * VAR_INPUT, VAR_OUTPUT (by ref), VAR_IN_OUT (by ref) become C++ params.
    */
   private generateMethodParamList(method: MethodDeclaration): string {
+    return this.generateMethodParams(method).join(", ");
+  }
+
+  /**
+   * Parameters of a function or method definition: a body need not read every input, so each is
+   * `[[maybe_unused]]` and C++ compilers stay silent under -Wextra.
+   */
+  private definitionParams(params: string[]): string {
+    return params.map((param) => `[[maybe_unused]] ${param}`).join(", ");
+  }
+
+  private generateMethodParams(method: MethodDeclaration): string[] {
     const params: string[] = [];
     for (const block of method.varBlocks) {
       if (block.blockType === "VAR_INPUT") {
@@ -4419,7 +4648,7 @@ export class CodeGenerator {
         }
       }
     }
-    return params.join(", ");
+    return params;
   }
 
   /**
@@ -4495,7 +4724,7 @@ export class CodeGenerator {
     const returnType = method.returnType
       ? this.mapTypeRefToCpp(method.returnType)
       : "void";
-    const params = this.generateMethodParamList(method);
+    const params = this.definitionParams(this.generateMethodParams(method));
 
     this.emitLineDirective(method.sourceSpan.startLine);
     const implLine = this.currentLine;
@@ -4971,7 +5200,9 @@ export class CodeGenerator {
       // 1. _real implementation (original body with renamed function)
       this.emitLineDirective(func.sourceSpan.startLine);
       const realLine = this.currentLine;
-      this.emit(`${retType} ${func.name}_real(${params.join(", ")}) {`);
+      this.emit(
+        `${retType} ${func.name}_real(${this.definitionParams(params)}) {`,
+      );
       emitFunctionBody(func.name);
       this.emit("}");
       this.emit("");
@@ -4993,7 +5224,7 @@ export class CodeGenerator {
       // Production build: normal function
       this.emitLineDirective(func.sourceSpan.startLine);
       const funcImplLine = this.currentLine;
-      this.emit(`${retType} ${func.name}(${params.join(", ")}) {`);
+      this.emit(`${retType} ${func.name}(${this.definitionParams(params)}) {`);
       emitFunctionBody(func.name);
       this.emit("}");
       this.emit("");
@@ -5180,8 +5411,10 @@ export class CodeGenerator {
     this.emitHeader("");
     // Implicit IEC 61131-3 ENO pin (see generateProgramHeaderDeclaration
     // for the rationale; this is the project-model code path, same shape).
-    this.emitHeader("    // Implicit IEC 61131-3 ENO pin (mirrors EN)");
-    this.emitHeader("    IEC_BOOL ENO = true;");
+    if (!(astProg && declaresVariable(astProg.varBlocks, "ENO"))) {
+      this.emitHeader("    // Implicit IEC 61131-3 ENO pin (mirrors EN)");
+      this.emitHeader("    IEC_BOOL ENO = true;");
+    }
     this.emitHeader("");
     this.emitHeader("    // Constructor");
     if (prog.varExternal.length > 0) {
@@ -5416,7 +5649,9 @@ export class CodeGenerator {
       this.globalFollowsBlocks(decl.type.name) ||
       (decl.type.elementTypeName !== undefined &&
         this.globalFollowsBlocks(decl.type.elementTypeName));
+    // With external instance paths only the CONSTANT host-owned ones are emitted; the rest live in the host.
     const blocks = ast.globalVarBlocks
+      .filter((block) => block.isConstant || !this.isHostOwned(block))
       .map((block) => ({
         block,
         decls: block.declarations.filter(
@@ -5467,6 +5702,7 @@ export class CodeGenerator {
     return (
       this.knownFBTypes.has(upper) ||
       this.fbBearingTypeDeps.has(upper) ||
+      this.libraryTypeNames.has(upper) ||
       this.libraryTypeBearingTypes.has(upper)
     );
   }
@@ -5562,6 +5798,7 @@ export class CodeGenerator {
     const seen = new Set<string>();
     let emittedAny = false;
     for (const config of this.projectModel.configurations) {
+      if (this.hostConfigurations.has(config.name.toUpperCase())) continue;
       for (const gvar of config.globalVars) {
         const key = gvar.name.toUpperCase();
         if (this.globalFollowsBlocks(gvar.typeName) !== (phase === "late")) {
@@ -6275,6 +6512,25 @@ export class CodeGenerator {
     stmt: AssignmentStatement,
     indent: string,
   ): void {
+    if (
+      stmt.target.kind === "VariableExpression" &&
+      stmt.target.instancePath !== undefined &&
+      stmt.target.instancePath.id >= 0
+    ) {
+      this.emitInstancePathWrite(stmt.target.instancePath, stmt.value, indent);
+      return;
+    }
+    if (
+      stmt.target.kind === "VariableExpression" &&
+      stmt.target.instancePath?.globalScope === "configuration" &&
+      this.emitConfigurationGlobalStore(
+        stmt.target,
+        this.generateRealOperand(stmt.value, this.inferExprType(stmt.target)),
+        indent,
+      )
+    )
+      return;
+
     // A shared global (VAR_EXTERNAL) target is stored under its own lock.
     const globalRef =
       stmt.target.kind === "VariableExpression" &&
@@ -7100,6 +7356,11 @@ export class CodeGenerator {
   private generateVariableExpression(expr: VariableExpression): string {
     const nameUpper = expr.name.toUpperCase();
 
+    if (expr.instancePath !== undefined) {
+      const access = this.generateInstancePathRead(expr, expr.instancePath);
+      if (access !== undefined) return access;
+    }
+
     // CODESYS's `__SYSTEM.TYPE_CLASS.TYPE_INT` (the analyzer has checked the member)
     const typeClassMember = systemTypeClassMember(expr);
     if (typeClassMember !== undefined) {
@@ -7274,6 +7535,153 @@ export class CodeGenerator {
     }
 
     return this.renderAccessTail(result, expr, nameUpper);
+  }
+
+  /** C++ value type of an external instance path's leaf, as passed to `external_read` / `external_write`. */
+  private instancePathLeafCpp(ref: InstancePathRef): string {
+    const leaf = ref.leaf;
+    if (leaf === undefined) {
+      throw new Error(
+        `Internal error: instance path '${ref.path}' has no leaf type.`,
+      );
+    }
+    return this.mapVarTypeToCpp(leaf.type, leaf.maxLength);
+  }
+
+  /**
+   * Read of an instance path or of a global reached from an `instance_paths` POU: a host call in external mode, the
+   * program instance's member through the configuration object or the configuration global's canonical value
+   * otherwise. Undefined for a top-level global in the default mode, which compiles as any other variable. Throws in
+   * external mode for an access the analyzer gave no id, which has no storage in this unit.
+   */
+  private generateInstancePathRead(
+    expr: VariableExpression,
+    ref: InstancePathRef,
+  ): string | undefined {
+    if (ref.id < 0 && this.externalInstancePaths) {
+      throw new Error(
+        `Internal error: '${ref.path}' has no external id with externalInstancePaths.`,
+      );
+    }
+    if (ref.id >= 0) {
+      const read = `strucpp::external_read<${this.instancePathLeafCpp(ref)}>(${ref.id})`;
+      return ref.bit === undefined
+        ? read
+        : `((static_cast<uint64_t>(${read}) >> ${ref.bit}) & 1)`;
+    }
+    const tail = (expr.accessChain ?? []).slice(ref.consumed);
+    const rootTypeName = ref.rootType.name;
+    if (ref.kind === "instance" && ref.instance !== undefined) {
+      const member = this.needsFieldMangling(
+        ref.variable,
+        rootTypeName,
+        ref.programType,
+      )
+        ? `${ref.variable}_`
+        : ref.variable;
+      const base = `::${CONFIG_GLOBAL_NAME}.${ref.instance}.${member}`;
+      return this.generateAccessChain(
+        base,
+        tail,
+        ref.variable,
+        undefined,
+        rootTypeName,
+      );
+    }
+    if (ref.globalScope === "configuration") {
+      if (ref.byReference === true)
+        return this.generateAccessChain(
+          `${ref.variable}.value`,
+          tail,
+          ref.variable,
+          undefined,
+          rootTypeName,
+        );
+      if (tail.length === 0 && isScalarGlobal(ref.rootType))
+        return `${ref.variable}.read()`;
+      const inner = this.generateAccessChain(
+        "(*__glk)",
+        tail,
+        ref.variable,
+        undefined,
+        rootTypeName,
+      );
+      return `${ref.variable}.with_lock([&](auto* __glk){ return ${inner}; })`;
+    }
+    return undefined;
+  }
+
+  /**
+   * Stores `source` (rendered C++) in a configuration global reached from an `instance_paths` POU in the default
+   * mode, under the global's lock as VAR_EXTERNAL does: `write()` for a whole scalar, `with_lock` otherwise, with the
+   * value computed before the lock is taken. False for any other target.
+   */
+  private emitConfigurationGlobalStore(
+    target: Expression,
+    source: string,
+    indent: string,
+  ): boolean {
+    if (target.kind !== "VariableExpression") return false;
+    const ref = target.instancePath;
+    if (ref === undefined || ref.id >= 0) return false;
+    if (ref.globalScope !== "configuration") return false;
+    const tail = (target.accessChain ?? []).slice(ref.consumed);
+    const name = ref.variable;
+    const typeName = ref.rootType.name;
+    if (tail.length === 0 && isScalarGlobal(ref.rootType)) {
+      this.emit(`${indent}${name}.write(${source});`);
+      return true;
+    }
+    const tmp = `__gwv_${this.tempVarCounter++}`;
+    this.emit(`${indent}auto ${tmp} = ${source};`);
+    const last = tail[tail.length - 1];
+    if (last?.kind === "field" && /^\d+$/.test(last.name)) {
+      const lv = this.generateAccessChain(
+        "(*__glk)",
+        tail.slice(0, -1),
+        name,
+        undefined,
+        typeName,
+      );
+      this.emit(
+        `${indent}${name}.with_lock([&](auto* __glk){ ${lv} = (${lv} & ~(1ULL << ${last.name})) | ((${tmp} ? 1ULL : 0ULL) << ${last.name}); });`,
+      );
+      return true;
+    }
+    const lv = this.generateAccessChain(
+      "(*__glk)",
+      tail,
+      name,
+      undefined,
+      typeName,
+    );
+    this.emit(
+      `${indent}${name}.with_lock([&](auto* __glk){ ${lv} = ${tmp}; });`,
+    );
+    return true;
+  }
+
+  /** `strucpp::external_write` of an instance path or global; a bit write reads, merges and writes the whole value. */
+  private emitInstancePathWrite(
+    ref: InstancePathRef,
+    valueExpr: Expression,
+    indent: string,
+  ): void {
+    const cppType = this.instancePathLeafCpp(ref);
+    const leafType = ref.leaf?.type ?? "";
+    if (ref.bit === undefined) {
+      const value = this.generateRealOperand(valueExpr, leafType);
+      this.emit(
+        `${indent}strucpp::external_write<${cppType}>(${ref.id}, ${value});`,
+      );
+      return;
+    }
+    const value = this.generateExpression(valueExpr);
+    const raw = this.typeCodeGen.mapTypeToCpp(leafType);
+    const current = `static_cast<uint64_t>(strucpp::external_read<${cppType}>(${ref.id}))`;
+    this.emit(
+      `${indent}strucpp::external_write<${cppType}>(${ref.id}, static_cast<${raw}>((${current} & ~(1ULL << ${ref.bit})) | ((${value} ? 1ULL : 0ULL) << ${ref.bit})));`,
+    );
   }
 
   /**
@@ -7507,6 +7915,8 @@ export class CodeGenerator {
 
   /**
    * Generate C++ for a binary expression.
+   *
+   * `DATE - DATE` is emitted in nanoseconds, since DATE is stored in days and TIME in nanoseconds.
    */
   private generateBinaryExpression(expr: BinaryExpression): string {
     const left = this.generateRealOperand(
@@ -7547,6 +7957,40 @@ export class CodeGenerator {
     }
 
     return `${left} ${cppOp} ${right}`;
+  }
+
+  /**
+   * MUX and MAX/MIN inputs of one IEC type cast to it when one of them is a computed expression: C++ promotes integer
+   * arithmetic to `int`, which breaks the single-type deduction of the runtime templates. Mixed types keep the
+   * runtime's common-type overloads.
+   */
+  private castSelectionInputs(
+    args: string[],
+    ordered: readonly Argument[],
+    name: string,
+  ): void {
+    const upper = name.toUpperCase();
+    if (upper !== "MUX" && upper !== "MAX" && upper !== "MIN") return;
+    const first = upper === "MUX" ? 1 : 0;
+    const inputs = ordered.slice(first);
+    const computed = inputs.some(
+      (a) =>
+        a.value.kind !== "VariableExpression" &&
+        a.value.kind !== "LiteralExpression",
+    );
+    if (!computed) return;
+    const types = inputs.map((a) => this.inferExprType(a.value)?.toUpperCase());
+    const type = types[0];
+    if (
+      type === undefined ||
+      getTypeCategory(type) === undefined ||
+      types.some((t) => t !== type)
+    ) {
+      return;
+    }
+    for (let i = first; i < ordered.length; i++) {
+      args[i] = `static_cast<IEC_${type}>(${args[i]!})`;
+    }
   }
 
   /**
@@ -8187,14 +8631,10 @@ export class CodeGenerator {
    * Returns undefined if function not found.
    */
   private getParamTypes(funcName: string): string[] | undefined {
-    if (!this.ast) return undefined;
-    const nameUpper = funcName.toUpperCase();
-    const funcDecl = this.ast.functions.find(
-      (f) => f.name.toUpperCase() === nameUpper,
-    );
-    if (!funcDecl) return undefined;
+    const varBlocks = this.functionVarBlocks(funcName.toUpperCase());
+    if (!varBlocks) return undefined;
     const types: string[] = [];
-    for (const block of funcDecl.varBlocks) {
+    for (const block of varBlocks) {
       if (
         block.blockType === "VAR_INPUT" ||
         block.blockType === "VAR_IN_OUT" ||
@@ -8890,6 +9330,7 @@ export class CodeGenerator {
         });
       }
       this.harmonizeStdFuncArgs(args, expr.arguments, stdFunc, argTypes);
+      this.castSelectionInputs(args, expr.arguments, stdFunc.name);
       return `${this.runtimeFunction(stdFunc.cppName)}(${args.join(", ")})`;
     }
 
@@ -8898,7 +9339,8 @@ export class CodeGenerator {
     if (byRefCall !== undefined) return byRefCall;
 
     // 2b. A method of the own block called by its bare name (`ProtOk(...)`):
-    // its arguments as for any method call, REFERENCE TO inputs bound.
+    // its arguments as for any method call, REFERENCE TO inputs bound. Through
+    // `this->`, so a local of the same name (`cy := Cy();`) does not hide it.
     if (
       this.currentFBName !== undefined &&
       !expr.functionName.includes(".") &&
@@ -8913,15 +9355,24 @@ export class CodeGenerator {
         expr.functionName,
         expr.arguments,
       );
-      return `${this.resolveMethodName(this.currentFBName, expr.functionName)}(${args.join(", ")})`;
+      return `this->${this.resolveMethodName(this.currentFBName, expr.functionName)}(${args.join(", ")})`;
     }
 
     // 3. Check for named arguments that may need reordering. A call with no
     // arguments at all is a formal call that omits every input: it too takes
     // the declared initial values (IEC 61131-3 6.6.1.4.2), which a library
-    // function's C++ signature does not carry.
+    // function's C++ signature does not carry. A positional call that omits
+    // trailing inputs takes their declared initial values the same way.
     const hasNamedArgs = expr.arguments.some((arg) => arg.name !== undefined);
-    if ((hasNamedArgs || expr.arguments.length === 0) && this.ast) {
+    const declaredInputs = (this.functionCallParams(nameUpper) ?? []).filter(
+      (p) => p.kind === "VAR_INPUT",
+    ).length;
+    const positionalShort =
+      !hasNamedArgs && stripEnEno(expr.arguments).length < declaredInputs;
+    if (
+      (hasNamedArgs || expr.arguments.length === 0 || positionalShort) &&
+      this.ast
+    ) {
       const reordered = this.reorderNamedArguments(expr);
       if (reordered) {
         return `${expr.functionName}(${reordered.join(", ")})`;
@@ -10084,9 +10535,21 @@ export class CodeGenerator {
     return found;
   }
 
+  /** Upper-cased element type of an array type, through nested and named arrays; the type itself otherwise. */
+  private arrayBaseTypeName(typeName: string): string {
+    let current = typeName.toUpperCase();
+    for (let depth = 0; depth < MAX_TYPE_ALIAS_DEPTH && this.ast; depth++) {
+      const element = resolveArrayElementTypeUtil(current, this.ast);
+      if (element === undefined) break;
+      current = element.toUpperCase();
+    }
+    return current;
+  }
+
   /**
    * Topologically sort function blocks so that FBs containing instances of
-   * other FBs are emitted after their dependencies (Kahn's algorithm).
+   * other FBs, directly or as array elements, are emitted after their
+   * dependencies (Kahn's algorithm).
    */
   private topologicalSortFBs(
     fbs: CompilationUnit["functionBlocks"],
@@ -10105,7 +10568,7 @@ export class CodeGenerator {
       const fbDeps = new Set<string>();
       for (const block of fb.varBlocks) {
         for (const decl of block.declarations) {
-          const typeName = decl.type.name.toUpperCase();
+          const typeName = this.arrayBaseTypeName(decl.type.name);
           if (fbMap.has(typeName) && typeName !== fb.name.toUpperCase()) {
             fbDeps.add(typeName);
           }
@@ -10243,9 +10706,9 @@ export class CodeGenerator {
         return landed.name;
       }
     }
-    const declaredType = this.currentScopeVarTypes.get(
-      functionName.toUpperCase(),
-    );
+    const declaredType =
+      this.currentScopeVarTypes.get(functionName.toUpperCase()) ??
+      this.fileScopeGlobalTypes().get(functionName.toUpperCase());
     if (!declaredType) {
       // A block reached through a structure: walk the members to its type.
       // A method name resolves to no member, so a method call falls through.
@@ -11265,6 +11728,7 @@ export class CodeGenerator {
     source: string,
     indent: string,
   ): void {
+    if (this.emitConfigurationGlobalStore(target, source, indent)) return;
     if (target.kind === "VariableExpression" && this.isGlobalAccess(target)) {
       this.emitGlobalStore(
         target,
@@ -11399,6 +11863,12 @@ export class CodeGenerator {
   private inoutBindsByReference(actual: Expression): boolean {
     if (actual.kind !== "VariableExpression") return false;
     if (this.isSharedGlobalName(actual.name)) return false;
+    // An instance path the resolver did not mark by reference is copied in and back.
+    if (
+      actual.instancePath !== undefined &&
+      actual.instancePath.byReference !== true
+    )
+      return false;
     const fields = [
       ...actual.fieldAccess,
       ...(actual.accessChain ?? []).flatMap((st) =>

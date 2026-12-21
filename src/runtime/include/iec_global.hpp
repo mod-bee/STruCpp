@@ -33,7 +33,8 @@
  *     / FB call) is serialized on the global's own mutex — fine-grained, so a
  *     lock is held for one access and never nested with another global's lock,
  *     except a global FB instance's lock, held across that instance's own call.
- *     The mutex is recursive. Contract: per-access validity (no torn read/write);
+ *     The mutex is recursive, with priority inheritance where the platform
+ *     supports it (POSIX PTHREAD_PRIO_INHERIT). Contract: per-access validity (no torn read/write);
  *     conflicts resolve last-writer-in-time. Data-agnostic — scalars, structs,
  *     arrays, and FB instances all work, and different-field writes from
  *     different tasks all survive because they mutate the one shared object.
@@ -66,6 +67,15 @@ extern "C" void strucpp_platform_mutex_unlock(void *mutex);
 extern "C" bool strucpp_platform_mutex_try_lock(void *mutex);
 #else
 #include <mutex>
+#if defined(__unix__) || defined(__APPLE__)
+#include <unistd.h>
+#endif
+#if (defined(_POSIX_THREAD_PRIO_INHERIT) && _POSIX_THREAD_PRIO_INHERIT > 0) || defined(__APPLE__)
+#include <pthread.h>
+#include <cstdlib>
+#include <system_error>
+#define STRUCPP_GLOBAL_PRIO_INHERIT 1
+#endif
 #endif
 #endif
 
@@ -81,6 +91,8 @@ class GlobalMutex {
     void lock() const { strucpp_platform_mutex_lock(handle_); }
     void unlock() const { strucpp_platform_mutex_unlock(handle_); }
     bool try_lock() const { return strucpp_platform_mutex_try_lock(handle_); }
+    /** Whatever the platform's lock does; not known here. */
+    bool inherits_priority() const { return false; }
 
    private:
     void *handle_;
@@ -97,11 +109,60 @@ class GlobalLock {
    private:
     const GlobalMutex& mutex_;
 };
+#elif defined(STRUCPP_THREADED) && defined(STRUCPP_GLOBAL_PRIO_INHERIT)
+/**
+ * A global's lock: recursive, so the thread holding a global FB instance's lock
+ * around its call may reach that same global again from the instance's body,
+ * and with PTHREAD_PRIO_INHERIT, so a low-priority task holding it runs at the
+ * priority of the highest task waiting for it. Without the protocol at run time
+ * it is a plain recursive mutex.
+ */
+class GlobalMutex {
+   public:
+    GlobalMutex() {
+        pthread_mutexattr_t attr;
+        if (pthread_mutexattr_init(&attr) != 0) std::abort();
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+        if (pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_INHERIT) == 0 &&
+            pthread_mutex_init(&mtx_, &attr) == 0) {
+            inherits_ = true;
+        } else {
+            pthread_mutexattr_setprotocol(&attr, PTHREAD_PRIO_NONE);
+            if (pthread_mutex_init(&mtx_, &attr) != 0) std::abort();
+        }
+        pthread_mutexattr_destroy(&attr);
+    }
+    ~GlobalMutex() { pthread_mutex_destroy(&mtx_); }
+    GlobalMutex(const GlobalMutex&) = delete;
+    GlobalMutex& operator=(const GlobalMutex&) = delete;
+
+    void lock() {
+        const int rc = pthread_mutex_lock(&mtx_);
+        if (rc == 0) return;
+#if defined(__cpp_exceptions) || defined(__EXCEPTIONS)
+        throw std::system_error(rc, std::system_category(), "GlobalMutex::lock");
+#else
+        std::abort();
+#endif
+    }
+    void unlock() { pthread_mutex_unlock(&mtx_); }
+    bool try_lock() { return pthread_mutex_trylock(&mtx_) == 0; }
+    /** True when the mutex uses priority inheritance. */
+    bool inherits_priority() const { return inherits_; }
+
+   private:
+    pthread_mutex_t mtx_;
+    bool inherits_ = false;
+};
+using GlobalLock = std::lock_guard<GlobalMutex>;
 #elif defined(STRUCPP_THREADED)
-// Recursive: the thread holding a global FB instance's lock around its call
-// may reach that same global again from the instance's body.
-using GlobalMutex = std::recursive_mutex;
-using GlobalLock  = std::lock_guard<std::recursive_mutex>;
+/** A global's lock where the platform has no priority inheritance: recursive,
+ *  so a global FB instance's body may reach that same global again. */
+class GlobalMutex : public std::recursive_mutex {
+   public:
+    bool inherits_priority() const { return false; }
+};
+using GlobalLock = std::lock_guard<GlobalMutex>;
 #endif
 
 #ifdef STRUCPP_THREADED
@@ -116,6 +177,11 @@ inline void global_unlock(GlobalMutex* m) {
 }
 #endif
 }  // namespace detail
+
+#ifdef STRUCPP_THREADED
+/** A shared global's mutex type, as `GlobalVar` holds it. */
+using GlobalMutex = detail::GlobalMutex;
+#endif
 }  // namespace strucpp
 
 namespace strucpp {

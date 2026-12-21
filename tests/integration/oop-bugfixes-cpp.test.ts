@@ -77,6 +77,38 @@ END_TEST
   });
 });
 
+// A method called by its bare name inside the block: a local of the same name
+// (case is not significant) must not hide the method in the C++.
+describeIfGpp("a method called by its bare name beside a local of that name", () => {
+  it("calls the method, not the local", () => {
+    const { stdout, exitCode } = run(
+      `
+FUNCTION_BLOCK FB
+  VAR_INPUT Top : DINT; END_VAR
+  METHOD INTERNAL Cy : DINT
+    Cy := Top + 1;
+  END_METHOD
+  METHOD Draw : DINT
+    VAR cy : DINT; END_VAR
+    cy := Cy();
+    Draw := cy * 10;
+  END_METHOD
+END_FUNCTION_BLOCK
+`,
+      `
+TEST 'bare method beside a local'
+  VAR f : FB; END_VAR
+  f.Top := 4;
+  ASSERT_EQ(f.Draw(), 50);
+END_TEST
+`,
+      "bare_method_local",
+    );
+    expect(stdout).toContain("[PASS] bare method beside a local");
+    expect(exitCode).toBe(0);
+  });
+});
+
 // IEC 61131-3 6.4.4.10.3: "A dereferenced reference can be used in the same
 // way as using a variable directly" - a REF_TO a block is called with `r^()`.
 describeIfGpp("a block called through a dereferenced reference", () => {

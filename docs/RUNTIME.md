@@ -428,29 +428,30 @@ not being able to browse a variable the compiler never saw.
 
 ## Header Summary
 
-| Header               | Purpose                                                                 |
-| -------------------- | ----------------------------------------------------------------------- |
-| `iec_types.hpp`      | Elementary type aliases (including LTIME/LDATE/LTOD/LDT)                |
-| `iec_var.hpp`        | IECVar wrapper with forcing                                             |
-| `iec_traits.hpp`     | Type category traits                                                    |
-| `iec_string.hpp`     | STRING type and functions                                               |
-| `iec_wstring.hpp`    | WSTRING type and functions                                              |
-| `iec_char.hpp`       | CHAR type                                                               |
-| `iec_array.hpp`      | Array templates (1D, 2D, 3D)                                            |
-| `iec_struct.hpp`     | Struct support                                                          |
-| `iec_enum.hpp`       | Enum support                                                            |
-| `iec_subrange.hpp`   | Subrange type with validation                                           |
-| `iec_time.hpp`       | TIME/LTIME types and arithmetic                                         |
-| `iec_date.hpp`       | DATE/LDATE type                                                         |
-| `iec_tod.hpp`        | TIME_OF_DAY/LTOD type                                                   |
-| `iec_dt.hpp`         | DATE_AND_TIME/LDT type                                                  |
-| `iec_located.hpp`    | Located variable (AT %IX0.0) support                                    |
-| `iec_pointer.hpp`    | POINTER TO type                                                         |
-| `iec_ptr.hpp`        | REF_TO, REFERENCE_TO, and ADR support                                   |
-| `iec_retain.hpp`     | RETAIN variable tracking                                                |
-| `iec_memory.hpp`     | Dynamic allocation (**NEW/**DELETE)                                     |
-| `iec_any.hpp`        | Generic (`ANY`) parameter descriptor — CODESYS `__SYSTEM.AnyType`       |
-| `iec_type_class.hpp` | `__SYSTEM.TYPE_CLASS`, shared by `IEC_ANY`, `VAR_INFO` and `MemberDesc` |
-| `iec_typedesc.hpp`   | STRUCT member layout tables reached through `IEC_ANY::TYPEDESC`         |
-| `iec_varinfo.hpp`    | `__SYSTEM.VAR_INFO`, what `__VARINFO(x)` yields                         |
-| `iec_std_lib.hpp`    | Standard function implementations                                       |
+| Header               | Purpose                                                                                                         |
+| -------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `iec_types.hpp`      | Elementary type aliases (including LTIME/LDATE/LTOD/LDT)                                                        |
+| `iec_var.hpp`        | IECVar wrapper with forcing                                                                                     |
+| `iec_traits.hpp`     | Type category traits                                                                                            |
+| `iec_string.hpp`     | STRING type and functions                                                                                       |
+| `iec_wstring.hpp`    | WSTRING type and functions                                                                                      |
+| `iec_char.hpp`       | CHAR type                                                                                                       |
+| `iec_array.hpp`      | Array templates (1D, 2D, 3D)                                                                                    |
+| `iec_struct.hpp`     | Struct support                                                                                                  |
+| `iec_enum.hpp`       | Enum support                                                                                                    |
+| `iec_subrange.hpp`   | Subrange type with validation                                                                                   |
+| `iec_time.hpp`       | TIME/LTIME types and arithmetic                                                                                 |
+| `iec_date.hpp`       | DATE/LDATE type                                                                                                 |
+| `iec_tod.hpp`        | TIME_OF_DAY/LTOD type                                                                                           |
+| `iec_dt.hpp`         | DATE_AND_TIME/LDT type                                                                                          |
+| `iec_located.hpp`    | Located variable (AT %IX0.0) support                                                                            |
+| `iec_pointer.hpp`    | POINTER TO type                                                                                                 |
+| `iec_ptr.hpp`        | REF_TO, REFERENCE_TO, and ADR support                                                                           |
+| `iec_retain.hpp`     | RETAIN variable tracking                                                                                        |
+| `iec_external.hpp` | `external_read<T>(id)` / `external_write<T>(id, value)` for `externalInstancePaths` units, over the host's `external_variable(id)` and `external_store(id, value)` |
+| `iec_memory.hpp`     | Dynamic allocation (**NEW/**DELETE)                                                                             |
+| `iec_any.hpp`        | Generic (`ANY`) parameter descriptor — CODESYS `__SYSTEM.AnyType`                                               |
+| `iec_type_class.hpp` | `__SYSTEM.TYPE_CLASS`, shared by `IEC_ANY`, `VAR_INFO` and `MemberDesc`                                         |
+| `iec_typedesc.hpp`   | STRUCT member layout tables reached through `IEC_ANY::TYPEDESC`                                                 |
+| `iec_varinfo.hpp`    | `__SYSTEM.VAR_INFO`, what `__VARINFO(x)` yields                                                                 |
+| `iec_std_lib.hpp`    | Standard function implementations                                                                               |

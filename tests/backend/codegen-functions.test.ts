@@ -550,8 +550,8 @@ describe("Codegen - Function Calls", () => {
       expect(result.cppCode).toMatch(/CALC\(10, 20, 30\)/);
     });
 
-    it("should handle positional args after named args correctly", () => {
-      const result = compileAndCheck(`
+    it("should reject positional args after named args", () => {
+      const result = compile(`
         FUNCTION Calc : INT
           VAR_INPUT a : INT; b : INT; c : INT; END_VAR
           Calc := a + b + c;
@@ -563,8 +563,10 @@ describe("Codegen - Function Calls", () => {
         END_PROGRAM
       `);
 
-      // b is claimed by named arg (20), positional 10 fills a, positional 30 fills c
-      expect(result.cppCode).toMatch(/CALC\(10, 20, 30\)/);
+      expect(result.success).toBe(false);
+      expect(
+        result.errors.filter((e) => e.line === 9 && e.column === 30),
+      ).toHaveLength(1);
     });
 
     it("should fill unfilled parameters with zero default", () => {

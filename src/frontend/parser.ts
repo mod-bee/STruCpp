@@ -2298,7 +2298,7 @@ export class STParser extends CstParser {
   });
 
   /**
-   * CONTINUE statement.
+   * CONTINUE statement
    */
   public continueStatement = this.RULE("continueStatement", () => {
     this.CONSUME(tokens.CONTINUE);
@@ -3066,7 +3066,10 @@ export const testParser = new STParser(tokens.allTestTokens);
  * @param source - The ST source code to parse
  * @returns Parse result with CST and any errors
  */
-export function parse(source: string): {
+export function parse(
+  source: string,
+  options: { iecIdentifiers?: boolean } = {},
+): {
   cst: CstNode | null;
   errors: unknown[];
   /** The `{attribute ...}` pragma tokens, which the parser itself skips. */
@@ -3096,7 +3099,12 @@ export function parse(source: string): {
 
   return {
     cst,
-    errors: [...identifierErrors(lexResult.tokens), ...parser.errors],
+    errors: [
+      ...(options.iecIdentifiers === true
+        ? identifierErrors(lexResult.tokens)
+        : []),
+      ...parser.errors,
+    ],
     pragmas,
     otherPragmas,
     tokens: lexResult.tokens,

@@ -43,7 +43,6 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
-#include <algorithm>
 #include <type_traits>
 #include "iec_types.hpp"
 #include "iec_var.hpp"
@@ -416,19 +415,19 @@ public:
      * unforced; assignment routes through set() so the destination keeps its
      * own forcing state. */
     constexpr IECStringVar(const IECStringVar& other) noexcept
-        : value_{other.forced_ ? other.forced_value_ : other.value_},
+        : value_{STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_},
           forced_{false},
           forced_value_(value_type::blank()) {}
     constexpr IECStringVar(IECStringVar&& other) noexcept
-        : value_{other.forced_ ? other.forced_value_ : other.value_},
+        : value_{STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_},
           forced_{false},
           forced_value_(value_type::blank()) {}
     constexpr IECStringVar& operator=(const IECStringVar& other) noexcept {
-        set(other.forced_ ? other.forced_value_ : other.value_);
+        set(STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_);
         return *this;
     }
     constexpr IECStringVar& operator=(IECStringVar&& other) noexcept {
-        set(other.forced_ ? other.forced_value_ : other.value_);
+        set(STRUCPP_FORCED(other.forced_) ? other.forced_value_ : other.value_);
         return *this;
     }
 
@@ -476,7 +475,7 @@ public:
     }
 
     constexpr value_type get() const noexcept {
-        return forced_ ? forced_value_ : value_;
+        return STRUCPP_FORCED(forced_) ? forced_value_ : value_;
     }
 
     // Ignored while forced. debug_dispatch.hpp's write_string relies on this
@@ -484,11 +483,11 @@ public:
     // slot that read_string reports, so the debugger and the program disagreed
     // about a forced string.
     constexpr void set(const value_type& v) noexcept {
-        if (!forced_) { value_ = v; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = v; }
     }
 
     constexpr void set(const char* str) noexcept {
-        if (!forced_) { value_ = str; }
+        if (!STRUCPP_FORCED(forced_)) { value_ = str; }
     }
 
     value_type get_underlying() const noexcept {
@@ -498,13 +497,15 @@ public:
     void force(const value_type& v) noexcept {
         forced_ = true;
         forced_value_ = v;
-        value_ = v;  // Update raw value so external readers (raw_ptr) see forced value
+        // Raw value too, so external readers (raw_ptr) see the forced value.
+        if (STRUCPP_FORCED(true)) value_ = v;
     }
 
     void force(const char* str) noexcept {
         forced_ = true;
         forced_value_ = str;
-        value_ = str;  // Update raw value so external readers (raw_ptr) see forced value
+        // Raw value too, so external readers (raw_ptr) see the forced value.
+        if (STRUCPP_FORCED(true)) value_ = str;
     }
 
     void unforce() noexcept {
@@ -552,13 +553,13 @@ public:
     // and adding member operators would risk overload ambiguity at
     // ST call sites that previously bound to the free functions.
     constexpr size_t length() const noexcept {
-        return (forced_ ? forced_value_ : value_).length();
+        return (STRUCPP_FORCED(forced_) ? forced_value_ : value_).length();
     }
     const char* c_str() const noexcept {
-        return (forced_ ? forced_value_ : value_).c_str();
+        return (STRUCPP_FORCED(forced_) ? forced_value_ : value_).c_str();
     }
     char operator[](size_t index) const noexcept {
-        return (forced_ ? forced_value_ : value_)[index];
+        return (STRUCPP_FORCED(forced_) ? forced_value_ : value_)[index];
     }
 
     /**
@@ -722,6 +723,36 @@ inline bool operator>(const IECStringVar<Len1>& a, const IECString<Len2>& b) noe
     return b < a;
 }
 
+template<size_t Len1, size_t Len2>
+inline bool operator<=(const IECStringVar<Len1>& a, const IECStringVar<Len2>& b) noexcept {
+    return !(b < a);
+}
+
+template<size_t Len1, size_t Len2>
+inline bool operator<=(const IECString<Len1>& a, const IECStringVar<Len2>& b) noexcept {
+    return !(b < a);
+}
+
+template<size_t Len1, size_t Len2>
+inline bool operator<=(const IECStringVar<Len1>& a, const IECString<Len2>& b) noexcept {
+    return !(b < a);
+}
+
+template<size_t Len1, size_t Len2>
+inline bool operator>=(const IECStringVar<Len1>& a, const IECStringVar<Len2>& b) noexcept {
+    return !(a < b);
+}
+
+template<size_t Len1, size_t Len2>
+inline bool operator>=(const IECString<Len1>& a, const IECStringVar<Len2>& b) noexcept {
+    return !(a < b);
+}
+
+template<size_t Len1, size_t Len2>
+inline bool operator>=(const IECStringVar<Len1>& a, const IECString<Len2>& b) noexcept {
+    return !(a < b);
+}
+
 // Non-template alias for codegen: IEC_STRING = IECStringVar<254>
 // For parameterized STRING(N), codegen emits IECStringVar<N> directly
 using IEC_STRING = IECStringVar<254>;
@@ -821,14 +852,14 @@ inline void iec_string_store(char* data, uint16_t* length, size_t cap, const cha
 }
 
 template<size_t MaxLen>
-inline size_t LEN(const IECString<MaxLen>& s) noexcept {
-    return s.length();
+inline INT_t LEN(const IECString<MaxLen>& s) noexcept {
+    return static_cast<INT_t>(s.length());
 }
 
 // IECStringVar overload: template deduction doesn't go through implicit conversions
 template<size_t MaxLen>
-inline size_t LEN(const IECStringVar<MaxLen>& s) noexcept {
-    return s.get().length();
+inline INT_t LEN(const IECStringVar<MaxLen>& s) noexcept {
+    return static_cast<INT_t>(s.get().length());
 }
 
 template<size_t MaxLen>
@@ -915,19 +946,19 @@ inline auto INSERT(const IECStringVar<MaxLen>& s1, const char* s2, size_t pos) n
 }
 
 template<size_t MaxLen>
-inline size_t FIND(const IECString<MaxLen>& s1, const char* s2) noexcept {
+inline INT_t FIND(const IECString<MaxLen>& s1, const char* s2) noexcept {
     return FIND(s1, IECString<MaxLen>(s2));
 }
 
 template<size_t MaxLen>
-inline size_t FIND(const IECStringVar<MaxLen>& s1, const char* s2) noexcept {
+inline INT_t FIND(const IECStringVar<MaxLen>& s1, const char* s2) noexcept {
     return FIND(s1.get(), IECString<MaxLen>(s2));
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECString<MaxLen1>& s1, const IECString<MaxLen2>& s2) noexcept {
+inline INT_t FIND(const IECString<MaxLen1>& s1, const IECString<MaxLen2>& s2) noexcept {
     size_t pos = s1.find(s2);
-    return pos == IECString<MaxLen1>::npos ? 0 : pos + 1;
+    return pos == IECString<MaxLen1>::npos ? INT_t{0} : static_cast<INT_t>(pos + 1);
 }
 
 // =============================================================================
@@ -1004,17 +1035,17 @@ inline auto REPLACE(const IECString<MaxLen>& s1, const IECStringVar<MaxLen>& s2,
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECStringVar<MaxLen1>& s1, const IECStringVar<MaxLen2>& s2) noexcept {
+inline INT_t FIND(const IECStringVar<MaxLen1>& s1, const IECStringVar<MaxLen2>& s2) noexcept {
     return FIND(s1.get(), s2.get());
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECStringVar<MaxLen1>& s1, const IECString<MaxLen2>& s2) noexcept {
+inline INT_t FIND(const IECStringVar<MaxLen1>& s1, const IECString<MaxLen2>& s2) noexcept {
     return FIND(s1.get(), s2);
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECString<MaxLen1>& s1, const IECStringVar<MaxLen2>& s2) noexcept {
+inline INT_t FIND(const IECString<MaxLen1>& s1, const IECStringVar<MaxLen2>& s2) noexcept {
     return FIND(s1, s2.get());
 }
 
@@ -1024,8 +1055,8 @@ inline size_t FIND(const IECString<MaxLen1>& s1, const IECStringVar<MaxLen2>& s2
 // =============================================================================
 
 template<size_t MaxLen>
-inline size_t LEN(const IECVar<IECString<MaxLen>>& s) noexcept {
-    return static_cast<IECString<MaxLen>>(s).length();
+inline INT_t LEN(const IECVar<IECString<MaxLen>>& s) noexcept {
+    return static_cast<INT_t>(static_cast<IECString<MaxLen>>(s).length());
 }
 
 template<size_t MaxLen>
@@ -1049,17 +1080,17 @@ inline IECString<MaxLen> DELETE_STR(const IECVar<IECString<MaxLen>>& s, size_t l
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECVar<IECString<MaxLen1>>& s1, const IECStringVar<MaxLen2>& s2) noexcept {
+inline INT_t FIND(const IECVar<IECString<MaxLen1>>& s1, const IECStringVar<MaxLen2>& s2) noexcept {
     return FIND(static_cast<IECString<MaxLen1>>(s1), s2.get());
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECVar<IECString<MaxLen1>>& s1, const IECString<MaxLen2>& s2) noexcept {
+inline INT_t FIND(const IECVar<IECString<MaxLen1>>& s1, const IECString<MaxLen2>& s2) noexcept {
     return FIND(static_cast<IECString<MaxLen1>>(s1), s2);
 }
 
 template<size_t MaxLen1, size_t MaxLen2>
-inline size_t FIND(const IECStringVar<MaxLen1>& s1, const IECVar<IECString<MaxLen2>>& s2) noexcept {
+inline INT_t FIND(const IECStringVar<MaxLen1>& s1, const IECVar<IECString<MaxLen2>>& s2) noexcept {
     return FIND(s1.get(), static_cast<IECString<MaxLen2>>(s2));
 }
 
@@ -1370,16 +1401,14 @@ template<typename A, typename B, typename... Rest>
 struct iec_mixed_sized_strings<A, B, Rest...>
     : std::integral_constant<bool,
           iec_sized_string<std::decay_t<A>>::value && iec_sized_string<std::decay_t<B>>::value &&
-              (iec_sized_string<std::decay_t<Rest>>::value && ...) &&
+              iec_all_of<iec_sized_string<std::decay_t<Rest>>::value...>::value &&
               !(std::is_same<std::decay_t<A>, std::decay_t<B>>::value &&
-                (std::is_same<std::decay_t<A>, std::decay_t<Rest>>::value && ...))> {};
+                iec_all_of<std::is_same<std::decay_t<A>, std::decay_t<Rest>>::value...>::value)> {};
 
 /** The longest of the strings' lengths. */
 template<typename... Ts>
 constexpr size_t iec_longest_string_length() noexcept {
-    size_t n = 0;
-    ((n = iec_string_arg_t<std::decay_t<Ts>>::length > n ? iec_string_arg_t<std::decay_t<Ts>>::length : n), ...);
-    return n;
+    return iec_max_of<iec_string_arg_t<std::decay_t<Ts>>::length...>::value;
 }
 
 template<typename A, typename B, std::enable_if_t<iec_mixed_sized_strings<A, B>::value, int> = 0>

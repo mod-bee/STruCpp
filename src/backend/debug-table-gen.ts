@@ -48,7 +48,10 @@ import {
   isDeclarableGenericType,
   MAX_TYPE_ALIAS_DEPTH,
 } from "../semantic/type-utils.js";
-import { formatArrayElementAccess } from "./codegen-utils.js";
+import {
+  CONFIG_GLOBAL_NAME,
+  formatArrayElementAccess,
+} from "./codegen-utils.js";
 import { fbMethodNamesByBlock, mangledMemberName } from "./member-mangling.js";
 import { GENERATED_TU_MACRO } from "./codegen.js";
 import { walkAST } from "../ast-utils.js";
@@ -735,7 +738,7 @@ export interface DebugTableGenOptions {
 
 const DEFAULTS: Required<Omit<DebugTableGenOptions, "md5" | "plcDataBlock">> = {
   maxEntriesPerArray: 5000,
-  configGlobalName: "g_config",
+  configGlobalName: CONFIG_GLOBAL_NAME,
 };
 
 // ---------------------------------------------------------------------------

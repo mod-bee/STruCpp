@@ -12,6 +12,7 @@
  *
  * Standard function and function block names are not keywords (Annex A
  * `Std_Func_Name`, `Std_FB_Name`): LIMIT or SET stay legal variable names.
+ * Nor are the generic type names (ANY, ANY_INT...).
  */
 
 import { describe, it, expect } from "vitest";
@@ -44,6 +45,19 @@ const ACCEPTED: Array<[string, string]> = [
   [
     "OSCAT's SINGLE output, and INTERVAL and PRIORITY (TASK inputs)",
     "FUNCTION_BLOCK F VAR_OUTPUT SINGLE : BOOL; END_VAR VAR interval : TIME; Priority : INT; END_VAR SINGLE := interval > T#1s AND Priority > 0; END_FUNCTION_BLOCK",
+  ],
+  [
+    "generic type names as variables, beside generic inputs",
+    `FUNCTION_BLOCK B
+  METHOD PROTECTED Draw : BOOL
+    VAR any : BOOL; any_int : INT; END_VAR
+    any := FALSE;
+    any := any OR any_int > 0;
+    Draw := any;
+  END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION F : BOOL VAR_INPUT v : ANY; n : ANY_NUM; END_VAR F := TRUE; END_FUNCTION
+PROGRAM P VAR Any : BOOL; x : INT; END_VAR Any := F(v := x, n := x); END_PROGRAM`,
   ],
   [
     "OSCAT's STEP and r_edge variables (SFC keyword, edge qualifier)",

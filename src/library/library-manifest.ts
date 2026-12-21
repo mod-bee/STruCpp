@@ -170,6 +170,12 @@ export interface LibraryMethodEntry {
   outputs: LibraryVarType[];
   /** `VAR_IN_OUT` parameters, in declaration order. */
   inouts: LibraryVarType[];
+  /**
+   * The VAR_INPUT, VAR_OUTPUT and VAR_IN_OUT parameters in declaration order (the C++ signature's order), with the
+   * direction of each. Absent in archives built before it was recorded: the method's parameters are then taken as
+   * inputs, outputs and in-outs, in that order.
+   */
+  parameters?: LibraryFunctionEntry["parameters"];
 }
 
 /** A property of an exported function block or interface, with the accessors it has. */
@@ -370,6 +376,11 @@ export interface LibraryTypeEntry {
    *  can type member access on a dependency struct (e.g. `MATH.PI`). Only set
    *  for `kind: "struct"`; optional for backward compatibility. */
   fields?: LibraryStructField[];
+  /**
+   * What an alias names, with string lengths and, for an array type of constant bounds, its dimensions and element
+   * type (`type` is then `__INLINE_ARRAY_<element>`). Absent for a subrange or an array of non-constant bounds.
+   */
+  aliasOf?: LibraryTypeRef;
   /** Members of an enumeration, in declaration order, with their explicit
    *  values as written (ST text, IEC 61131-3 6.4.4.3: `USINT (A := 5)` keeps
    *  5), so a consumer can name, evaluate and display them. Only for
@@ -466,8 +477,11 @@ export interface LibraryManifest {
    *  Optional for backward compatibility with archives compiled before
    *  globals were exported — consumers treat a missing field as empty. */
   globals?: LibraryGlobalEntry[];
-  /** C++ headers to include */
+  /** C++ headers the library's `{external}` code needs, provided by the build environment. A consumer includes those
+   *  its used chunks need (`LibraryChunk.headers`). */
   headers: string[];
+  /** API version of a header in `headers`, by header name, when the library was compiled against one. */
+  headerVersions?: Record<string, string>;
   /** Whether this is a built-in C++ runtime library */
   isBuiltin: boolean;
   /** Original ST source files (for ST libraries) */
@@ -534,6 +548,32 @@ export interface LibraryChunk {
    *  archive's `manifest.name`. The codegen treats these as edges
    *  in the chunk-reachability graph. */
   deps: LibraryChunkDep[];
+  /**
+   * Headers this chunk's code needs, transitively: those its own `{external}` code needs (by default all of the
+   * library's `manifest.headers`; a POU narrows them with `{attribute 'headers' := '<a.h>, <b.h>'}`) plus those of
+   * every chunk it reaches through `deps`, in this archive and in the archives it was compiled against. Set on every
+   * chunk of an archive whose manifest lists headers (empty when the chunk needs none); absent otherwise, and in
+   * archives built before it existed, where every chunk needs all of the manifest's headers.
+   */
+  headers?: HeaderRequirement[];
+}
+
+/** A dependency as a name and the version that satisfies it. */
+export interface LibraryRequirement {
+  name: string;
+  version: string;
+}
+
+/** A library this library declares it depends on: its name and version. */
+export type LibraryDependency = LibraryRequirement;
+
+/**
+ * A header provided by the build environment, such as a C API that `{external}` code calls, with the version of that
+ * API when it has one. Required with a version, it is satisfied only by a build that provides the same version.
+ */
+export interface HeaderRequirement {
+  name: string;
+  version?: string;
 }
 
 /**
@@ -619,8 +659,12 @@ export interface StlibArchive {
   sources?: Array<{ fileName: string; source: string; category?: string }>;
   /** Global constants required by this library (e.g., STRING_LENGTH, LIST_LENGTH) */
   globalConstants?: Record<string, number>;
-  /** Reserved for future library-to-library dependency resolution */
-  dependencies: Array<{ name: string; version: string }>;
+  /**
+   * Direct dependencies, as declared by the library's builder: every archive passed to `compileStlib` in
+   * `dependencies`, at its version. Consumers resolve them transitively through the chunks' `deps`. Empty in archives
+   * that declare no other library, and in archives built before dependencies were recorded.
+   */
+  dependencies: LibraryDependency[];
 }
 
 /**

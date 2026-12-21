@@ -9,7 +9,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { execSync } from "child_process";
-import { compile } from "../../src/index.js";
+import { compile, reguardLibraryHeader } from "../../src/index.js";
 import { compileStlib } from "../../src/library/library-compiler.js";
 import type { StlibArchive } from "../../src/library/library-manifest.js";
 import { discoverStlibs } from "../../src/node/library-loader.js";
@@ -57,6 +57,28 @@ const libraryCpp = (r: ReturnType<typeof compile>): string | undefined =>
   r.cppFiles.find((f) => f.name === "lib_widgets.cpp")?.content;
 
 describe("separate library files", () => {
+  it("emits a library named in wholeLibraries whole, the same whatever the unit uses", () => {
+    const unit = (program: string, whole: boolean) =>
+      compile(`${program}\n${CONFIG}`, {
+        libraries: [library()],
+        separateLibraryFiles: true,
+        namespace: "hmi",
+        ...(whole ? { wholeLibraries: ["widgets"] } : {}),
+      });
+    const usesTwice = "PROGRAM P VAR r : DINT; END_VAR r := Twice(4); END_PROGRAM";
+    const usesSquare = "PROGRAM P VAR s : Sq; r : DINT; END_VAR r := s.Area(); END_PROGRAM";
+    const shaken = unit(usesTwice, false);
+    expect(shaken.errors).toEqual([]);
+    expect(libraryCpp(shaken)).not.toContain("SQ::");
+    const a = unit(usesTwice, true);
+    const b = unit(usesSquare, true);
+    expect(a.errors).toEqual([]);
+    expect(b.errors).toEqual([]);
+    expect(libraryCpp(a)).toContain("SQ::");
+    expect(libraryCpp(a)).toBe(libraryCpp(b));
+    expect(a.libraryHeader?.content).toBe(b.libraryHeader?.content);
+  });
+
   it("keeps a library's files unchanged when the unit's own code changes", () => {
     const a = build("r := Twice(s.Area());");
     const b = build("r := s.Area() + Twice(1) + 100;");
@@ -80,6 +102,89 @@ describe("separate library files", () => {
     expect(result.libraryHeader).toBeUndefined();
     expect(result.cppFiles.map((f) => f.name)).not.toContain("lib_widgets.cpp");
     expect(result.headerCode).toContain("// Library: widgets");
+  });
+});
+
+/** A library of blocks named `names`, each with its own input. */
+function blocks(names: readonly string[]): StlibArchive {
+  const lib = compileStlib(
+    [
+      {
+        fileName: "b.st",
+        source: names
+          .map(
+            (n) =>
+              `FUNCTION_BLOCK ${n} VAR_INPUT ${n}_In : DINT; END_VAR VAR_OUTPUT ${n}_Out : DINT; END_VAR ${n}_Out := ${n}_In; END_FUNCTION_BLOCK`,
+          )
+          .join("\n"),
+      },
+    ],
+    { name: "parts", version: "1.0.0", namespace: "parts" },
+  );
+  expect(lib.errors).toEqual([]);
+  return lib.archive;
+}
+
+/** The libraries header of a unit using every block of `archive`. */
+function librariesHeader(archive: StlibArchive): string {
+  const result = compile(
+    `PROGRAM P VAR r : DINT; END_VAR r := 1; END_PROGRAM\n${CONFIG}`,
+    {
+      libraries: [archive],
+      separateLibraryFiles: true,
+      namespace: "hmi",
+      wholeLibraries: [archive.manifest.name],
+    },
+  );
+  expect(result.errors).toEqual([]);
+  const header = result.libraryHeader?.content;
+  if (header === undefined) throw new Error("no libraries header");
+  return header;
+}
+
+/** `header` with only the declarations of the chunks `keep`, as a tool splitting the library into parts cuts it. */
+function partOf(header: string, archive: StlibArchive, keep: string[]): string {
+  let out = header;
+  for (const chunk of archive.chunks ?? []) {
+    if (keep.includes(chunk.name)) continue;
+    out = out.replace(`\nclass ${chunk.name};\n`, "\n");
+    out = out.replace(`\n${chunk.header}\n`, "\n");
+  }
+  return out;
+}
+
+describe("the macro guard of a part of the libraries header", () => {
+  it("keeps the guard of a whole header as it is", () => {
+    const header = librariesHeader(blocks(["BlkA", "BlkB"]));
+    expect(header).toContain('#pragma push_macro("BLKB_IN")');
+    expect(reguardLibraryHeader(header)).toBe(header);
+    expect(reguardLibraryHeader("int x;\n")).toBe("int x;\n");
+  });
+
+  it("guards only the names a part holds, so a block added to another part leaves it unchanged", () => {
+    const two = blocks(["BlkA", "BlkB"]);
+    const three = blocks(["BlkA", "BlkB", "BlkC"]);
+    const before = partOf(librariesHeader(two), two, ["BLKA"]);
+    const after = partOf(librariesHeader(three), three, ["BLKA"]);
+    // Cut alone, each part still carries the guard of every block.
+    expect(after).toContain('#pragma push_macro("BLKC_IN")');
+    expect(before).not.toBe(after);
+    const guardedBefore = reguardLibraryHeader(before);
+    expect(reguardLibraryHeader(after)).toBe(guardedBefore);
+    expect(guardedBefore).toContain('#pragma push_macro("BLKA_IN")');
+    expect(guardedBefore).toContain('#pragma pop_macro("BLKA_IN")');
+    expect(guardedBefore).not.toMatch(/BLKB/);
+  });
+
+  it("keeps CRLF line endings", () => {
+    const archive = blocks(["BlkA", "BlkB"]);
+    const crlf = partOf(librariesHeader(archive), archive, ["BLKA"]).replace(
+      /\n/g,
+      "\r\n",
+    );
+    const guarded = reguardLibraryHeader(crlf);
+    expect(guarded).not.toMatch(/BLKB/);
+    expect(guarded.replace(/\r\n/g, "")).not.toContain("\n");
   });
 });
 

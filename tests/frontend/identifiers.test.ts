@@ -3,13 +3,15 @@
  * underscores, beginning with a letter or an underscore; not two underscores
  * in a row, not one at the end. CODESYS: "Multiple consecutive underscores are
  * not permitted", and names with two leading underscores are its own.
+ * Checked with the iecIdentifiers option; without it these forms compile.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
 
-const errorsOf = (vars: string, body = ""): string[] =>
+const errorsOf = (vars: string, body = "", iecIdentifiers = true): string[] =>
   compile(
     `PROGRAM Main VAR ${vars} END_VAR ${body} END_PROGRAM CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 0); PROGRAM I WITH T : Main; END_RESOURCE END_CONFIGURATION`,
+    { iecIdentifiers },
   ).errors.map((e) => e.message);
 
 describe("identifiers (IEC 61131-3 6.1.2, Table 2)", () => {
@@ -39,6 +41,16 @@ describe("identifiers (IEC 61131-3 6.1.2, Table 2)", () => {
     expect(errorsOf("__LIM_SW5 : INT;")).toEqual([
       `'__LIM_SW5' cannot be used as a variable name: two leading underscores are not allowed (IEC 61131-3 6.1.2: "Multiple leading or multiple embedded underlines are not allowed"); CODESYS keeps such names for its own (__NEW, __SYSTEM, __XWORD)`,
     ]);
+  });
+
+  it("accepts these forms without the iecIdentifiers option (an HMI unit's HMI__Page)", () => {
+    expect(
+      errorsOf(
+        "LIM__SW5 : INT; LIM_SW5_ : INT; __LIM_SW5 : INT; HMI__Page : INT;",
+        "LIM__SW5 := LIM_SW5_ + __LIM_SW5 + HMI__Page;",
+        false,
+      ),
+    ).toEqual([]);
   });
 
   it("keeps CODESYS's system names usable: __XWORD, and the form of its conversions' names", () => {

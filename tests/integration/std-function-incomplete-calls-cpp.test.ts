@@ -7,6 +7,8 @@
  *
  * A standard function's input left out takes the type the call's other inputs
  * of its kind give it; every call below is checked on the running program.
+ * Accepted with the incompleteCalls option (call-binding-cpp.test.ts: without
+ * it, an input left out is an error).
  */
 
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
@@ -71,7 +73,10 @@ describeIfGpp("standard functions with inputs left out", () => {
   });
 
   it("gives each input left out its type's default", () => {
-    const result = compile(SOURCE, { headerFileName: "generated.hpp" });
+    const result = compile(SOURCE, {
+      headerFileName: "generated.hpp",
+      incompleteCalls: true,
+    });
     expect(result.errors.map((e) => e.message)).toEqual([]);
     const dir = path.join(tempDir, "incomplete");
     fs.mkdirSync(dir, { recursive: true });

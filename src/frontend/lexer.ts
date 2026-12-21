@@ -446,8 +446,6 @@ export const END_REPEAT = createToken({
   pattern: /END_REPEAT/i,
 });
 export const EXIT = createToken({ name: "EXIT", pattern: /EXIT/i });
-// Skips the rest of the loop body and starts the next iteration. Listed beside
-// EXIT because the two are the loop-control pair.
 export const CONTINUE = createToken({
   name: "CONTINUE",
   pattern: /CONTINUE/i,
@@ -699,7 +697,7 @@ export const DateTimeLiteral = createToken({
 export const TypedLiteral = createToken({
   name: "TypedLiteral",
   pattern:
-    /(?:BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BOOL|REAL|LREAL|CHAR|WCHAR)#(?:16#(?:_?[0-9A-Fa-f])+|8#(?:_?[0-7])+|2#(?:_?[01])+|[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/i,
+    /(?:BYTE|WORD|DWORD|LWORD|SINT|INT|DINT|LINT|USINT|UINT|UDINT|ULINT|BOOL|REAL|LREAL|CHAR|WCHAR)#(?:16#(?:_?[0-9A-Fa-f])+|8#(?:_?[0-7])+|2#(?:_?[01])+|[+-]?[0-9](?:_?[0-9])*(?:\.[0-9](?:_?[0-9])*)?(?:[eE][+-]?[0-9](?:_?[0-9])*)?)/i,
 });
 
 // Typed enumeration literal: E_State#Idle (IEC 61131-3 type-qualified enum

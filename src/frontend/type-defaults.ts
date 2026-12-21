@@ -34,6 +34,7 @@ import type {
   Expression,
   NamespaceScoped,
   TypeDeclaration,
+  TypeReference,
   VarBlock,
   VarDeclaration,
   VariableExpression,
@@ -86,7 +87,13 @@ function firstElementDefault(td: TypeDeclaration): Expression | undefined {
   if (def.kind !== "EnumDefinition") return undefined;
   const first = def.members[0];
   if (first?.value === undefined) return undefined;
-  return qualifiedEnumValue(td.name, first.name, first.sourceSpan);
+  // Implied, not written: no position, so nothing reads the member's own
+  // declaration (`A := 5`) as the default's text.
+  return qualifiedEnumValue(td.name, first.name, {
+    ...first.sourceSpan,
+    startLine: 0,
+    endLine: 0,
+  });
 }
 
 /** Element count of fixed numeric bounds, or undefined. */
@@ -184,6 +191,8 @@ function qualifiedEnumDefault(td: TypeDeclaration): Expression | undefined {
  *
  * Idempotent: a declaration that already has an initialiser is never touched,
  * so running the pass again (for instance on a merged multi-file unit) is safe.
+ *
+ * A subrange type without its own default starts at its lower limit.
  */
 export function applyTypeDefaults(
   unit: CompilationUnit,
@@ -199,6 +208,10 @@ export function applyTypeDefaults(
     const key = td.name.toUpperCase();
     const own = qualifiedEnumDefault(td) ?? firstElementDefault(td);
     if (own) defaults.set(key, own);
+    // A subrange without its own default starts at its lower limit.
+    else if (td.definition.kind === "SubrangeDefinition") {
+      defaults.set(key, td.definition.lowerBound);
+    }
     if (td.definition.kind === "TypeReference") {
       aliasTargets.set(key, td.definition.name.toUpperCase());
     } else if (td.definition.kind === "ArrayDefinition" && !own) {
@@ -385,4 +398,44 @@ function resolveDefault(
     current = target;
   }
   return undefined;
+}
+
+/**
+ * Replace every use of a TYPE declared as `STRING[n]` / `STRING(n)` (or WSTRING) with the sized string type, so
+ * semantic analysis and codegen see an ordinary sized string. Mutates `unit` in place; idempotent.
+ */
+export function expandStringAliases(unit: CompilationUnit): void {
+  const sized = new Map<string, { name: string; maxLength: number | string }>();
+  for (const td of unit.types) {
+    const def = td.definition;
+    if (
+      def.kind === "TypeReference" &&
+      def.maxLength !== undefined &&
+      !def.arrayDimensions &&
+      (!def.referenceKind || def.referenceKind === "none") &&
+      ["STRING", "WSTRING"].includes(def.name.toUpperCase()) &&
+      // An out-of-range length is reported once, at the TYPE.
+      !(
+        typeof def.maxLength === "number" &&
+        (def.maxLength < 1 || def.maxLength > 65535)
+      )
+    ) {
+      sized.set(td.name.toUpperCase(), {
+        name: def.name.toUpperCase(),
+        maxLength: def.maxLength,
+      });
+    }
+  }
+  if (sized.size === 0) return;
+
+  walkAST(unit, (node): boolean => {
+    if (node.kind !== "TypeReference") return true;
+    const ref = node as TypeReference;
+    const target = sized.get(ref.name.toUpperCase());
+    if (target && ref.maxLength === undefined && !ref.arrayDimensions) {
+      ref.name = target.name;
+      ref.maxLength = target.maxLength;
+    }
+    return true;
+  });
 }

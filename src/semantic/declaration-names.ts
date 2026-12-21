@@ -19,7 +19,9 @@
  *
  * Standard function and function block names are not keywords (Annex A
  * `Std_Func_Name`, `Std_FB_Name` are names, not reserved words): LIMIT, MAX or
- * SET stay legal variable names.
+ * SET stay legal variable names. Nor are the generic type names (Figure 5:
+ * ANY, ANY_INT...), which the lexer reads as identifiers: `any : BOOL` is a
+ * legal declaration.
  */
 
 import type {
@@ -71,25 +73,6 @@ const ELEMENTARY_TYPE_KEYWORDS = [
   "WORD",
   "DWORD",
   "LWORD",
-];
-
-/** Generic data type names, IEC 61131-3 Figure 5. */
-const GENERIC_TYPE_KEYWORDS = [
-  "ANY",
-  "ANY_DERIVED",
-  "ANY_ELEMENTARY",
-  "ANY_MAGNITUDE",
-  "ANY_NUM",
-  "ANY_REAL",
-  "ANY_INT",
-  "ANY_UNSIGNED",
-  "ANY_SIGNED",
-  "ANY_DURATION",
-  "ANY_BIT",
-  "ANY_CHARS",
-  "ANY_STRING",
-  "ANY_CHAR",
-  "ANY_DATE",
 ];
 
 /**
@@ -195,7 +178,6 @@ const LANGUAGE_KEYWORDS = [
 
 const KEYWORDS: ReadonlySet<string> = new Set([
   ...ELEMENTARY_TYPE_KEYWORDS,
-  ...GENERIC_TYPE_KEYWORDS,
   ...LANGUAGE_KEYWORDS,
 ]);
 
@@ -206,6 +188,7 @@ export function isIecKeyword(name: string): boolean {
 
 export function checkDeclarationNames(
   ast: CompilationUnit,
+  iecIdentifiers = false,
 ): DeclarationNameError[] {
   const errors: DeclarationNameError[] = [];
   const err = (message: string, span: SourceSpan): void => {
@@ -214,7 +197,7 @@ export function checkDeclarationNames(
 
   const keyword = (name: string, what: string, span: SourceSpan): void => {
     // two leading underscores: a system name, which a program does not declare (6.1.2, CODESYS; identifiers.ts)
-    if (isSystemForm(name)) {
+    if (iecIdentifiers && isSystemForm(name)) {
       err(
         `'${name}' cannot be used as ${what} name: two leading underscores are not allowed (IEC 61131-3 6.1.2: "Multiple leading or multiple embedded underlines are not allowed"); CODESYS keeps such names for its own (__NEW, __SYSTEM, __XWORD)`,
         span,

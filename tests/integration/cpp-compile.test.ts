@@ -1404,7 +1404,7 @@ int main() {
     expect(result.success, JSON.stringify(result.errors)).toBe(true);
     expect(result.cppCode).toMatch(/case 3: \{/);
     expect(result.cppCode).toContain("default: {");
-    expect(result.cppCode).toContain("TWICE(R R_)");
+    expect(result.cppCode).toContain("TWICE([[maybe_unused]] R R_)");
 
     const runtimeInclude = path.resolve(__dirname, "../../src/runtime/include");
     const hpp = path.join(tempDir, "generated.hpp");

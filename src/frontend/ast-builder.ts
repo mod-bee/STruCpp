@@ -79,8 +79,7 @@ import type {
   UnaryOperator,
 } from "./ast.js";
 import { declaredImageOf } from "./lexer.js";
-
-import { applyTypeDefaults } from "./type-defaults.js";
+import { applyTypeDefaults, expandStringAliases } from "./type-defaults.js";
 import type { SourceSpan } from "../types.js";
 
 // =============================================================================
@@ -112,6 +111,22 @@ function tokenToSourceSpan(token: IToken): SourceSpan {
  * Create a source span from a CST node.
  */
 function nodeToSourceSpan(node: CstNode): SourceSpan {
+  return { ...cstSpan(node) };
+}
+
+/** Spans already computed, by CST node; callers get copies, since spans are changed later. */
+const cstSpans = new WeakMap<CstNode, SourceSpan>();
+
+/** The span of a CST node, computed once per node. */
+function cstSpan(node: CstNode): SourceSpan {
+  const known = cstSpans.get(node);
+  if (known) return known;
+  const span = computeCstSpan(node);
+  cstSpans.set(node, span);
+  return span;
+}
+
+function computeCstSpan(node: CstNode): SourceSpan {
   const children = node.children as CstChildren;
   let startLine = Number.MAX_SAFE_INTEGER;
   let endLine = 0;
@@ -144,7 +159,7 @@ function nodeToSourceSpan(node: CstNode): SourceSpan {
         }
       } else {
         // It's a CstNode — recurse to find nested tokens
-        const subSpan = nodeToSourceSpan(child);
+        const subSpan = cstSpan(child);
         if (
           subSpan.startLine > 0 &&
           (subSpan.startLine < startLine ||
@@ -770,6 +785,7 @@ export class ASTBuilder {
       ...(varConfigBlocks.length > 0 ? { varConfigBlocks } : {}),
     };
     applyTypeDefaults(unit);
+    expandStringAliases(unit);
     return unit;
   }
 
@@ -2617,6 +2633,12 @@ export class ASTBuilder {
     }
     if (children.caseStatement) {
       return this.buildCaseStatement(getFirstNode(children.caseStatement)!);
+    }
+    if (children.continueStatement) {
+      return {
+        kind: "ContinueStatement",
+        sourceSpan: nodeToSourceSpan(getFirstNode(children.continueStatement)!),
+      } satisfies ContinueStatement;
     }
     if (children.exitStatement) {
       return this.buildExitStatement(getFirstNode(children.exitStatement)!);

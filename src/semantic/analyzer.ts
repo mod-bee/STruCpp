@@ -38,6 +38,7 @@ import type {
 import { hasAttribute } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
+import { isQualifiedOnly } from "../frontend/attributes.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { Scope, SymbolTables, libraryBlockMember } from "./symbol-table.js";
 import type {
@@ -54,10 +55,15 @@ import {
   findInterface,
 } from "./interface-utils.js";
 import {
+  resolveInstancePaths,
+  type InstancePathEntry,
+} from "./instance-paths.js";
+import {
   arrayDimSize,
   arrayElementTypeName,
   arrayTotalSize,
   buildEnumMemberMap,
+  isEnumType,
   describeType,
   ELEMENTARY_TYPES,
   enumTypeOf,
@@ -308,6 +314,17 @@ export interface SemanticAnalysisResult {
 
   /** Warnings found during analysis */
   warnings: CompileError[];
+
+  /** Distinct instance paths and globals reached from `instance_paths` POUs; filled with `externalInstancePaths`. */
+  instancePaths: InstancePathEntry[];
+}
+
+/** Options of {@link SemanticAnalyzer.analyze}. */
+export interface SemanticAnalysisOptions {
+  /** Compile instance paths and globals of `instance_paths` POUs as host calls. */
+  externalInstancePaths?: boolean;
+  /** Source files whose programs, configurations and top-level globals the host owns (all when undefined). */
+  externalSources?: readonly string[];
 }
 
 // =============================================================================
@@ -537,6 +554,7 @@ export class SemanticAnalyzer {
   analyze(
     ast: CompilationUnit,
     existingSymbolTables?: SymbolTables,
+    options: SemanticAnalysisOptions = {},
   ): SemanticAnalysisResult {
     this.errors = [];
     this.warnings = [];
@@ -598,6 +616,14 @@ export class SemanticAnalyzer {
       }
     }
 
+    const paths = resolveInstancePaths(ast, this.symbolTables, {
+      external: options.externalInstancePaths === true,
+      ...(options.externalSources !== undefined
+        ? { externalSources: options.externalSources }
+        : {}),
+    });
+    this.errors.push(...paths.errors);
+
     // Pass 2: Type checking
     if (this.errors.length - typeReferenceErrors === 0) {
       const typeResult = this.typeChecker.check(ast);
@@ -615,6 +641,7 @@ export class SemanticAnalyzer {
       symbolTables: this.symbolTables,
       errors: this.errors,
       warnings: this.warnings,
+      instancePaths: paths.entries,
     };
   }
 
@@ -720,7 +747,8 @@ export class SemanticAnalyzer {
         // An inline enumeration's members belong to its POU, not the global scope.
         if (
           typeDecl.definition.kind === "EnumDefinition" &&
-          typeDecl.inline?.owner === undefined
+          typeDecl.inline?.owner === undefined &&
+          !isQualifiedOnly(typeDecl.attributes)
         ) {
           typeDecl.definition.members.forEach((member, index) => {
             const existing = this.symbolTables.globalScope.lookupLocal(
@@ -761,21 +789,25 @@ export class SemanticAnalyzer {
     // A library's enums count too — a program that imports one may name its
     // members directly. Listed after the project's, so a clash is reported as
     // ambiguous rather than resolving silently to the library.
-    const enumDescriptors: Array<{ name: string; members: string[] }> =
-      ast.types
-        .filter(
-          (t) =>
-            t.definition.kind === "EnumDefinition" &&
-            t.inline?.owner === undefined &&
-            !hasAttribute(t, "qualified_only"),
-        )
-        .map((t) => ({
-          name: t.name,
-          members:
-            t.definition.kind === "EnumDefinition"
-              ? t.definition.members.map((m) => m.name)
-              : [],
-        }));
+    const ownTypes = new Set(ast.types.map((t) => t.name.toUpperCase()));
+    const enumDescriptors: Array<{
+      name: string;
+      members: string[];
+      library?: boolean;
+    }> = ast.types
+      .filter(
+        (t) =>
+          t.definition.kind === "EnumDefinition" &&
+          t.inline?.owner === undefined &&
+          !hasAttribute(t, "qualified_only"),
+      )
+      .map((t) => ({
+        name: t.name,
+        members:
+          t.definition.kind === "EnumDefinition"
+            ? t.definition.members.map((m) => m.name)
+            : [],
+      }));
     for (const sym of this.symbolTables.globalScope.getAllSymbols()) {
       if (sym.kind !== "type" || sym.resolvedType?.typeKind !== "enum")
         continue;
@@ -796,7 +828,11 @@ export class SemanticAnalyzer {
         }
         continue;
       }
-      enumDescriptors.push({ name: enumType.name, members: enumType.values });
+      enumDescriptors.push({
+        name: enumType.name,
+        members: enumType.values,
+        library: !ownTypes.has(enumType.name.toUpperCase()),
+      });
     }
     this.enumMemberMap = buildEnumMemberMap(enumDescriptors);
     this.qualifyInitialEnumValues(ast);
@@ -1194,7 +1230,10 @@ export class SemanticAnalyzer {
 
     // Keywords as names, case-insensitive duplicates, a variable named like a
     // method of its block (IEC 61131-3 6.1.2, 6.1.3, 6.6.5.5.5)
-    for (const e of checkDeclarationNames(ast)) {
+    for (const e of checkDeclarationNames(
+      ast,
+      this.rules.iecIdentifiers === true,
+    )) {
       const { startLine, startCol, file } = e.span;
       this.addError(e.message, startLine, startCol, file);
     }
@@ -2754,13 +2793,31 @@ export class SemanticAnalyzer {
     }
     if (!ok || !named) return;
 
-    // An input left out takes its default (below). An extensible function —
+    // An input left out takes its default (below, with the incompleteCalls
+    // option; without it the call is an error). An extensible function —
     // ADD, AND, MAX, CONCAT, GT, … — may instead skip one of its numbered
     // inputs: the rest close up in order, as a ladder block with an unwired pin
     // compiles, and the argument count is checked later. MUX may not: its
     // inputs are chosen by number, so closing up would select the wrong one.
     const closesUp = sig.isVariadic && callee !== "MUX";
     const last = Math.max(sig.params.length - 1, ...bound.keys());
+    // Without the incompleteCalls option every input must be given; an output
+    // may still be left unconnected.
+    if (!this.rules.incompleteCalls && !closesUp) {
+      const missing: string[] = [];
+      for (let i = 0; i <= last; i++) {
+        if (!bound.has(i) && sig.params[i]?.isOutput !== true) {
+          missing.push(stdParamNameAt(sig, i) ?? `#${i + 1}`);
+        }
+      }
+      if (missing.length > 0) {
+        report(
+          call,
+          `Function '${callee}' is missing input${missing.length > 1 ? "s" : ""} ${missing.join(", ")}`,
+        );
+        return;
+      }
+    }
     for (let i = 0; i <= last && !closesUp; i++) {
       if (bound.has(i)) continue;
       // IEC 61131-3 6.6.1.4.2: a formal call may be incomplete; an input left
@@ -3311,8 +3368,24 @@ export class SemanticAnalyzer {
     if (!callee) return;
     const byName = new Map(callee.slots.map((s) => [s.name, s]));
 
+    // A call is formal or non-formal (IEC 61131-3 6.6.1.4.2): once an
+    // argument is named, every later one is too.
+    let named = false;
+    const seen = new Set<string>();
     for (const arg of expr.arguments) {
-      if (arg.name === undefined) continue;
+      if (arg.name === undefined) {
+        if (named && !isEnEnoArgument(arg)) {
+          const span = arg.sourceSpan ?? expr.sourceSpan;
+          this.addError(
+            `${capitalize(callee.what)} has an argument without a name after a named one: name every argument, or give them all in order`,
+            span.startLine,
+            span.startCol,
+            span.file,
+          );
+        }
+        continue;
+      }
+      named = true;
       if (callee.fbType !== undefined && !byName.has(arg.name.toUpperCase())) {
         const other = stdFbInputName(callee.fbType, arg.name); // SR(SET1 := ..), CTU(RESET := ..): the name here from now on
         if (other !== undefined && byName.has(other)) arg.name = other;
@@ -3322,6 +3395,11 @@ export class SemanticAnalyzer {
       const span = arg.sourceSpan ?? expr.sourceSpan;
       const report = (message: string): void =>
         this.addError(message, span.startLine, span.startCol, span.file);
+      if (seen.has(name)) {
+        report(`'${name}' is given twice in the call to ${callee.what}`);
+        continue;
+      }
+      seen.add(name);
 
       if (!target) {
         if (name === "EN") {
@@ -4219,11 +4297,13 @@ export class SemanticAnalyzer {
     line: number,
     column: number,
     file?: string,
+    endColumn?: number,
   ): void {
     this.errors.push({
       message,
       line,
       column,
+      ...(endColumn !== undefined ? { endLine: line, endColumn } : {}),
       severity: "error",
       ...(file ? { file } : {}),
     });
@@ -6570,6 +6650,8 @@ export class SemanticAnalyzer {
             scope,
             ctx,
             stmt.sourceSpan,
+            false,
+            false,
           );
           this.checkExpressionForUndeclaredVars(stmt.start, scope, ctx);
           this.checkExpressionForUndeclaredVars(stmt.end, scope, ctx);
@@ -6622,6 +6704,20 @@ export class SemanticAnalyzer {
   ): void {
     switch (expr.kind) {
       case "VariableExpression": {
+        if (expr.instancePath !== undefined) {
+          for (const step of expr.accessChain ?? []) {
+            if (step.kind !== "subscript") continue;
+            for (const idx of step.indices)
+              this.checkExpressionForUndeclaredVars(idx, scope, ctx);
+          }
+          // The members along the path, from the root variable's declared type.
+          this.checkMemberPath(
+            expr.instancePath.rootType.name,
+            (expr.accessChain ?? []).slice(expr.instancePath.consumed),
+            expr.sourceSpan,
+          );
+          break;
+        }
         // CODESYS's `__SYSTEM.TYPE_CLASS.TYPE_INT`: a constant, not a variable
         const typeClassMember = systemTypeClassMember(expr);
         if (typeClassMember !== undefined) {
@@ -6936,10 +7032,12 @@ export class SemanticAnalyzer {
     if (expr.typedLiteral) {
       // `E#v` names a type, whatever variable shares its name (IEC 61131-3
       // 6.4.4.2: the prefix is the data type name).
-      const type = this.symbolTables.lookupType(expr.name);
-      if (type?.resolvedType?.typeKind === "enum") return;
-      if (sym.kind === "type" && sym.resolvedType?.typeKind === "enum") return;
+      const typeSym = this.symbolTables.lookupType(expr.name) ?? sym;
       const member = expr.fieldAccess[0] ?? "";
+      if (typeSym.kind === "type" && isEnumType(typeSym.resolvedType)) {
+        // An unknown member is reported by the type checker.
+        return;
+      }
       const hint = /^[0-9A-F_]+$/i.test(member)
         ? `; did you mean '16#${member}' or '${expr.name}#16#${member}'?`
         : ".";
@@ -6999,6 +7097,7 @@ export class SemanticAnalyzer {
 
   /**
    * Check whether a name is declared in the current scope chain or context.
+   * When `nameAtStart`, the name begins at the span's start and an error covers it.
    */
   private checkNameDeclared(
     name: string,
@@ -7006,6 +7105,7 @@ export class SemanticAnalyzer {
     ctx: UndeclaredVarContext,
     sourceSpan: { startLine: number; startCol: number; file?: string },
     asValue = false,
+    nameAtStart = true,
   ): void {
     const upper = name.toUpperCase();
 
@@ -7110,6 +7210,7 @@ export class SemanticAnalyzer {
       sourceSpan.startLine,
       sourceSpan.startCol,
       sourceSpan.file,
+      nameAtStart ? sourceSpan.startCol + name.length : undefined,
     );
   }
 
