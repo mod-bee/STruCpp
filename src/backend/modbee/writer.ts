@@ -773,6 +773,8 @@ export interface ModbeeOutput {
   sites: { pou: string; line: number }[];
   /** The names `layoutTable` records refer to, by index. */
   layoutNames: string[];
+  /** The types of the layout table that are function blocks (their instances are blocks, not structures). */
+  blocks: string[];
   /** `plc_link` and `plc_vt` as C++, for a build that links every unit at once (the harness, the simulator). */
   linkSource: string;
   /** Every elementary or STRING variable the IDE shows: its path as ModBee names it and its place in the image. */
@@ -1610,6 +1612,7 @@ class Writer {
         header: "",
         sites: [],
         layoutNames: [],
+        blocks: [],
         units: [],
         link: [],
         vt: [],
@@ -1760,6 +1763,9 @@ class Writer {
       header: this.h.join("\n") + "\n",
       sites: this.sites,
       layoutNames: this.layoutNames,
+      blocks: this.ast.functionBlocks
+        .map((f) => f.name.toUpperCase())
+        .filter((n) => this.layoutNames.includes(n)),
       warnings: this.warnings,
       recursion,
       units: [...this.units].map(([name, lines]) => ({

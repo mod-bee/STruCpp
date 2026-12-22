@@ -107,6 +107,9 @@ int main() {
       expect(at("S", "")).toMatchObject({ offset: 0, size: 12 });
       expect(at("S", "A")).toMatchObject({ offset: 0, size: 1 });
       expect(at("S", "")?.of).toBe("::S");
+      // which types are blocks: an instance of S is a structure, of B or D a block
+      expect(out.blocks).toEqual(expect.arrayContaining(["B", "D"]));
+      expect(out.blocks).not.toContain("S");
       expect(at("S", "B")).toMatchObject({ offset: 4, size: 4 });
       expect(at("S", "C")).toMatchObject({ offset: 8, size: 2 });
       expect(at("B", "TYPE__")).toMatchObject({ offset: 0, size: 2 });
