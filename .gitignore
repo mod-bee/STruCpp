@@ -75,6 +75,7 @@ output/
 
 # Allow runtime test files (these are source code, not generated)
 !src/runtime/tests/*.cpp
+!tests/integration/modbee-*.cpp
 
 # Test outputs
 test_output/

@@ -5,8 +5,7 @@
 // written, except that a later piece may not lie in `d` (the writer gives such a call a buffer of its own).
 #pragma once
 #include <stdint.h>
-#include <stdio.h>   // snprintf: a REAL's exact digits, as the VM takes them
-#include <stdlib.h>  // strtod: STRING_TO_REAL, as the VM
+#include "modbee_num.h"   // a REAL's exact digits and STRING_TO_REAL, without the C library
 
 namespace plc {
 
@@ -155,13 +154,9 @@ inline char* from_real(char* d, uint32_t cap, double v, int prec) {
     if (v == __builtin_inf()) return assign<char>(d, cap, "INF");
     if (v == -__builtin_inf()) return assign<char>(d, cap, "-INF");
     if (v == 0) return assign<char>(d, cap, "0");
-    char dig[64];
-    snprintf(dig, sizeof dig, "%.40e", v < 0 ? -v : v);  // d.ddd...e+XX, 41 significant digits
     char g[48];
-    int nd = 0;
-    const char* q = dig;
-    for (; *q && *q != 'e'; q++) if (*q >= '0' && *q <= '9') g[nd++] = *q;
-    int ex = atoi(q + 1);
+    int ex;
+    num::digits41(v < 0 ? -v : v, g, &ex);  // 41 significant digits, as printf's "%.40e"
     char m[48];
     for (int i = 0; i < prec; i++) m[i] = g[i];
     if (g[prec] >= '5') {
@@ -310,7 +305,46 @@ inline double to_real(const char* s) {
     const uint32_t n = i - st < sizeof t - 1 ? i - st : static_cast<uint32_t>(sizeof t - 1);
     for (uint32_t k = 0; k < n; k++) t[k] = s[st + k];
     t[n] = 0;
-    return strtod(t, nullptr);
+    return num::decimal_to_double(t, nullptr);
+}
+// strtod(s) != 0, as C's strtod reads s: white space, a sign, then a decimal number, a hexadecimal one (0x...,
+// with p and a binary exponent), INF, INFINITY or NAN (any case); nothing of these: 0
+inline bool nonzero(const char* s) {
+    while (*s == ' ' || (*s >= '\t' && *s <= '\r')) s++;
+    if (*s == '+' || *s == '-') s++;
+    if (*s == '+' || *s == '-') return false;   // one sign only
+    auto word = [&](const char* w) { uint32_t i = 0; while (w[i] && (s[i] | 0x20) == w[i]) i++; return !w[i]; };
+    if (word("inf") || word("nan")) return true;
+    auto hex = [](char c) -> int { return c >= '0' && c <= '9' ? c - '0' : (c | 0x20) >= 'a' && (c | 0x20) <= 'f' ? (c | 0x20) - 'a' + 10 : -1; };
+    if (s[0] == '0' && (s[1] | 0x20) == 'x' && (hex(s[2]) >= 0 || (s[2] == '.' && hex(s[3]) >= 0))) {
+        // the value's highest bit, 2^top, and whether bits follow it; underflow below 2^-1075 (2^-1075 itself rounds
+        // to 0, ties to even)
+        const char* p = s + 2;
+        int64_t first = -1, digits = 0, whole = 0;   // first: the highest set bit, counted from the first digit's top
+        bool more = false, dot = false;
+        for (;; p++) {
+            if (*p == '.' && !dot) { dot = true; whole = digits; continue; }
+            const int h = hex(*p);
+            if (h < 0) break;
+            for (int b = 3; b >= 0; b--)
+                if ((h >> b) & 1) { if (first < 0) first = 4 * digits + 3 - b; else more = true; }
+            digits++;
+        }
+        if (!dot) whole = digits;
+        const bool found = first >= 0;
+        int64_t top = 4 * whole - 1 - first;   // the highest set bit's power of two
+        if (!found) return false;
+        int64_t e = 0;
+        if ((*p | 0x20) == 'p') {
+            const char* q = p + 1;
+            bool en = false;
+            if (*q == '+' || *q == '-') en = *q++ == '-';
+            if (*q >= '0' && *q <= '9') { for (; *q >= '0' && *q <= '9'; q++) if (e < 100000) e = e * 10 + (*q - '0'); if (en) e = -e; }
+        }
+        top += e;
+        return top > -1075 || (top == -1075 && more);
+    }
+    return num::decimal_to_double(s, nullptr) != 0.0;
 }
 inline uint8_t to_bool(const char* s) {
     while (*s == ' ') s++;
@@ -318,7 +352,7 @@ inline uint8_t to_bool(const char* s) {
     uint32_t i = 0;
     while (i < 4 && (s[i] | 0x20) == kTrue[i]) i++;
     if (i == 4) { while (s[i] == ' ') i++; if (!s[i]) return 1; }
-    return strtod(s, nullptr) != 0.0 ? 1 : 0;
+    return nonzero(s) ? 1 : 0;
 }
 
 struct TimeText {
