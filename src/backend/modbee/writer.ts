@@ -732,6 +732,15 @@ type Place =
 
 /** A leaf of the image: its path, type, place; RETAIN: kept across a restart and a download, by path, type and size
  *  (IEC 61131-3 6.5.6; the bytecode's retainEntries). */
+/** An array among the leaves: its elements' leaves are this.leaves[start..end), the first element's first. */
+interface ArrayRun {
+  start: number;
+  end: number;
+  path: string;
+  dims: [number, number][];
+  /** its first element in the image, as a member path */
+  first: string;
+}
 export interface ModbeeLeaf {
   path: string;
   type: string;
@@ -882,6 +891,8 @@ class Writer {
     });
   }
   private leaves: ModbeeLeaf[] = [];
+  /** The arrays among the leaves (from `start` to `end`), each written to plc_leaves once with its element's rows. */
+  private arrayRuns: ArrayRun[] = [];
   private types = new Map<string, TypeDeclaration>();
   private fbs = new Map<string, FunctionBlockDeclaration>();
   private functions = new Map<string, FunctionDeclaration>();
@@ -2665,6 +2676,8 @@ class Writer {
         });
         return;
       case "array": {
+        const start = this.leaves.length,
+          runs = this.arrayRuns.length;
         const walk = (k: number, p: string, a: string) => {
           if (k === t.dims.length) {
             this.addLeaves(p, t.of, a, undefined, retain);
@@ -2675,6 +2688,18 @@ class Writer {
             walk(k + 1, `${p}[${i}]`, `${a}[${i - d.lo}]`);
         };
         walk(0, path, access);
+        // one row for the array when its element's leaves all move with it (not at a fixed address)
+        const fixed = this.leaves
+          .slice(start)
+          .some((l) => /^(bit:|mem:|at\|)/.test(l.access));
+        if (this.leaves.length > start && !fixed)
+          this.arrayRuns.splice(runs, 0, {
+            start,
+            end: this.leaves.length,
+            path,
+            dims: t.dims.map((d) => [d.lo, d.hi] as [number, number]),
+            first: access + t.dims.map(() => "[0]").join(""),
+          });
         return;
       }
       case "struct": {
@@ -2881,43 +2906,61 @@ class Writer {
       });
   }
 
+  /** One leaf's row of plc_leaves, its path after `prefix` (its array element's). */
+  private leafRow(l: ModbeeLeaf, prefix: string): string {
+    const path = l.path.slice(prefix.length);
+    if (l.access.startsWith("raw:")) {
+      const [, member, off, bit] = l.access.split(":");
+      return `    {"${path}", "${l.type}", (uint32_t)__builtin_offsetof(Image, ${member}) + ${off}, ${bit === "-1" ? (ELEM[l.type]?.size ?? 1) : 1}, ${bit}, ${l.retain ? 1 : 0}},`;
+    }
+    // at|<offset>|<size>: C++ expressions, which hold "::"
+    if (l.access.startsWith("at|")) {
+      const [, at, size] = l.access.split("|");
+      return `    {"${path}", "${l.type}", (uint32_t)(${at}), ${size}, -1, ${l.retain ? 1 : 0}},`;
+    }
+    const [kind, at, bit] = l.access.split(":");
+    if (kind === "bit")
+      return `    {"${path}", "${l.type}", ${at}, 1, ${bit}, 0},`;
+    if (kind === "mem")
+      return `    {"${path}", "${l.type}", ${at}, ${ELEM[l.type]?.size ?? 1}, -1, ${l.retain ? 1 : 0}},`;
+    return `    {"${path}", "${l.type}", (uint32_t)__builtin_offsetof(Image, ${l.access}), (uint32_t)sizeof(((Image*)0)->${l.access}), -1, ${l.retain ? 1 : 0}},`;
+  }
+
   private writeLeafTable(): void {
     this.c.push("const plc_leaf plc_leaves[] = {");
-    for (const l of this.leaves) {
-      if (l.access.startsWith("raw:")) {
-        const [, member, off, bit] = l.access.split(":");
-        this.c.push(
-          `    {"${l.path}", "${l.type}", (uint32_t)__builtin_offsetof(Image, ${member}) + ${off}, ${bit === "-1" ? (ELEM[l.type]?.size ?? 1) : 1}, ${bit}, ${l.retain ? 1 : 0}},`,
-        );
-        continue;
+    const rows: string[] = [];
+    // an array's run first, then those of its first element's arrays (which start where it does)
+    const runsAt = new Map<number, ArrayRun[]>();
+    for (const r of this.arrayRuns)
+      runsAt.set(r.start, [...(runsAt.get(r.start) ?? []), r]);
+    // the leaves from `from` to `to`, their paths after `prefix`; an array once, its first element's rows after it
+    const emit = (from: number, to: number, prefix: string): void => {
+      for (let i = from; i < to; ) {
+        const run = runsAt.get(i)?.find((r) => r.end <= to);
+        if (!run) {
+          rows.push(this.leafRow(this.leaves[i]!, prefix));
+          i++;
+          continue;
+        }
+        const element = `${run.path}${run.dims.map(([lo]) => `[${lo}]`).join("")}`;
+        const count = run.dims.reduce((n, [lo, hi]) => n * (hi - lo + 1), 1);
+        const per = (run.end - run.start) / count;
+        const at = rows.length;
+        rows.push("");
+        emit(run.start, run.start + per, element);
+        rows[at] =
+          `    {"${run.path.slice(prefix.length)}", "${run.dims.map(([lo, hi]) => `[${lo}..${hi}]`).join("")}", (uint32_t)__builtin_offsetof(Image, ${run.first}), (uint32_t)sizeof(((Image*)0)->${run.first}), ${rows.length - at - 1}, 0},`;
+        i = run.end;
       }
-      // at|<offset>|<size>: C++ expressions, which hold "::"
-      if (l.access.startsWith("at|")) {
-        const [, at, size] = l.access.split("|");
-        this.c.push(
-          `    {"${l.path}", "${l.type}", (uint32_t)(${at}), ${size}, -1, ${l.retain ? 1 : 0}},`,
-        );
-        continue;
-      }
-      const [kind, at, bit] = l.access.split(":");
-      if (kind === "bit")
-        this.c.push(`    {"${l.path}", "${l.type}", ${at}, 1, ${bit}, 0},`);
-      else if (kind === "mem")
-        this.c.push(
-          `    {"${l.path}", "${l.type}", ${at}, ${ELEM[l.type]?.size ?? 1}, -1, ${l.retain ? 1 : 0}},`,
-        );
-      else
-        this.c.push(
-          `    {"${l.path}", "${l.type}", (uint32_t)__builtin_offsetof(Image, ${l.access}), (uint32_t)sizeof(((Image*)0)->${l.access}), -1, ${l.retain ? 1 : 0}},`,
-        );
-    }
-    this.c.push(
-      `};`,
-      `const uint32_t plc_leaf_count = ${this.leaves.length};`,
-      "",
-    );
+    };
+    emit(0, this.leaves.length, "");
+    this.c.push(...rows);
+    this.c.push(`};`, `const uint32_t plc_leaf_count = ${rows.length};`, "");
     this.h.push(
-      "// path, type, offset and size in the image, bit (-1: none), RETAIN (kept by path, type and size: IEC 61131-3 6.5.6)",
+      "// path, type, offset and size in the image, bit (-1: none), RETAIN (kept by path, type and size: IEC 61131-3 6.5.6).",
+      "// An array is one row: type its index ranges (\"[1..3][0..1]\"), offset its first element's, size an element's,",
+      "// bit the number of rows after it that are its first element's leaves (paths after the element's, offsets its",
+      "// own); element k (in index order) has them at offset + k * size.",
       "struct plc_leaf { const char* path; const char* type; uint32_t offset, size; int bit; uint8_t retain; };",
       "extern const plc_leaf plc_leaves[];",
       "extern const uint32_t plc_leaf_count;",
