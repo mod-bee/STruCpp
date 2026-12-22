@@ -103,6 +103,31 @@ export interface CompileOptions {
   externalCodegen?: boolean;
 
   /**
+   * Which C++ to write: absent for the IECVar classes of codegen.ts; `modbee` for ModBee's controllers (plain
+   * values and structs, functions taking `plc::Ctx&`, the data image in `ctx.ram`; backend/modbee/README.md).
+   */
+  target?: "modbee";
+  /**
+   * With target `modbee`: go on past a type or POU the writer cannot write yet and list each in `errors` (for a survey
+   * of what a set of sources needs; the C++ is then not usable).
+   */
+  modbeeSurvey?: boolean;
+  /**
+   * With target `modbee`: the recursions the IDE found (its CompileResult.recursion): the bodies that call themselves,
+   * directly or through others ("FB" for a block's body, "FB.METHOD" for a method), and per task (by name, upper
+   * case) the calls of them its room allows. Each such body counts its calls (plc::Level) and faults CALL_DEPTH past
+   * the room, at the same call as the bytecode.
+   */
+  modbeeRecursion?: { pous: string[]; tasks: Record<string, number> };
+
+  /**
+   * The controller's limits (target `modbee`), as the IDE gives them: the shortest task interval it runs, in µs (1000
+   * when not given: an MCU; a Linux controller 100), and the bytes its data image may take (sizeof(Image), checked
+   * when the C++ is compiled: a static_assert).
+   */
+  modbeeLimits?: { minIntervalUs?: number; dataBytes?: number };
+
+  /**
    * Compile instance paths (`inst.Prog.Var`) and globals used by POUs marked `{attribute 'instance_paths'}` as calls
    * to `strucpp::external_read<T>(id)` and `strucpp::external_write<T>(id, value)` (`iec_external.hpp`), which go
    * through the host's `external_variable(id)` and `external_store(id, value)`. The programs, the CONFIGURATION and the globals are then not emitted (their declarations
@@ -302,6 +327,9 @@ export interface CppFile {
  * Result of a compilation.
  */
 export interface CompileResult {
+  /** With `target: "modbee"`: its header, source, leaves and tasks (cppFiles and headerCode hold the same C++). */
+  modbee?: import("./backend/modbee/writer.js").ModbeeOutput;
+
   /** Whether compilation was successful */
   success: boolean;
 

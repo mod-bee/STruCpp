@@ -1,0 +1,162 @@
+/**
+ * The `modbee` target refuses what ModBee's IDE refuses, with the IDE's message (rules.ts, the writer's checks, the
+ * front end's): each case below is one the IDE's own tests refuse, and a program next to it that is valid builds.
+ */
+import { describe, it, expect } from "vitest";
+import { compile } from "../../src/index.js";
+
+const TASK = `CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P WITH T : Main; END_RESOURCE END_CONFIGURATION`;
+const OPTIONS = { codesys: true, incompleteCalls: true, iecIdentifiers: true, target: "modbee" as const, locatedAreas: { I: 0x40, Q: 0x40, M: 0x40 } };
+
+function build(src: string, extra: Record<string, unknown> = {}) {
+  return compile(/\bCONFIGURATION\s+\w+/i.test(src) ? src : `${src}\n${TASK}`, { ...OPTIONS, ...extra });
+}
+const errors = (src: string, extra?: Record<string, unknown>) => build(src, extra).errors.map((e) => e.message);
+
+describe("modbee target: ModBee's rules", () => {
+  const refused: [string, string, string][] = [
+    ["EXIT outside a loop", `PROGRAM Main VAR i : INT; END_VAR EXIT; END_PROGRAM`, "EXIT outside a loop"],
+    ["a date that is not one", `PROGRAM Main VAR d : DATE := D#2026-02-30; END_VAR END_PROGRAM`, "bad DATE literal '2026-02-30'"],
+    ["a STRING length", `PROGRAM Main VAR s : STRING[65535]; END_VAR END_PROGRAM`, "STRING length must be 1..65534"],
+    ["a function calling itself", `FUNCTION F : INT VAR_INPUT n : INT; END_VAR F := F(n - 1); END_FUNCTION
+PROGRAM Main VAR x : INT; END_VAR x := F(3); END_PROGRAM`, "Call Recursion: F -> F (a function must not call itself, directly or through other calls)"],
+    ["AT in a function", `FUNCTION F : INT VAR x AT %MW0 : INT; END_VAR F := x; END_FUNCTION
+PROGRAM Main VAR y : INT; END_VAR y := F(); END_PROGRAM`, "AT is not allowed in a FUNCTION"],
+    ["an input with an initial value", `PROGRAM Main VAR x AT %IX0.0 : BOOL := TRUE; END_VAR END_PROGRAM`, "%IX0.0 is an input, read from the hardware every cycle: it has no initial value"],
+    ["overlapping members", `TYPE S : STRUCT a AT %B0 : INT; b AT %B1 : BYTE; END_STRUCT END_TYPE
+PROGRAM Main VAR s : S; END_VAR END_PROGRAM`, "S: b (%B1) and a (%B0 to 1) overlap; members share memory only in a STRUCT OVERLAP (IEC 61131-3 6.4.4.7)"],
+    ["arithmetic on CHAR", `PROGRAM Main VAR c : CHAR; END_VAR c := c + c; END_PROGRAM`, "operator + is not defined for CHAR; convert it, e.g. CHAR_TO_BYTE"],
+    ["arithmetic on BOOL", `PROGRAM Main VAR b : BOOL; END_VAR b := b + 1; END_PROGRAM`, "operator + is not defined for BOOL"],
+    ["a constant index past a STRING", `PROGRAM Main VAR s : STRING[4]; b : BYTE; END_VAR b := s[5]; END_PROGRAM`, "index 5 out of bounds 0..4"],
+    ["a constant index past an array", `PROGRAM Main VAR a : ARRAY[0..4] OF INT; b : INT; END_VAR b := a[7]; END_PROGRAM`, "index 7 out of bounds 0..4"],
+    ["a call in a constant's initial value", `PROGRAM Main VAR CONSTANT K : INT := LIMIT(IN := 9, MX := 5); END_VAR VAR A : INT; END_VAR A := K; END_PROGRAM`, "initial value must be a constant expression"],
+    ["a variable in an initial value", `PROGRAM Main VAR a : INT := 3; b : INT := a; END_VAR END_PROGRAM`, "initial value must be a constant expression"],
+    ["NOT on an output into INT", `FUNCTION_BLOCK B VAR_OUTPUT Q : BOOL; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR c : B; v : INT; END_VAR c(NOT Q => v); END_PROGRAM`, "NOT Q => : only a BOOL output into a BOOL variable is negated, not BOOL into INT"],
+    ["SEL of two structure types", `TYPE PT : STRUCT x : INT := 2; END_STRUCT; END_TYPE TYPE PT2 : STRUCT y : INT; END_STRUCT; END_TYPE
+PROGRAM Main VAR P : PT; Q : PT2; G : BOOL; END_VAR P := SEL(G, P, Q); END_PROGRAM`, "SEL: a PT2 where its other inputs are PT"],
+    ["a row of other bounds", `PROGRAM Main VAR A2 : ARRAY [1..20, -2..2] OF INT; row : ARRAY[0..5] OF INT; END_VAR row := A2[3]; END_PROGRAM`,
+      "type mismatch: ARRAY[-2..2] OF INT to ARRAY[0..5] OF INT"],
+    ["a program's variable read from outside", `PROGRAM SubPrg VAR n : INT; END_VAR n := n + 1; END_PROGRAM
+PROGRAM Main VAR e : INT; END_VAR SubPrg(); e := SubPrg.n; END_PROGRAM`, "'SUBPRG.N' is a PROTECTED (the default) variable of 'SUBPRG' and cannot be accessed from here (IEC 61131-3 6.6.5.10)"],
+    ["an output into a constant", `FUNCTION F : BOOL VAR_OUTPUT a : INT; END_VAR F := TRUE; END_FUNCTION
+PROGRAM Main VAR b : BOOL; END_VAR VAR CONSTANT k : INT := 1; END_VAR b := F(a => k); END_PROGRAM`, "Cannot write an output into CONSTANT variable 'K'"],
+    ["an ANY member it does not have", `FUNCTION F : DINT VAR_INPUT v : ANY; END_VAR F := v.size; END_FUNCTION PROGRAM Main VAR n : DINT; END_VAR n := F(n); END_PROGRAM`,
+      "ANY has no member 'SIZE' (TypeClass, pValue, diSize)"],
+    ["__NEW", `PROGRAM Main VAR p : POINTER TO INT; END_VAR p := __NEW(INT); END_PROGRAM`, "__NEW cannot be built for a ModBee controller"],
+    ["a STRING length that is not constant", `PROGRAM Main VAR x : STRING(3 + y); y : INT; END_VAR END_PROGRAM`, "expected a constant integer expression"],
+    ["< of structures", `TYPE S : STRUCT a : INT; END_STRUCT END_TYPE PROGRAM Main VAR A : S; r : BOOL; END_VAR r := A < A; END_PROGRAM`,
+      "operator < is not defined for S: = and <> compare structures and arrays element by element (IEC 61131-3 7.3.3.2.2)"],
+    ["TIME * TIME", `PROGRAM Main VAR t, x : TIME; END_VAR x := t * t; END_PROGRAM`, "operator * is not defined for TIME and TIME"],
+    ["STRING + STRING", `PROGRAM Main VAR s : STRING; END_VAR s := s + 'a'; END_PROGRAM`, "operator + is not defined for STRING (use CONCAT)"],
+    ["IS_VALID of an INT", `PROGRAM Main VAR i : INT; x : BOOL; END_VAR x := IS_VALID(i); END_PROGRAM`, "IS_VALID needs a REAL or LREAL"],
+    ["a STRING compared with a WSTRING", `PROGRAM Main VAR a : WSTRING; s : STRING; b : BOOL; END_VAR b := a = s; END_PROGRAM`,
+      "a STRING where a WSTRING is wanted: convert it with STRING_TO_WSTRING"],
+    ["EXIT in an SFC action outside its own loop", `PROGRAM Main VAR _SFC_PASS : INT; _SFC_ACTION_END : BOOL := TRUE; END_VAR
+FOR _SFC_PASS := 1 TO 2 DO REPEAT EXIT; UNTIL _SFC_ACTION_END END_REPEAT; END_FOR; END_PROGRAM`, "EXIT outside a loop"],
+  ];
+  for (const [what, src, message] of refused)
+    it(`refuses ${what}`, () => expect(errors(src)).toContain(message));
+
+  it("names a VAR_CONFIG path that does not lead to a variable", () => {
+    const src = (entry: string) => `FUNCTION_BLOCK Valve VAR_INPUT cmd : BOOL; END_VAR VAR open AT %Q* : BOOL; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR v : Valve; END_VAR v(); END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P WITH T : Main; END_RESOURCE
+VAR_CONFIG P.v.open AT %QX0.0 : BOOL; ${entry} END_VAR END_CONFIGURATION`;
+    expect(errors(src("P.nope : INT := 1;"))).toEqual(["VAR_CONFIG: P has no variable nope"]);
+    expect(errors(src("P.v.cmd.x : INT := 1;"))).toEqual(["VAR_CONFIG: P.v.cmd is BOOL, which has no x"]);
+    expect(errors(src("P.v[1].cmd : BOOL := TRUE;"))).toEqual(["VAR_CONFIG: P.v is not an array"]);
+  });
+
+  it("gives each refusal of the writer the line it was writing", () => {
+    const r = build(`PROGRAM Main VAR c : CHAR; END_VAR\nc := c + c;\nEND_PROGRAM`);
+    expect(r.errors.find((e) => /CHAR/.test(e.message))?.line).toBe(2);
+  });
+
+  it("builds what is valid next to them", () => {
+    for (const src of [
+      `TYPE E : (A, B, C); END_TYPE PROGRAM Main VAR e : E := E#B; v : E := B; i : INT := -(3); n : DINT := UPPER_BOUND(a, 1); a : ARRAY[0..3] OF INT; END_VAR END_PROGRAM`,
+      `VAR_GLOBAL CONSTANT K : INT := 4; END_VAR PROGRAM Main VAR b : INT := K * 2 + 1; s : STRING[4]; x : BYTE; END_VAR x := s[4]; END_PROGRAM`,
+      `FUNCTION_BLOCK B VAR_OUTPUT Q : BOOL; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR c : B; v : BOOL; END_VAR c(NOT Q => v); END_PROGRAM`,
+    ]) expect(errors(src), src).toEqual([]);
+  });
+});
+
+describe("modbee target: the controller's limits", () => {
+  it("refuses a task interval the controller does not run, and takes a Linux controller's", () => {
+    const src = (t: string) => `PROGRAM Main VAR n : DINT; END_VAR n := n + 1; END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK Fast(INTERVAL := ${t}, PRIORITY := 1); PROGRAM P WITH Fast : Main; END_RESOURCE END_CONFIGURATION`;
+    expect(errors(src("T#250us"))).toEqual(["task FAST: its interval must be 1 ms to 1 hour on this controller (a Linux controller: from 100 µs)"]);
+    expect(errors(src("T#250us"), { modbeeLimits: { minIntervalUs: 100 } })).toEqual([]);
+    for (const t of ["T#99us", "T#250.5us", "T#1h1us"])
+      expect(errors(src(t), { modbeeLimits: { minIntervalUs: 100 } }), t).toEqual(["task FAST: its interval must be 100 µs to 1 hour on this controller"]);
+  });
+
+  it("checks the data image's size when the C++ is compiled", () => {
+    const r = build(`PROGRAM Main VAR a : ARRAY[1..100] OF INT; END_VAR END_PROGRAM`, { modbeeLimits: { dataBytes: 8192 } });
+    expect(r.headerCode).toContain('static_assert(sizeof(Image) <= 8192u, "data size exceeds 8192");');
+  });
+});
+
+describe("modbee target: VAR_ACCESS (IEC 61131-3 6.8.1)", () => {
+  const cfg = (decl: string, access: string) => `PROGRAM Main VAR ${decl} END_VAR END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P WITH T : Main; END_RESOURCE
+VAR_ACCESS ${access} END_VAR END_CONFIGURATION`;
+
+  it("writes each access path: name, type, place, bit, whether it is written", () => {
+    const r = build(cfg("w : WORD; x : INT;", "WA : P.w : WORD READ_WRITE; B11 : P.w.%X11 : BOOL; IW : %IW2 : INT;"));
+    expect(r.errors).toEqual([]);
+    const all = r.cppFiles.map((f) => f.content).join("\n");
+    expect(all).toContain('{"WA", "WORD", (uint32_t)__builtin_offsetof(Image, P.W), (uint32_t)sizeof(((Image*)0)->P.W), -1, 1}');
+    expect(all).toContain('{"B11", "BOOL", (uint32_t)__builtin_offsetof(Image, P.W) + 1, 1, 3, 0}');
+    expect(all).toContain('{"IW", "INT", 0x2, (uint32_t)sizeof(int16_t), -1, 0}');
+  });
+
+  it("refuses what an access path does not name, each one", () => {
+    expect(errors(cfg("x : INT;", "A : P.x : INT; A : P.x : INT;"))).toEqual(["VAR_ACCESS: A is declared twice"]);
+    expect(errors(cfg("x : INT;", "A : P.y : INT;"))).toEqual(["VAR_ACCESS A: P has no variable y"]);
+    expect(errors(cfg("x : UINT;", "A : P.x : WORD;"))).toEqual(["VAR_ACCESS A: P.x is UINT, not WORD (IEC 61131-3 6.8.1 NOTE 2: the type is the one declared for the variable)"]);
+    expect(errors(cfg("x : INT;", "A : %IW2 : DINT;"))).toEqual(["VAR_ACCESS A: %IW2 is 16 bits; DINT is not (IEC 61131-3 Table 16: the size prefix gives the size)"]);
+    expect(errors(cfg("x : INT;", "A : P : Main;"))).toEqual(["VAR_ACCESS A: a program instance is not a variable an access path names (IEC 61131-3 Data_Type_Access has no program or function block types)"]);
+    expect(errors(cfg("x : INT; END_VAR VAR CONSTANT L : DINT := 7;", "A : P.L : DINT READ_WRITE; B : P.L : DINT READ_WRITE;"))).toEqual([
+      "VAR_ACCESS A: P.L is CONSTANT; its access path is READ_ONLY (IEC 61131-3 6.8.1)",
+      "VAR_ACCESS B: P.L is CONSTANT; its access path is READ_ONLY (IEC 61131-3 6.8.1)",
+    ]);
+  });
+});
+
+describe("modbee target: recursion", () => {
+  it("counts the levels of a recursive block with the room the IDE gives each task", () => {
+    const r = build(`FUNCTION_BLOCK FB VAR_INPUT n : INT; END_VAR VAR inner : REFERENCE TO FB; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR f : FB; END_VAR f(n := 1); END_PROGRAM`, { modbeeRecursion: { pous: ["FB"], tasks: { T: 5 } } });
+    expect(r.errors).toEqual([]);
+    const all = r.cppFiles.map((f) => f.content).join("\n");
+    expect(all).toContain("plc::Level level_(ctx,");
+    expect(all).toContain("ctx.calls_left = 5u;");
+  });
+});
+
+describe("modbee target: RETAIN leaves (IEC 61131-3 6.5.6)", () => {
+  // the leaf table's last column: 1 for a RETAIN leaf, kept by path, type and size across a restart and a download
+  const retained = (src: string) => {
+    const r = build(src);
+    expect(r.errors).toEqual([]);
+    const all = r.cppFiles.map((f) => f.content).join("\n");
+    return [...all.matchAll(/\{"([^"]+)", "[^"]+", .*, (\d)\},/g)].filter((m) => m[2] === "1").map((m) => m[1]);
+  };
+
+  it("marks a block's RETAIN section, a RETAIN global and a RETAIN structure, not the rest", () => {
+    expect(retained(`TYPE R : STRUCT a : INT; b : REAL; END_STRUCT; END_TYPE
+VAR_GLOBAL RETAIN g : DINT; END_VAR VAR_GLOBAL h : DINT; END_VAR
+FUNCTION_BLOCK Counter VAR RETAIN n : INT; END_VAR VAR m : INT; END_VAR n := n + 1; m := m + 1; END_FUNCTION_BLOCK
+PROGRAM Main VAR c, d : Counter; END_VAR VAR RETAIN r : R; END_VAR c(); d(); END_PROGRAM`))
+      .toEqual(["G", "P.C.N", "P.D.N", "P.R.A", "P.R.B"]);
+  });
+
+  it("keeps a block instance's own declarations inside a RETAIN program instance, and NON_RETAIN out", () => {
+    expect(retained(`FUNCTION_BLOCK Counter VAR RETAIN n : INT; END_VAR VAR m : INT; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR c : Counter; x : INT; END_VAR VAR NON_RETAIN y : INT; END_VAR c(); END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM RETAIN P WITH T : Main; END_RESOURCE END_CONFIGURATION`))
+      .toEqual(["P.C.N", "P.X"]);
+  });
+});

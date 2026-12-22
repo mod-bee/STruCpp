@@ -326,6 +326,13 @@ function referenceShapeOf(
 export interface AnalyzerRules {
   codesys?: boolean;
   externalCodegen?: boolean;
+  /**
+   * The back end has a flat image of located variables, as the bytecode and the `modbee` C++ have: any type at an
+   * address, relative locations of structure members and partly specified locations.
+   */
+  flatImage?: boolean;
+  /** A program is reached by its name (`Prg.out`, CODESYS, TwinCAT), with a block's access rules for its variables. */
+  programsByName?: boolean;
   incompleteCalls?: boolean;
   /** IEC 61131-3 6.1.2's identifier form (CompileOptions.iecIdentifiers). */
   iecIdentifiers?: boolean;

@@ -70,6 +70,8 @@ output/
 # Allow runtime source headers (these are source code, not generated)
 !src/runtime/include/*.hpp
 !src/runtime/include/*.h
+!src/runtime/modbee/*.h
+!src/runtime/modbee/*.cpp
 
 # Allow runtime test files (these are source code, not generated)
 !src/runtime/tests/*.cpp

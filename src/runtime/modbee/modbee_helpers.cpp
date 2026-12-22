@@ -1,0 +1,64 @@
+// The ModBee helpers: see modbee_helpers.h.
+#include "modbee_helpers.h"
+#include <math.h>
+
+char* plc_str_assign_s(char* d, uint32_t cap, const char* s) { return plc::str::assign<char>(d, cap, s); }
+uint16_t* plc_str_assign_w(uint16_t* d, uint32_t cap, const uint16_t* s) { return plc::str::assign<uint16_t>(d, cap, s); }
+char* plc_str_concat_s(char* d, uint32_t cap, const char* a, const char* b) { return plc::str::concat<char>(d, cap, a, b); }
+uint16_t* plc_str_concat_w(uint16_t* d, uint32_t cap, const uint16_t* a, const uint16_t* b) { return plc::str::concat<uint16_t>(d, cap, a, b); }
+char* plc_str_left_s(char* d, uint32_t cap, const char* s, int64_t k) { return plc::str::left<char>(d, cap, s, k); }
+uint16_t* plc_str_left_w(uint16_t* d, uint32_t cap, const uint16_t* s, int64_t k) { return plc::str::left<uint16_t>(d, cap, s, k); }
+char* plc_str_right_s(char* d, uint32_t cap, const char* s, int64_t k) { return plc::str::right<char>(d, cap, s, k); }
+uint16_t* plc_str_right_w(uint16_t* d, uint32_t cap, const uint16_t* s, int64_t k) { return plc::str::right<uint16_t>(d, cap, s, k); }
+char* plc_str_mid_s(char* d, uint32_t cap, const char* s, int64_t l, int64_t p) { return plc::str::mid<char>(d, cap, s, l, p); }
+uint16_t* plc_str_mid_w(uint16_t* d, uint32_t cap, const uint16_t* s, int64_t l, int64_t p) { return plc::str::mid<uint16_t>(d, cap, s, l, p); }
+int64_t plc_str_find_s(const char* a, const char* b) { return plc::str::find<char>(a, b); }
+int64_t plc_str_find_w(const uint16_t* a, const uint16_t* b) { return plc::str::find<uint16_t>(a, b); }
+char* plc_str_insert_s(char* d, uint32_t cap, const char* a, const char* b, int64_t p) { return plc::str::insert<char>(d, cap, a, b, p); }
+uint16_t* plc_str_insert_w(uint16_t* d, uint32_t cap, const uint16_t* a, const uint16_t* b, int64_t p) { return plc::str::insert<uint16_t>(d, cap, a, b, p); }
+char* plc_str_del_s(char* d, uint32_t cap, const char* s, int64_t l, int64_t p) { return plc::str::del<char>(d, cap, s, l, p); }
+uint16_t* plc_str_del_w(uint16_t* d, uint32_t cap, const uint16_t* s, int64_t l, int64_t p) { return plc::str::del<uint16_t>(d, cap, s, l, p); }
+char* plc_str_replace_s(char* d, uint32_t cap, const char* a, const char* b, int64_t l, int64_t p) { return plc::str::replace<char>(d, cap, a, b, l, p); }
+uint16_t* plc_str_replace_w(uint16_t* d, uint32_t cap, const uint16_t* a, const uint16_t* b, int64_t l, int64_t p) { return plc::str::replace<uint16_t>(d, cap, a, b, l, p); }
+const char* plc_str_smin_s(const char* a, const char* b) { return plc::str::smin<char>(a, b); }
+const uint16_t* plc_str_smin_w(const uint16_t* a, const uint16_t* b) { return plc::str::smin<uint16_t>(a, b); }
+const char* plc_str_smax_s(const char* a, const char* b) { return plc::str::smax<char>(a, b); }
+const uint16_t* plc_str_smax_w(const uint16_t* a, const uint16_t* b) { return plc::str::smax<uint16_t>(a, b); }
+int plc_str_cmp_s(const char* a, const char* b) { return plc::str::cmp<char>(a, b); }
+int plc_str_cmp_w(const uint16_t* a, const uint16_t* b) { return plc::str::cmp<uint16_t>(a, b); }
+uint32_t plc_str_len_s(const char* s) { return plc::str::len<char>(s); }
+uint32_t plc_str_len_w(const uint16_t* s) { return plc::str::len<uint16_t>(s); }
+uint16_t* plc_str_widen(uint16_t* d, uint32_t cap, const char* s) { return plc::str::widen(d, cap, s); }
+char* plc_str_narrow(char* d, uint32_t cap, const uint16_t* s) { return plc::str::narrow(d, cap, s); }
+char* plc_str_from_uint(char* d, uint32_t cap, uint64_t v) { return plc::str::from_uint(d, cap, v); }
+char* plc_str_from_int(char* d, uint32_t cap, int64_t v) { return plc::str::from_int(d, cap, v); }
+char* plc_str_from_real(char* d, uint32_t cap, double v, int prec) { return plc::str::from_real(d, cap, v, prec); }
+char* plc_str_from_temporal(char* d, uint32_t cap, plc::str::Temporal k, int64_t v) { return plc::str::from_temporal(d, cap, k, v); }
+uint64_t plc_str_to_int(const char* s) { return plc::str::to_int(s); }
+double plc_str_to_real(const char* s) { return plc::str::to_real(s); }
+uint8_t plc_str_to_bool(const char* s) { return plc::str::to_bool(s); }
+int64_t plc_str_to_temporal(const char* s, plc::str::Temporal k) { return plc::str::to_temporal(s, k); }
+float plc_m_sqrt_r(float x) { return (float)__builtin_sqrt((double)x); }
+double plc_m_sqrt_l(double x) { return (double)__builtin_sqrt((double)x); }
+float plc_m_sin_r(float x) { return (float)__builtin_sin((double)x); }
+double plc_m_sin_l(double x) { return (double)__builtin_sin((double)x); }
+float plc_m_cos_r(float x) { return (float)__builtin_cos((double)x); }
+double plc_m_cos_l(double x) { return (double)__builtin_cos((double)x); }
+float plc_m_tan_r(float x) { return (float)__builtin_tan((double)x); }
+double plc_m_tan_l(double x) { return (double)__builtin_tan((double)x); }
+float plc_m_asin_r(float x) { return (float)__builtin_asin((double)x); }
+double plc_m_asin_l(double x) { return (double)__builtin_asin((double)x); }
+float plc_m_acos_r(float x) { return (float)__builtin_acos((double)x); }
+double plc_m_acos_l(double x) { return (double)__builtin_acos((double)x); }
+float plc_m_atan_r(float x) { return (float)__builtin_atan((double)x); }
+double plc_m_atan_l(double x) { return (double)__builtin_atan((double)x); }
+float plc_m_exp_r(float x) { return (float)__builtin_exp((double)x); }
+double plc_m_exp_l(double x) { return (double)__builtin_exp((double)x); }
+float plc_m_log_r(float x) { return (float)__builtin_log((double)x); }
+double plc_m_log_l(double x) { return (double)__builtin_log((double)x); }
+float plc_m_log10_r(float x) { return (float)__builtin_log10((double)x); }
+double plc_m_log10_l(double x) { return (double)__builtin_log10((double)x); }
+float plc_m_pow_r(float a, float b) { return (float)__builtin_pow((double)a, (double)b); }
+double plc_m_pow_l(double a, double b) { return (double)__builtin_pow((double)a, (double)b); }
+float plc_m_atan2_r(float a, float b) { return (float)__builtin_atan2((double)a, (double)b); }
+double plc_m_atan2_l(double a, double b) { return (double)__builtin_atan2((double)a, (double)b); }

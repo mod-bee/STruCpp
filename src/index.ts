@@ -7,6 +7,7 @@
  * This module exports the public API for programmatic usage.
  */
 
+import { writeModbee } from "./backend/modbee/writer.js";
 import {
   CompileOptions,
   CompileResult,
@@ -1309,6 +1310,10 @@ function runPipeline(
     const analyzer = new SemanticAnalyzer({
       codesys: options.codesys === true,
       externalCodegen: options.externalCodegen === true,
+      flatImage:
+        options.externalCodegen === true || options.target === "modbee",
+      programsByName:
+        options.externalCodegen === true || options.target === "modbee",
       incompleteCalls: options.incompleteCalls === true,
       iecIdentifiers: options.iecIdentifiers === true,
       ...(options.locatedAreas !== undefined
@@ -1431,8 +1436,10 @@ export function compile(
     });
   }
 
-  // CODESYS's UNION is parsed and checked; the C++ output has no form for it yet.
-  for (const t of pipeline.ast?.types ?? []) {
+  // CODESYS's UNION is parsed and checked; the IECVar C++ output has no form for it yet (the modbee writer's has).
+  for (const t of pipeline.mergedOptions.target === "modbee"
+    ? []
+    : (pipeline.ast?.types ?? [])) {
     if (
       t.definition.kind === "StructDefinition" &&
       t.definition.union === true
@@ -1473,6 +1480,53 @@ export function compile(
     ),
     pipeline.projectModel,
   );
+
+  if (pipeline.mergedOptions.target === "modbee") {
+    const out = writeModbee(
+      pipeline.ast,
+      pipeline.projectModel,
+      pipeline.mergedOptions.modbeeSurvey === true,
+      pipeline.mergedOptions.modbeeRecursion,
+      pipeline.mergedOptions.modbeeLimits,
+    );
+    const errors = [
+      ...out.ruleErrors.map((e) => ({
+        message: e.message,
+        line: e.line,
+        column: e.column,
+        severity: "error" as const,
+        ...(e.file && { file: e.file }),
+      })),
+      ...out.errors.map((e) => ({
+        message: e.message,
+        line: e.line,
+        column: 0,
+        severity: "error" as const,
+        ...(e.file ? { file: e.file } : {}),
+      })),
+    ];
+    return {
+      success: errors.length === 0,
+      cppFiles: errors.length
+        ? []
+        : [
+            ...out.units.map((u) => ({
+              name: `${u.name.toLowerCase()}.cpp`,
+              content: u.source,
+            })),
+            { name: "link.cpp", content: out.linkSource },
+          ],
+      cppCode: errors.length
+        ? ""
+        : [...out.units.map((u) => u.source), out.linkSource].join("\n"),
+      headerCode: errors.length ? "" : out.header,
+      lineMap: new Map(),
+      headerLineMap: new Map(),
+      errors,
+      warnings: pipeline.warnings,
+      modbee: out,
+    };
+  }
 
   // Phase 6: Generate C++ code
   // Function-level tree-shake: figure out which library chunks the

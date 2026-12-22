@@ -1288,7 +1288,7 @@ export class SemanticAnalyzer {
     for (const e of checkFunctionBlockRules(
       ast,
       isFbType,
-      this.rules.externalCodegen === true,
+      this.rules.programsByName === true,
     )) {
       const { startLine, startCol, file } = e.span;
       if (e.warning) this.addWarning(e.message, startLine, startCol, file);
@@ -1318,7 +1318,7 @@ export class SemanticAnalyzer {
     for (const e of checkStructLayouts(
       ast,
       (name) => this.symbolTables.lookupType(name)?.declaration,
-      this.rules.externalCodegen === true,
+      this.rules.flatImage === true,
     )) {
       const { startLine, startCol, file } = e.span;
       this.addError(e.message, startLine, startCol, file);
@@ -1328,7 +1328,7 @@ export class SemanticAnalyzer {
     for (const e of checkPartlyLocated(
       ast,
       (name) => this.symbolTables.lookupType(name)?.declaration,
-      this.rules.externalCodegen === true,
+      this.rules.flatImage === true,
     )) {
       const { startLine, startCol, file } = e.span;
       this.addError(e.message, startLine, startCol, file);
@@ -2291,6 +2291,7 @@ export class SemanticAnalyzer {
       if (scope) {
         this.validateStatementsForConstantAssignment(prog.body, scope);
         this.checkOwnInputWrites(prog.body, scope);
+        this.checkConstantOutputs(prog.body, scope);
       }
     }
     for (const func of ast.functions) {
@@ -2299,6 +2300,7 @@ export class SemanticAnalyzer {
         this.validateStatementsForConstantAssignment(func.body, scope);
         this.checkVariableLengthInputWrites(func.body, scope);
         this.checkOwnInputWrites(func.body, scope);
+        this.checkConstantOutputs(func.body, scope);
       }
     }
     for (const fb of ast.functionBlocks) {
@@ -2306,6 +2308,7 @@ export class SemanticAnalyzer {
       if (scope) {
         this.validateStatementsForConstantAssignment(fb.body, scope);
         this.checkOwnInputWrites(fb.body, scope);
+        this.checkConstantOutputs(fb.body, scope);
       }
       // A method writes its block's variables too (a CONSTANT one is refused).
       for (const method of fb.methods) {
@@ -2320,6 +2323,7 @@ export class SemanticAnalyzer {
           );
           this.checkVariableLengthInputWrites(method.body, methodScope);
           this.checkOwnInputWrites(method.body, methodScope);
+          this.checkConstantOutputs(method.body, methodScope);
         }
       }
     }
@@ -2372,6 +2376,37 @@ export class SemanticAnalyzer {
           for (const arg of call.arguments) {
             if (arg.isOutput) check(arg.value, "write an output into");
           }
+        }
+      });
+    }
+  }
+
+  /**
+   * An output (`=>`) written into a CONSTANT, or an element or member of one (6.5.2.2: no POU modifies a constant).
+   */
+  private checkConstantOutputs(
+    body: Statement[],
+    scope: ReturnType<typeof this.symbolTables.createProgramScope>,
+  ): void {
+    for (const stmt of body) {
+      walkAST(stmt, (node) => {
+        if (
+          node.kind !== "FunctionCallExpression" &&
+          node.kind !== "MethodCallExpression"
+        )
+          return;
+        for (const arg of (
+          node as FunctionCallExpression | MethodCallExpression
+        ).arguments) {
+          const v = arg.value;
+          if (!arg.isOutput || v?.kind !== "VariableExpression") continue;
+          if (scope.lookup(v.name)?.kind !== "constant") continue;
+          this.addError(
+            `Cannot write an output into CONSTANT variable '${v.name}'`,
+            v.sourceSpan.startLine,
+            v.sourceSpan.startCol,
+            v.sourceSpan.file,
+          );
         }
       });
     }
@@ -4027,7 +4062,7 @@ export class SemanticAnalyzer {
       // IEC 61131-3 6.5.5.3 allows any type at an address, "empty memory or
       // overlapping is permitted"; a back end with a flat image (external
       // code generation) takes them as the standard does.
-      const slotBound = this.rules.externalCodegen !== true;
+      const slotBound = this.rules.flatImage !== true;
       if (locVar.scopeType === "program" && slotBound) {
         const instances =
           instanceCounts.get(locVar.scopeName.toUpperCase()) ?? 0;
