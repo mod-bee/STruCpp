@@ -2933,10 +2933,12 @@ class Writer {
     const runsAt = new Map<number, ArrayRun[]>();
     for (const r of this.arrayRuns)
       runsAt.set(r.start, [...(runsAt.get(r.start) ?? []), r]);
+    const open = new Set<ArrayRun>();
     // the leaves from `from` to `to`, their paths after `prefix`; an array once, its first element's rows after it
     const emit = (from: number, to: number, prefix: string): void => {
       for (let i = from; i < to; ) {
-        const run = runsAt.get(i)?.find((r) => r.end <= to);
+        // not an array being expanded: one of a single element ends where its element does
+        const run = runsAt.get(i)?.find((r) => !open.has(r) && r.end <= to);
         if (!run) {
           rows.push(this.leafRow(this.leaves[i]!, prefix));
           i++;
@@ -2947,7 +2949,9 @@ class Writer {
         const per = (run.end - run.start) / count;
         const at = rows.length;
         rows.push("");
+        open.add(run);
         emit(run.start, run.start + per, element);
+        open.delete(run);
         rows[at] =
           `    {"${run.path.slice(prefix.length)}", "${run.dims.map(([lo, hi]) => `[${lo}..${hi}]`).join("")}", (uint32_t)__builtin_offsetof(Image, ${run.first}), (uint32_t)sizeof(((Image*)0)->${run.first}), ${rows.length - at - 1}, 0},`;
         i = run.end;
