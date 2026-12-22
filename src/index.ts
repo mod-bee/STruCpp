@@ -1486,7 +1486,6 @@ export function compile(
       pipeline.ast,
       pipeline.projectModel,
       pipeline.mergedOptions.modbeeSurvey === true,
-      pipeline.mergedOptions.modbeeRecursion,
       pipeline.mergedOptions.modbeeLimits,
     );
     const errors = [
@@ -1523,7 +1522,16 @@ export function compile(
       lineMap: new Map(),
       headerLineMap: new Map(),
       errors,
-      warnings: pipeline.warnings,
+      warnings: [
+        ...pipeline.warnings,
+        ...out.warnings.map((e) => ({
+          message: e.message,
+          line: e.line,
+          column: e.column,
+          severity: "warning" as const,
+          ...(e.file ? { file: e.file } : {}),
+        })),
+      ],
       modbee: out,
     };
   }

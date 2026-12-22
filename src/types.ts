@@ -112,13 +112,6 @@ export interface CompileOptions {
    * of what a set of sources needs; the C++ is then not usable).
    */
   modbeeSurvey?: boolean;
-  /**
-   * With target `modbee`: the recursions the IDE found (its CompileResult.recursion): the bodies that call themselves,
-   * directly or through others ("FB" for a block's body, "FB.METHOD" for a method), and per task (by name, upper
-   * case) the calls of them its room allows. Each such body counts its calls (plc::Level) and faults CALL_DEPTH past
-   * the room, at the same call as the bytecode.
-   */
-  modbeeRecursion?: { pous: string[]; tasks: Record<string, number> };
 
   /**
    * The controller's limits (target `modbee`), as the IDE gives them: the shortest task interval it runs, in µs (1000

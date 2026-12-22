@@ -33,6 +33,7 @@ import type {
   TaskedBlock,
   TaskDecl,
 } from "../../project-model.js";
+import type { SourceSpan } from "../../types.js";
 import { translateIECString } from "../codegen-utils.js";
 import { characterCount } from "../../semantic/type-checker.js";
 
@@ -738,6 +739,26 @@ export interface ModbeeLeaf {
   retain?: true;
   /** a STRING's length */ len?: number;
 }
+/** A task as the controller's scheduler takes it (IEC 61131-3 6.8.2). */
+export interface ModbeeTask {
+  name: string;
+  /** its C++ function: `void fn(plc::Ctx&)` */
+  fn: string;
+  /** cyclic: on its interval; event: on each rising edge of its SINGLE and, with an interval, on it while SINGLE is
+   *  FALSE (6.8.2 a, b); freewheeling: again as soon as it ends, below every other task (6.8.2 d). */
+  kind: "cyclic" | "event" | "freewheeling";
+  /** µs; 0: none (an event task without INTERVAL, a freewheeling task) */
+  intervalUs: number;
+  /** 0 is the highest; without PRIORITY its place in the list, a freewheeling task 255 */
+  priority: number;
+  /** an event task's `uint8_t fn(plc::Ctx&)` giving its SINGLE now (none: never released by an edge) */
+  event?: string;
+  /** {CORE := n}, {STACK := n}, {STOP_ON_STUCK := b}, {RESTART_ON_FAULT := s} */
+  core?: number;
+  stack?: number;
+  stopOnStuck?: boolean;
+  restartOnFault?: number;
+}
 export interface ModbeeOutput {
   header: string;
   /** One unit per POU (its body, initialisation, methods and properties), then `CONFIG` (image_init and the tasks)
@@ -756,8 +777,12 @@ export interface ModbeeOutput {
   linkSource: string;
   /** Every elementary or STRING variable the IDE shows: its path as ModBee names it and its place in the image. */
   leaves: ModbeeLeaf[];
-  /** The tasks, in order: name and C++ function. */
-  tasks: { name: string; fn: string }[];
+  /** The tasks, in order (each resource's in its order; the programs without WITH last, as FREEWHEELING). */
+  tasks: ModbeeTask[];
+  /** Warnings: a recursion with no {attribute 'estimated-stack-usage'} (CODESYS C0298). */
+  warnings: RuleError[];
+  /** The recursions: their bodies (entry symbols) and each task's room, in calls of them (plc::Level). */
+  recursion: { bodies: string[]; tasks: Record<string, number> };
   /** What the writer refuses ("modbee writer: ...": what it cannot write yet), where it was writing then. */
   errors: { message: string; line: number; file?: string }[];
   /** The rules the program breaks (rules.ts), each where it is broken: nothing is written then. */
@@ -767,6 +792,10 @@ export interface ModbeeOutput {
 class Unsupported extends Error {}
 /** A program ModBee refuses, as its bytecode compiler does. */
 class Refused extends Error {}
+
+/** Levels of recursion a group keeps room for when no {attribute 'estimated-stack-usage'} says how much stack it
+ *  needs (IEC 61131-3 6.6.1.1 leaves recursion to the implementer; CODESYS warns, C0298). */
+export const RECURSION_LEVELS = 32;
 
 /** Locations: %I at 0x00, %Q at 0x40, %M at 0x80 of the image (as ModBee's), byte-addressed. */
 const AREA: Record<string, number> = { I: 0x00, Q: 0x40, M: 0x80 };
@@ -794,6 +823,13 @@ type Inst = {
   conns?: ProgramConnection[];
   retain?: boolean;
 };
+/** A task of the configuration, with its programs and its SINGLE as written. */
+type ListedTask = Omit<ModbeeTask, "event"> & {
+  /** the name as written */
+  written: string;
+  programs: Inst[];
+  single?: Expression;
+};
 /** An instance a task of its own runs (IEC 61131-3 6.8.2 e): the program's, and its copies `run`, `inbox`, `outbox`
  *  (the bytecode's declare.ts taskedBlocks). */
 type Tasked = {
@@ -813,19 +849,11 @@ export function writeModbee(
   ast: CompilationUnit,
   model: ProjectModel | undefined,
   survey = false,
-  recursion?: { pous: string[]; tasks: Record<string, number> },
   limits?: { minIntervalUs?: number; dataBytes?: number },
 ): ModbeeOutput {
   const w = new Writer(ast, model);
   w.survey = survey;
   if (limits) w.limits = limits;
-  if (recursion)
-    w.recursion = {
-      pous: new Set(recursion.pous.map((p) => p.toUpperCase())),
-      tasks: new Map(
-        Object.entries(recursion.tasks).map(([k, v]) => [k.toUpperCase(), v]),
-      ),
-    };
   return w.write();
 }
 
@@ -1011,10 +1039,12 @@ class Writer {
       this.methodNo.set(key, no);
     }
     this.dispatchSigs.set(`${type}__${key}`, { type, method });
+    if (this.body) this.edge(`?${type}?${key}`);
     return `plc::Method<${type}__${key}__fn>::call(ctx, ${ptr}, ${no}, ${this.site()}${args.map((x) => `, ${x}`).join("")})`;
   }
   /** The function an entry point is called through: by name in its own unit, else through its link slot. */
   private fn(sym: string): string {
+    if (this.body) this.edge(sym);
     const e = this.entries.get(sym);
     return !e || e.unit === this.unit
       ? sym
@@ -1035,7 +1065,7 @@ class Writer {
     this.c = u;
   }
   /** The entry points of every unit, in slot order (slot 0: plc_no_method). */
-  private registerEntries(tasks: { fn: string }[]): void {
+  private registerEntries(tasks: { fn: string; kind: string }[]): void {
     const add = (sym: string, unit: string) => {
       if (!this.entries.has(sym))
         this.entries.set(sym, { unit, slot: this.entries.size + 1 });
@@ -1059,7 +1089,10 @@ class Writer {
       add(`${n}__init`, n);
     }
     add("image_init", "CONFIG");
-    for (const t of tasks) add(t.fn, "CONFIG");
+    for (const t of tasks) {
+      add(t.fn, "CONFIG");
+      if (t.kind === "event") add(`${t.fn}__event`, "CONFIG");
+    }
   }
   /** The function of `type` for a dispatched method ("BODY", "M", "P__GET"), or undefined. */
   private implOf(type: string, key: string): string | undefined {
@@ -1166,16 +1199,18 @@ class Writer {
         /^struct (\w+) \{ (?:alignas\(8\) )?uint8_t raw\[.*\]; \};$/.exec(line);
       if (one) {
         recs.push(
-          `{ ${no(one[1]!)}, ${no("raw")}, 0, (uint32_t)sizeof(::${one[1]}) }`,
+          `{ ${no(one[1]!)}, ${no("raw")}, 0, (uint32_t)sizeof(::${one[1]}), ${no("uint8_t[]")} }`,
         );
         continue;
       }
       if (open) {
         type = open[1]!;
-        recs.push(`{ ${no(type)}, ${no("")}, 0, (uint32_t)sizeof(::${type}) }`);
+        recs.push(
+          `{ ${no(type)}, ${no("")}, 0, (uint32_t)sizeof(::${type}), ${no(`::${type}`)} }`,
+        );
         if (open[2])
           recs.push(
-            `{ ${no(type)}, ${no("(base)")}, 0, (uint32_t)sizeof(::${open[2]}) }`,
+            `{ ${no(type)}, ${no("(base)")}, 0, (uint32_t)sizeof(::${open[2]}), ${no(`::${open[2]}`)} }`,
           );
         continue;
       }
@@ -1184,16 +1219,20 @@ class Writer {
         continue;
       }
       if (!type) continue;
-      const m = /([A-Za-z_]\w*)\s*(?:\)|\[[^\]]*\])*\s*;$/.exec(line.trim());
+      const decl = line.trim();
+      const m = /([A-Za-z_]\w*)\s*((?:\)|\[[^\]]*\])*)\s*;$/.exec(decl);
       if (!m || type === "plc_leaf") continue;
+      // the member's C++ type as written, without its name: int32_t, ::NODE[3], ::CHAIN (*), void*
+      const of = `${decl.slice(0, m.index).trim()}${m[2]!.replace(/\s+/g, "")}`;
       recs.push(
-        `{ ${no(type)}, ${no(m[1]!)}, (uint32_t)__builtin_offsetof(::${type}, ${m[1]}), (uint32_t)sizeof(((::${type}*)0)->${m[1]}) }`,
+        `{ ${no(type)}, ${no(m[1]!)}, (uint32_t)__builtin_offsetof(::${type}, ${m[1]}), (uint32_t)sizeof(((::${type}*)0)->${m[1]}), ${no(of)} }`,
       );
     }
     this.layoutNames = [...names.keys()];
     this.c.push(
-      '// the layout of every type (design 6.3): { type, member, offset, size }; the member "" is the whole type',
-      `__attribute__((used, section(".modbee_layout"))) static const uint32_t plc_layout[][4] = {`,
+      '// the layout of every type (design 6.3): { type, member, offset, size, member type }; the member "" is the whole',
+      "// type; names are indexes into the writer's layoutNames",
+      `__attribute__((used, section(".modbee_layout"))) static const uint32_t plc_layout[][5] = {`,
       ...recs.map((x) => `    ${x},`),
       "};",
       "",
@@ -1546,7 +1585,8 @@ class Writer {
   // ----------------------------------------------------------------------------------------------------- output
 
   write(): ModbeeOutput {
-    const tasks: { name: string; fn: string }[] = [];
+    const tasks: ModbeeTask[] = [];
+    let recursion: ModbeeOutput["recursion"] = { bodies: [], tasks: {} };
     const ruleErrors = new Rules(this.ast, {
       sizeOf: (r) => {
         try {
@@ -1576,6 +1616,8 @@ class Writer {
         linkSource: "",
         leaves: [],
         tasks,
+        warnings: [],
+        recursion,
         errors: [],
         ruleErrors,
       };
@@ -1628,7 +1670,12 @@ class Writer {
         "",
         "void plc_no_method(plc::Ctx& ctx);",
         "void image_init(plc::Ctx& ctx);",
-        ...taskList.map((t) => `void ${t.fn}(plc::Ctx& ctx);`),
+        ...taskList.flatMap((t) => [
+          `void ${t.fn}(plc::Ctx& ctx);`,
+          ...(t.kind === "event"
+            ? [`uint8_t ${t.fn}__event(plc::Ctx& ctx);`]
+            : []),
+        ]),
         "extern void* const plc_link[];",
         "extern const uint16_t plc_vt[];",
         "",
@@ -1658,11 +1705,28 @@ class Writer {
         "void plc_no_method(plc::Ctx& ctx) { plc::fault(ctx, plc::NULL_REF, 0); }",
         "",
       );
+      this.body = undefined;
       this.writeImageInit(instances);
       for (const t of taskList) {
-        tasks.push({ name: t.name, fn: t.fn });
+        const task: ModbeeTask = {
+          name: t.name,
+          fn: t.fn,
+          kind: t.kind,
+          intervalUs: t.intervalUs,
+          priority: t.priority,
+        };
+        if (t.kind === "event") task.event = `${t.fn}__event`;
+        if (t.core !== undefined) task.core = t.core;
+        if (t.stack !== undefined) task.stack = t.stack;
+        if (t.stopOnStuck !== undefined) task.stopOnStuck = t.stopOnStuck;
+        if (t.restartOnFault !== undefined)
+          task.restartOnFault = t.restartOnFault;
+        tasks.push(task);
         this.writeTask(t);
       }
+      this.body = undefined;
+      this.inputEvents(taskList);
+      recursion = this.recursion(taskList.map((t) => t.fn));
       this.enter("LAYOUT");
       this.writeLeafTable();
       this.writeAccess();
@@ -1696,6 +1760,8 @@ class Writer {
       header: this.h.join("\n") + "\n",
       sites: this.sites,
       layoutNames: this.layoutNames,
+      warnings: this.warnings,
+      recursion,
       units: [...this.units].map(([name, lines]) => ({
         name,
         source: lines.join("\n") + "\n",
@@ -2288,24 +2354,34 @@ class Writer {
     });
   }
 
-  private taskList(
-    instances: Inst[],
-  ): { name: string; fn: string; programs: Inst[]; single?: Expression }[] {
-    const out: {
-      name: string;
-      fn: string;
-      programs: Inst[];
-      single?: Expression;
-    }[] = [];
+  private taskList(instances: Inst[]): ListedTask[] {
+    const out: ListedTask[] = [];
     for (const c of this.model?.configurations ?? [])
       for (const r of c.resources)
         for (const t of r.tasks) {
           this.checkInterval(t);
           for (const b of t.blocks ?? [])
             this.addTasked(t.name.toUpperCase(), r.name.toUpperCase(), b);
+          const kind = t.kind ?? "cyclic";
           out.push({
             name: t.name.toUpperCase(),
+            written: t.name,
             fn: `task_${this.id(t.name.toUpperCase())}`,
+            kind,
+            intervalUs:
+              kind === "freewheeling"
+                ? 0
+                : Math.round((t.interval?.nanoseconds ?? 0) / 1000),
+            priority:
+              t.priority ?? (kind === "freewheeling" ? 255 : out.length),
+            ...(t.core !== undefined ? { core: t.core } : {}),
+            ...(t.stack !== undefined ? { stack: t.stack } : {}),
+            ...(t.stopOnStuck !== undefined
+              ? { stopOnStuck: t.stopOnStuck }
+              : {}),
+            ...(t.restartOnFault !== undefined
+              ? { restartOnFault: t.restartOnFault }
+              : {}),
             programs: instances.filter((i) => i.task === t.name.toUpperCase()),
             ...(t.single ? { single: t.single } : {}),
           });
@@ -2358,12 +2434,7 @@ class Writer {
    * the bytecode's genTasks: before the program, the outbox into its instance but the inputs; after it, the inputs to
    * the inbox; the block's task takes the inputs from the inbox, runs its copy and puts it whole in the outbox.
    */
-  private writeTask(t: {
-    name: string;
-    fn: string;
-    programs: Inst[];
-    single?: Expression;
-  }): void {
+  private writeTask(t: ListedTask): void {
     this.scope = { pou: "", kind: "init", vars: new Map() };
     // an event's BOOL is named by its address, which 0 cannot be (the bytecode's compiler.ts single)
     if (t.single?.kind === "VariableExpression") {
@@ -2382,11 +2453,8 @@ class Writer {
           `task ${t.name}: SINGLE: a BOOL AT %IB0 is the whole byte at address 0, which an event cannot name (0 is the null reference); declare it AT %IX0.0, one bit`,
         );
     }
-    this.c.push(`void ${t.fn}(plc::Ctx& ctx) {`);
-    if (this.recursion)
-      this.c.push(
-        `    ctx.calls_left = ${this.recursion.tasks.get(t.name.toUpperCase()) ?? 0}u;`,
-      );
+    this.beginBody(t.fn, t.name, []);
+    this.c.push(`void ${t.fn}(plc::Ctx& ctx) {`, `    //@calls ${t.fn}`);
     const inputs = (b: Tasked, to: string, from: string) =>
       b.inputs.map(
         (n) => `    plc::copy(&${to}.${n}, &${from}.${n}, sizeof ${to}.${n});`,
@@ -2413,6 +2481,14 @@ class Writer {
         `    ${b.outbox} = ${b.run};`,
       );
     this.c.push("}", "");
+    // an event task's SINGLE as the scheduler samples it (IEC 61131-3 Annex A, Data_Source); none: FALSE, never an edge
+    if (t.kind === "event")
+      this.c.push(
+        `uint8_t ${t.fn}__event(plc::Ctx& ctx) {`,
+        `    (void)ctx; return ${t.single ? this.cond(t.single) : "0"} ? 1 : 0;`,
+        "}",
+        "",
+      );
   }
 
   /** `x1 := %IX1.1` (set before the program's run), `OUT1 => w` (copied after it). */
@@ -2964,8 +3040,18 @@ class Writer {
       rest = steps;
     } else if (hn && ownVar(hn)) {
       // the program's own variable (Prog_Access_Decl): in its instance, which must be one
-      const insts = this.instances.filter((i) => i.type === program);
-      if (!insts.length) return undefined; // no task runs the program: the path names nothing (the IDE warns)
+      const insts = this.instances.filter(
+        (i) => i.type === program && i.task !== undefined,
+      );
+      if (!insts.length) {
+        this.warnings.push({
+          message: `${where}: no task runs PROGRAM ${prog!.name}, so ${(first as { declaredName: string }).declaredName} names nothing`,
+          line: e.sourceSpan?.startLine ?? 0,
+          column: e.sourceSpan?.startCol ?? 0,
+          ...(e.sourceSpan?.file ? { file: e.sourceSpan.file } : {}),
+        });
+        return undefined;
+      }
       if (insts.length > 1)
         throw new Refused(
           `${where} in PROGRAM ${prog!.name}: the program runs as ${insts.map((i) => i.inst).join(", ")}, and the access name names one variable; declare it in the CONFIGURATION with the instance in its path`,
@@ -3675,6 +3761,7 @@ class Writer {
         : undefined;
     this.scope = this.bodyScope(name, "function", f.varBlocks, "");
     if (ret) this.scope.result = { cpp: `${this.id(name)}__result`, t: ret };
+    this.beginBody(name, name, []);
     this.c.push(`${this.fnSignature(f)} {`);
     if (ret && this.aggregate(ret)) {
       this.c.push(
@@ -3728,7 +3815,18 @@ class Writer {
       `void ${name}__body(plc::Ctx& ctx, void* self_) {`,
       `    ::${name}& self = *static_cast<::${name}*>(self_);`,
     );
-    this.level(name);
+    this.beginBody(
+      `${name}__body`,
+      name,
+      this.ownSizes([], []).concat(
+        this.varsOf(fb.varBlocks, ["VAR_TEMP"])
+          .filter((v) => !v.d.address)
+          .map((v) => this.frameSize(v.t)),
+      ),
+      fb.attributes,
+      fb.sourceSpan,
+    );
+    this.level();
     this.c.push("    plc::loop_point(ctx);");
     this.edgeEntry(fb.varBlocks);
     for (const v of this.varsOf(fb.varBlocks, ["VAR_TEMP"])) {
@@ -3796,7 +3894,14 @@ class Writer {
       `${this.methodSignature(fb, m)} {`,
       `    ::${fb}& self = *static_cast<::${fb}*>(self_); (void)self;`,
     );
-    this.level(`${fb}.${name}`);
+    this.beginBody(
+      `${fb}__${name}`,
+      `${fb}.${name}`,
+      this.ownSizes(m.varBlocks, ["VAR", "VAR_TEMP"], ret),
+      m.attributes,
+      m.sourceSpan,
+    );
+    this.level();
     if (ret && this.aggregate(ret)) {
       this.c.push(
         `    plc::zero(&${this.id(name)}__result, sizeof ${this.id(name)}__result);`,
@@ -3831,21 +3936,29 @@ class Writer {
       this.scope = this.fbScope(fb, name, "function");
       this.scope.vars.delete(name);
       this.scope.result = { cpp: `${this.id(name)}__result`, t };
+      this.beginBody(`${fb}__${name}__GET`, `${fb}.${name}`, [
+        this.frameSize(t),
+      ]);
       this.c.push(
         `${cpp} ${fb}__${name}__GET(plc::Ctx& ctx, void* self_) {`,
         `    ::${fb}& self = *static_cast<::${fb}*>(self_); (void)self;`,
-        `    ${cpp} ${this.id(name)}__result = {};`,
       );
+      this.level();
+      this.c.push(`    ${cpp} ${this.id(name)}__result = {};`);
       this.stmts(pr.getter, "    ");
       this.c.push("fn_end:", `    return ${this.id(name)}__result;`, "}", "");
     }
     if (pr.setter) {
       this.scope = this.fbScope(fb, name, "function");
       this.scope.vars.set(name, { cpp: this.id(name), t });
+      this.beginBody(`${fb}__${name}__SET`, `${fb}.${name}`, [
+        this.frameSize(t),
+      ]);
       this.c.push(
         `void ${fb}__${name}__SET(plc::Ctx& ctx, void* self_, ${cpp} ${this.id(name)}) {`,
         `    ::${fb}& self = *static_cast<::${fb}*>(self_); (void)self;`,
       );
+      this.level();
       this.stmts(pr.setter, "    ");
       this.c.push("fn_end:;", "}", "");
     }
@@ -3854,6 +3967,7 @@ class Writer {
   private writeProgram(p: ProgramDeclaration): void {
     const name = p.name.toUpperCase();
     this.scope = this.bodyScope(name, "program", p.varBlocks, "self.");
+    this.beginBody(`${name}__body`, name, []);
     this.c.push(
       `void ${name}__body(plc::Ctx& ctx, void* self_) {`,
       `    ::${name}& self = *static_cast<::${name}*>(self_); (void)self;`,
@@ -4431,6 +4545,21 @@ class Writer {
     this.loopDepth--;
   }
 
+  /** A CASE label's value, when it is a constant (an enumerated value as its number, a character as its code). */
+  private caseLabel(e: Expression): bigint | undefined {
+    const v = this.constValue(e);
+    if (v !== undefined) return v;
+    try {
+      const t = this.typed(e).t;
+      if (t.k !== "enum" && t.k !== "elem") return undefined;
+      const x = this.expr(e, t);
+      return /^-?\d+$/.test(x.replace(/[()]|\(u?int\d+_t\)|u?l*$/gi, ""))
+        ? BigInt(x.replace(/[()]|\(u?int\d+_t\)|u?l*$/gi, ""))
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   private caseStmt(s: CaseStatement, ind: string): void {
     const sel = `sel${this.tmpNo++}`;
     const st = this.exprT(s.selector.resolvedType, elemT("DINT"));
@@ -4438,6 +4567,36 @@ class Writer {
       `${ind}{`,
       `${ind}    const ${st.k === "elem" || st.k === "enum" ? this.cppOf(st) : "int64_t"} ${sel} = ${this.expr(s.selector, st)};`,
     );
+    // IEC 61131-3 7.3.3.3.3 runs the first group whose labels hold the value, so labels may overlap; CODESYS refuses
+    // that (C0216, C0217, C0219), so it is worth a warning
+    const labels = s.cases.flatMap((c) =>
+      c.labels.map((l) => ({
+        lo: this.caseLabel(l.start),
+        hi: l.end ? this.caseLabel(l.end) : undefined,
+        range: !!l.end,
+      })),
+    );
+    labels.forEach((l, k) => {
+      const hi = (x: typeof l) => (x.range ? x.hi : x.lo);
+      if (l.lo === undefined || hi(l) === undefined) return;
+      const prev = labels
+        .slice(0, k)
+        .find(
+          (p) =>
+            p.lo !== undefined &&
+            hi(p) !== undefined &&
+            p.lo <= hi(l)! &&
+            l.lo! <= hi(p)!,
+        );
+      const text = (x: typeof l) => (x.range ? `${x.lo}..${x.hi}` : `${x.lo}`);
+      if (prev)
+        this.warnings.push({
+          message: `CASE label ${text(l)} overlaps the earlier label ${text(prev)}; the first one is used (CODESYS refuses this)`,
+          line: s.sourceSpan?.startLine ?? 0,
+          column: s.sourceSpan?.startCol ?? 0,
+          ...(s.sourceSpan?.file ? { file: s.sourceSpan.file } : {}),
+        });
+    });
     s.cases.forEach((c, i) => {
       const tests = c.labels.map((l) =>
         l.end
@@ -4802,14 +4961,252 @@ class Writer {
     return n;
   }
   private line = 0;
-  /** The recursions the IDE found (writeModbee): the bodies that count their calls, and each task's room. */
-  recursion?: { pous: Set<string>; tasks: Map<string, number> };
   /** The controller's limits (CompileOptions.modbeeLimits). */
   limits: { minIntervalUs?: number; dataBytes?: number } = {};
-  /** A recursive body's count of its call (plc::Level), at its start; `key` FB or FB.METHOD. */
-  private level(key: string): void {
-    if (this.recursion?.pous.has(key))
-      this.c.push(`    plc::Level level_(ctx, ${this.site()}u);`);
+
+  // ---- recursion (IEC 61131-3 6.6.1.1: "The recursive call of POUs and methods is Implementer specific.")
+  /** The entry point being written (a body, method, property, task), and the entry points it calls: `?TYPE?KEY` for
+   *  a call by the instance's type (any implementation of KEY in TYPE or a type derived from it or implementing it). */
+  private body: string | undefined;
+  private calls = new Map<string, Set<string>>();
+  /** Each body's frame estimate in bytes, its {attribute 'estimated-stack-usage'}, and where it is declared. */
+  private frames = new Map<
+    string,
+    { bytes: number; usage?: number; shown: string; at?: SourceSpan }
+  >();
+  private edge(to: string): void {
+    let s = this.calls.get(this.body!);
+    if (!s) this.calls.set(this.body!, (s = new Set()));
+    s.add(to);
+  }
+  /** Start writing an entry point; `sizes` the bytes of its own variables (its frame: a VAR_IN_OUT is an address),
+   *  `attrs` its attributes. */
+  private beginBody(
+    sym: string,
+    shown: string,
+    sizes: number[],
+    attrs?: { name: string; value?: string }[],
+    at?: SourceSpan,
+  ): void {
+    this.body = sym;
+    let bytes = 0;
+    for (const n of sizes) {
+      const a = n >= 8 ? 8 : n >= 4 ? 4 : n >= 2 ? 2 : 1;
+      bytes = Math.ceil(bytes / a) * a + n;
+    }
+    const u = attrs?.find(
+      (a) => a.name.toLowerCase() === "estimated-stack-usage",
+    )?.value;
+    this.frames.set(sym, {
+      bytes: Math.ceil(bytes / 8) * 8,
+      ...(u !== undefined && /^\s*\d+\s*$/.test(u) ? { usage: Number(u) } : {}),
+      shown,
+      ...(at ? { at } : {}),
+    });
+  }
+  /** The bytes of a body's own variables: its parameters (a VAR_IN_OUT an address), `kinds` of its other blocks,
+   *  and its result. */
+  private ownSizes(blocks: VarBlock[], kinds: string[], ret?: T): number[] {
+    return [
+      ...this.paramsOf(blocks).map((v) =>
+        v.dir === "inout" ? 4 : this.frameSize(v.t),
+      ),
+      ...this.varsOf(blocks, kinds)
+        .filter((v) => !v.d.address)
+        .map((v) => this.frameSize(v.t)),
+      ...(ret ? [this.frameSize(ret)] : []),
+    ];
+  }
+  /** A variable's bytes in a frame: its size; a reference, an interface, an ANY or an open array an address and its
+   *  description (8). */
+  private frameSize(t: T): number {
+    try {
+      return this.sizeOf(t);
+    } catch {
+      return 8;
+    }
+  }
+  private warnings: RuleError[] = [];
+  /**
+   * The inputs (%I) are read at the start of each task's cycle. An event on an input with no task that runs on its
+   * own (cyclic, freewheeling, or an event task with an INTERVAL) never sees the input change, so it never starts:
+   * CODESYS has the same rule ("there must be at least one task that is not event-triggered", WAGO's CODESYS help).
+   */
+  private inputEvents(tasks: ListedTask[]): void {
+    if (tasks.some((t) => t.kind !== "event" || t.intervalUs > 0)) return;
+    this.scope = { pou: "", kind: "init", vars: new Map() };
+    for (const t of tasks) {
+      if (t.kind !== "event" || t.single?.kind !== "VariableExpression")
+        continue;
+      let pl: Place | undefined;
+      try {
+        pl = this.place(t.single);
+      } catch {
+        pl = undefined;
+      }
+      const at = pl && (pl.k === "bit" || pl.k === "mem") ? Number(pl.at) : NaN;
+      if (!(at < AREA.Q!)) continue;
+      const sp = t.single.sourceSpan;
+      this.warnings.push({
+        message: `task ${t.written}: its event is an input (%I), and inputs are read only when a task runs; with every task an event task without an INTERVAL, the input is never read and the task never starts: add a cyclic or freewheeling task, or give it an INTERVAL`,
+        line: sp?.startLine ?? 0,
+        column: sp?.startCol ?? 0,
+        ...(sp?.file ? { file: sp.file } : {}),
+      });
+    }
+  }
+  /**
+   * The recursions: groups of bodies that call each other in a cycle (directly, through others, or through a method
+   * or body chosen by the instance's type). As CODESYS: a function must not be recursive (C0224 "Call Recursion"); a
+   * method or block body may, and without {attribute 'estimated-stack-usage' := '<bytes>'} a warning says the stack
+   * is not known (C0298). A group gets room for as many trips round it (each trip all its bodies' frames, at least 8
+   * bytes) as the attribute's bytes hold, at least one, else RECURSION_LEVELS. A task's room is the most calls of
+   * recursive bodies on any of its paths; each such body counts its calls (plc::Level) and faults CALL_DEPTH past it.
+   * Writes the counts into the units (the `//@level` and `//@calls` marks).
+   */
+  private recursion(taskFns: string[]): ModbeeOutput["recursion"] {
+    const next = (n: string): string[] => {
+      const out: string[] = [];
+      for (const x of this.calls.get(n) ?? []) {
+        const d = /^\?(\w+)\?(\w+)$/.exec(x);
+        if (!d) out.push(x);
+        else
+          for (const c of this.candidates(d[1]!)) {
+            const f = this.implOf(c, d[2]!);
+            if (f) out.push(f);
+          }
+      }
+      return out;
+    };
+    const nodes = [...new Set([...this.frames.keys(), ...this.calls.keys()])];
+    // strongly connected components (Tarjan), in the order they close: callees before callers
+    const index = new Map<string, number>(),
+      low = new Map<string, number>(),
+      stack: string[] = [],
+      on = new Set<string>();
+    const groupOf = new Map<string, number>(),
+      groups: string[][] = [];
+    const visit = (v: string): void => {
+      index.set(v, index.size);
+      low.set(v, index.get(v)!);
+      stack.push(v);
+      on.add(v);
+      for (const w of next(v)) {
+        if (!index.has(w)) {
+          visit(w);
+          low.set(v, Math.min(low.get(v)!, low.get(w)!));
+        } else if (on.has(w)) low.set(v, Math.min(low.get(v)!, index.get(w)!));
+      }
+      if (low.get(v) !== index.get(v)) return;
+      const g: string[] = [];
+      for (let w = ""; w !== v; ) {
+        w = stack.pop()!;
+        on.delete(w);
+        groupOf.set(w, groups.length);
+        g.push(w);
+      }
+      groups.push(g);
+    };
+    for (const n of nodes) if (!index.has(n)) visit(n);
+    const levels = new Map<number, number>();
+    const fnNames = new Set(
+      this.ast.functions.map((f) => f.name.toUpperCase()),
+    );
+    groups.forEach((members, g) => {
+      if (members.length === 1 && !next(members[0]!).includes(members[0]!))
+        return;
+      const own = members
+        .map((m) => ({ m, f: this.frames.get(m) }))
+        .filter((x) => x.f)
+        .sort(
+          (a, b) =>
+            (a.f!.at?.file ?? "").localeCompare(b.f!.at?.file ?? "") ||
+            (a.f!.at?.startLine ?? 0) - (b.f!.at?.startLine ?? 0) ||
+            (a.f!.at?.startCol ?? 0) - (b.f!.at?.startCol ?? 0),
+        );
+      const fn = own.find((x) => fnNames.has(x.m));
+      if (fn) {
+        // the way round from the function back to it
+        const path = [fn.m],
+          seen = new Set(path);
+        const find = (l: string): boolean => {
+          for (const n of next(l)) {
+            if (groupOf.get(n) !== g) continue;
+            if (n === fn.m) return true;
+            if (seen.has(n)) continue;
+            seen.add(n);
+            path.push(n);
+            if (find(n)) return true;
+            path.pop();
+          }
+          return false;
+        };
+        find(fn.m);
+        const shown = (n: string) => this.frames.get(n)?.shown ?? n;
+        this.errors.push({
+          message: `Call Recursion: ${[...path, fn.m].map(shown).join(" -> ")} (a function must not call itself, directly or through other calls)`,
+          line: fn.f!.at?.startLine ?? 0,
+          ...(fn.f!.at?.file ? { file: fn.f!.at.file } : {}),
+        });
+        return;
+      }
+      const usage = own.flatMap((x) =>
+        x.f!.usage !== undefined ? [x.f!.usage] : [],
+      );
+      const trip = Math.max(
+        8,
+        own.reduce((n, x) => n + x.f!.bytes, 0),
+      );
+      levels.set(
+        g,
+        usage.length
+          ? Math.max(1, Math.floor(Math.max(...usage) / trip))
+          : RECURSION_LEVELS,
+      );
+      const at = own[0];
+      if (!usage.length && at)
+        this.warnings.push({
+          message: `Calculation of stack usage incomplete because of recursive calls, starting at '${at.f!.shown}': room is kept for ${RECURSION_LEVELS} levels; {attribute 'estimated-stack-usage' := '<bytes>'} on it gives the bytes the recursion needs`,
+          line: at.f!.at?.startLine ?? 0,
+          column: at.f!.at?.startCol ?? 0,
+          ...(at.f!.at?.file ? { file: at.f!.at.file } : {}),
+        });
+    });
+    // the most calls of recursive bodies on a path from a body
+    const memo = new Map<number, number>();
+    const calls = (g: number): number => {
+      const known = memo.get(g);
+      if (known !== undefined) return known;
+      let most = 0;
+      for (const m of groups[g]!)
+        for (const c of next(m))
+          if (groupOf.get(c) !== g)
+            most = Math.max(most, calls(groupOf.get(c)!));
+      const r = most + (levels.get(g) ?? 0) * groups[g]!.length;
+      memo.set(g, r);
+      return r;
+    };
+    const bodies = [...levels.keys()].flatMap((g) => groups[g]!);
+    const recursive = new Set(bodies);
+    const tasks: Record<string, number> = {};
+    for (const t of taskFns)
+      tasks[t] = groupOf.has(t) ? calls(groupOf.get(t)!) : 0;
+    for (const lines of this.units.values())
+      for (let i = lines.length - 1; i >= 0; i--) {
+        const l = /^ {4}\/\/@(level|calls) (\w+)(?: (\d+))?$/.exec(lines[i]!);
+        if (!l) continue;
+        if (l[1] === "level" && recursive.has(l[2]!))
+          lines[i] = `    plc::Level level_(ctx, ${l[3]}u);`;
+        else if (l[1] === "calls" && recursive.size)
+          lines[i] = `    ctx.calls_left = ${tasks[l[2]!] ?? 0}u;`;
+        else lines.splice(i, 1);
+      }
+    return { bodies, tasks };
+  }
+  /** A body's count of its calls (plc::Level) at its start, kept where the body is in a recursion (resolved in
+   *  write()). */
+  private level(): void {
+    this.c.push(`    //@level ${this.body} ${this.site()}`);
   }
   private siteOf = new Map<string, number>();
   private sites: { pou: string; line: number }[] = [{ pou: "", line: 0 }];

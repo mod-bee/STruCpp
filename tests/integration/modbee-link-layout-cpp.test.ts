@@ -94,12 +94,19 @@ int main() {
       // the section, read back from the object file
       execSync("objcopy -O binary --only-section=.modbee_layout u_LAYOUT.o layout.bin", { cwd: dir });
       const b = fs.readFileSync(path.join(dir, "layout.bin"));
-      const recs: { type: string; member: string; offset: number; size: number }[] = [];
-      for (let o = 0; o + 16 <= b.length; o += 16)
-        recs.push({ type: out.layoutNames[b.readUInt32LE(o)]!, member: out.layoutNames[b.readUInt32LE(o + 4)]!, offset: b.readUInt32LE(o + 8), size: b.readUInt32LE(o + 12) });
+      const recs: { type: string; member: string; offset: number; size: number; of: string }[] = [];
+      for (let o = 0; o + 20 <= b.length; o += 20)
+        recs.push({
+          type: out.layoutNames[b.readUInt32LE(o)]!,
+          member: out.layoutNames[b.readUInt32LE(o + 4)]!,
+          offset: b.readUInt32LE(o + 8),
+          size: b.readUInt32LE(o + 12),
+          of: out.layoutNames[b.readUInt32LE(o + 16)]!,
+        });
       const at = (t: string, m: string) => recs.find((x) => x.type === t && x.member === m);
       expect(at("S", "")).toMatchObject({ offset: 0, size: 12 });
       expect(at("S", "A")).toMatchObject({ offset: 0, size: 1 });
+      expect(at("S", "")?.of).toBe("::S");
       expect(at("S", "B")).toMatchObject({ offset: 4, size: 4 });
       expect(at("S", "C")).toMatchObject({ offset: 8, size: 2 });
       expect(at("B", "TYPE__")).toMatchObject({ offset: 0, size: 2 });

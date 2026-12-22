@@ -129,14 +129,107 @@ VAR_ACCESS ${access} END_VAR END_CONFIGURATION`;
   });
 });
 
-describe("modbee target: recursion", () => {
-  it("counts the levels of a recursive block with the room the IDE gives each task", () => {
-    const r = build(`FUNCTION_BLOCK FB VAR_INPUT n : INT; END_VAR VAR inner : REFERENCE TO FB; END_VAR END_FUNCTION_BLOCK
-PROGRAM Main VAR f : FB; END_VAR f(n := 1); END_PROGRAM`, { modbeeRecursion: { pous: ["FB"], tasks: { T: 5 } } });
-    expect(r.errors).toEqual([]);
+describe("modbee target: recursion (IEC 61131-3 6.6.1.1; CODESYS C0224, C0298)", () => {
+  const D = (attr: string) => `FUNCTION_BLOCK B
+${attr}
+METHOD D : DINT VAR_INPUT n : DINT; END_VAR IF n > 0 THEN D := THIS^.D(n := n - 1) + 1; END_IF; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; r : DINT; END_VAR r := b.D(n := 3); END_PROGRAM`;
+  it("gives a recursion as many calls as its attribute's bytes hold, its frame at least 8 bytes", () => {
+    const r = build(D("{attribute 'estimated-stack-usage' := '99'}"));
+    expect([r.errors, r.warnings.map((w) => w.message)]).toEqual([[], []]);
+    expect(r.modbee!.recursion).toEqual({ bodies: ["B__D"], tasks: { task_T: 12 } });
     const all = r.cppFiles.map((f) => f.content).join("\n");
     expect(all).toContain("plc::Level level_(ctx,");
-    expect(all).toContain("ctx.calls_left = 5u;");
+    expect(all).toContain("ctx.calls_left = 12u;");
+    expect(build(D("{attribute 'estimated-stack-usage' := '1'}")).modbee!.recursion.tasks).toEqual({ task_T: 1 });
+  });
+  it("keeps 32 levels without the attribute, and warns as CODESYS does", () => {
+    const r = build(D(""));
+    expect(r.modbee!.recursion.tasks).toEqual({ task_T: 32 });
+    expect(r.warnings.map((w) => w.message)).toEqual([
+      "Calculation of stack usage incomplete because of recursive calls, starting at 'B.D': room is kept for 32 levels; {attribute 'estimated-stack-usage' := '<bytes>'} on it gives the bytes the recursion needs",
+    ]);
+  });
+  it("finds recursion through other methods, an interface and a block body through a reference", () => {
+    const r = build(`INTERFACE I_Node METHOD Sum : DINT END_METHOD END_INTERFACE
+FUNCTION_BLOCK Parity
+METHOD IsEven : BOOL VAR_INPUT n : UINT; END_VAR IF n = 0 THEN IsEven := TRUE; ELSE IsEven := THIS^.IsOdd(n := n - 1); END_IF; END_METHOD
+METHOD IsOdd : BOOL VAR_INPUT n : UINT; END_VAR IF n = 0 THEN IsOdd := FALSE; ELSE IsOdd := THIS^.IsEven(n := n - 1); END_IF; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Node IMPLEMENTS I_Node
+VAR_INPUT v : DINT; next : I_Node; END_VAR
+METHOD Sum : DINT IF next <> 0 THEN Sum := v * 10 + next.Sum(); ELSE Sum := v; END_IF; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK Chain
+VAR_INPUT v : DINT; next : REFERENCE TO Chain; END_VAR VAR_OUTPUT total : DINT; END_VAR
+IF __ISVALIDREF(next) THEN next(); total := v + 2 * next.total; ELSE total := v; END_IF;
+END_FUNCTION_BLOCK
+PROGRAM Main VAR p : Parity; e : BOOL; a : Node; sum : DINT; c1 : Chain; END_VAR
+e := p.IsEven(n := 10); sum := a.Sum(); c1();
+END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+    expect(new Set(r.modbee!.recursion.bodies)).toEqual(new Set(["PARITY__ISEVEN", "PARITY__ISODD", "NODE__SUM", "CHAIN__body"]));
+    expect(r.modbee!.recursion.tasks).toEqual({ task_T: 64 });   // the two methods of Parity, 32 levels each
+  });
+  it("refuses a function on a cycle through a method", () => {
+    expect(errors(`FUNCTION_BLOCK B METHOD M : INT VAR_INPUT n : INT; END_VAR M := F(n); END_METHOD END_FUNCTION_BLOCK
+FUNCTION F : INT VAR_INPUT n : INT; END_VAR VAR b : B; END_VAR IF n > 0 THEN F := b.M(n := n - 1); END_IF; END_FUNCTION
+PROGRAM Main VAR x : INT; END_VAR x := F(3); END_PROGRAM`)).toEqual([
+      "Call Recursion: F -> B.M -> F (a function must not call itself, directly or through other calls)",
+    ]);
+  });
+  it("writes no counting where nothing recurses", () => {
+    const r = build(`PROGRAM Main VAR x : INT; END_VAR x := x + 1; END_PROGRAM`);
+    const all = r.cppFiles.map((f) => f.content).join("\n");
+    expect([all.includes("calls_left"), all.includes("plc::Level"), all.includes("//@")]).toEqual([false, false, false]);
+  });
+});
+
+describe("modbee target: the tasks as the scheduler takes them (IEC 61131-3 6.8.2)", () => {
+  it("gives each task its kind, interval, priority and its SINGLE as a function", () => {
+    const r = build(`VAR_GLOBAL go : BOOL; END_VAR
+PROGRAM Main VAR_OUTPUT ready : BOOL; END_VAR END_PROGRAM
+PROGRAM Ev VAR k : INT; END_VAR k := k + 1; END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC
+TASK T(INTERVAL := T#10ms, PRIORITY := 1); TASK E(SINGLE := Main.ready, PRIORITY := 0); TASK K(SINGLE := go, INTERVAL := T#20ms, PRIORITY := 3);
+PROGRAM Main WITH T : Main; PROGRAM E1 WITH E : Ev; PROGRAM E3 WITH K : Ev; PROGRAM F : Ev;
+END_RESOURCE END_CONFIGURATION`);
+    expect(r.errors).toEqual([]);
+    expect(r.modbee!.tasks).toEqual([
+      { name: "T", fn: "task_T", kind: "cyclic", intervalUs: 10000, priority: 1 },
+      { name: "E", fn: "task_E", kind: "event", intervalUs: 0, priority: 0, event: "task_E__event" },
+      { name: "K", fn: "task_K", kind: "event", intervalUs: 20000, priority: 3, event: "task_K__event" },
+      { name: "FREEWHEELING", fn: "task_FREEWHEELING", kind: "freewheeling", intervalUs: 0, priority: 255 },
+    ]);
+    const all = r.cppFiles.map((f) => f.content).join("\n");
+    expect(all).toMatch(/uint8_t task_E__event\(plc::Ctx& ctx\) \{\n.*IMG\.MAIN\.READY/);
+  });
+});
+
+describe("modbee target: the IDE's warnings", () => {
+  const warnings = (src: string) => build(src).warnings.map((w) => w.message);
+  it("warns of overlapping CASE labels (IEC 61131-3 7.3.3.3.3; CODESYS refuses them)", () => {
+    expect(warnings(`PROGRAM Main VAR i : INT := 4; a, b : INT; END_VAR
+CASE i OF 1: a := 1; 3..5: a := 2; 4: a := 3; END_CASE
+CASE i OF 0, 1, 2, 3, 4, 5, 4, 6: b := 1; END_CASE
+END_PROGRAM`)).toEqual([
+      "CASE label 4 overlaps the earlier label 3..5; the first one is used (CODESYS refuses this)",
+      "CASE label 4 overlaps the earlier label 4; the first one is used (CODESYS refuses this)",
+    ]);
+  });
+  it("warns of an access path in a program no task runs", () => {
+    expect(warnings(`PROGRAM M VAR x : INT; END_VAR VAR_ACCESS A : x : INT READ_ONLY; END_VAR END_PROGRAM
+PROGRAM Main VAR k : INT; END_VAR k := 1; END_PROGRAM`)).toEqual(["VAR_ACCESS A: no task runs PROGRAM M, so x names nothing"]);
+  });
+  it("warns of an event on an input that no task reads", () => {
+    const n = (res: string) => warnings(`PROGRAM M VAR N : INT; END_VAR N := N + 1; END_PROGRAM
+CONFIGURATION C VAR_GLOBAL Trig AT %IX0.1 : BOOL; Mem : BOOL; END_VAR RESOURCE R ON PLC ${res} END_RESOURCE END_CONFIGURATION`)
+      .filter((m) => m.includes("inputs are read only when a task runs")).length;
+    expect(n("TASK T(SINGLE := Trig, PRIORITY := 1); PROGRAM P WITH T : M;")).toBe(1);
+    expect(n("TASK T(SINGLE := Trig, INTERVAL := T#100ms, PRIORITY := 1); PROGRAM P WITH T : M;")).toBe(0);
+    expect(n("TASK T(SINGLE := Trig, PRIORITY := 1); PROGRAM P WITH T : M; PROGRAM P2 : M;")).toBe(0);
+    expect(n("TASK T(SINGLE := Mem, PRIORITY := 1); PROGRAM P WITH T : M;")).toBe(0);
   });
 });
 
