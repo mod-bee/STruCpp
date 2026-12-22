@@ -218,6 +218,23 @@ export function applyTypeDefaults(
       arrayTypes.push([key, td.definition]);
     }
   }
+  // A derived structure type's own default leaves the members it does not
+  // name at the type it is derived from (IEC 61131-3 6.4.4.9.2: "The default
+  // initial value is the initial value of the data type the new data type is
+  // derived from"), that type's own default included.
+  const merged = new Set<string>();
+  const mergeBase = (key: string, depth: number): void => {
+    if (merged.has(key) || depth > MAX_ALIAS_DEPTH) return;
+    merged.add(key);
+    const target = aliasTargets.get(key);
+    const own = defaults.get(key);
+    if (target === undefined || own?.kind !== "StructInitializerExpression")
+      return;
+    mergeBase(target, depth + 1);
+    const base = resolveDefault(target, defaults, aliasTargets);
+    if (base && base !== own) mergeStructDefault(own, base);
+  };
+  for (const key of aliasTargets.keys()) mergeBase(key, 0);
   // An array TYPE without a default of its own: every element at the
   // element type's default. Repeated so an array of such an array resolves.
   for (let changed = true; changed; ) {

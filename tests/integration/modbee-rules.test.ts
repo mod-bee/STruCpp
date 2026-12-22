@@ -280,4 +280,32 @@ PROGRAM Main VAR s : S; b : B; n : DINT; END_VAR n := F(s); b(); END_PROGRAM`);
     expect(units.find((u) => u.name === "B")!.source).toMatch(/plc::data<plc::AnyDesc>\(ctx, plc_any_0__SLOT\)/);
     expect(r.modbee!.link).toContain("plc_any_0");
   });
+
+  it("refuses an array literal in a statement: an initial value only (IEC 61131-3 Primary_Expr has no Array_Init)", () => {
+    expect(errors(`PROGRAM Main VAR a : ARRAY[0..1] OF INT; END_VAR a := [1, 2]; END_PROGRAM`)).toEqual([
+      "An array literal in a statement (only in an initial value) cannot be built for a ModBee controller",
+    ]);
+    expect(errors(`PROGRAM Main VAR a : ARRAY[0..1] OF INT := [1, 2]; END_VAR a[0] := a[1]; END_PROGRAM`)).toEqual([]);
+  });
+
+  it("takes a property naming itself in its GET and SET as its value, not a call: no recursion (MB_NODE.Enable)", () => {
+    const r = build(`FUNCTION_BLOCK N VAR_INPUT x : BOOL; END_VAR
+PROPERTY Enable : BOOL
+GET Enable := x; END_GET
+SET x := Enable; END_SET
+END_PROPERTY
+METHOD M : BOOL M := x; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR n : N; a : BOOL; END_VAR n.Enable := TRUE; a := n.Enable AND n.M(); END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+    expect(r.modbee!.warnings ?? []).toEqual([]);
+    expect(r.modbee!.recursion.bodies).toEqual([]);
+  });
+
+  it("takes a direct variable as a task's SINGLE (IEC 61131-3 Data_Source : ... | Direct_Variable)", () => {
+    const r = build(`PROGRAM Main VAR n : INT; END_VAR n := n + 1; END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK E(SINGLE := %MX0.3, PRIORITY := 1); PROGRAM P WITH E : Main; END_RESOURCE END_CONFIGURATION`);
+    expect(r.errors).toEqual([]);
+    expect(r.modbee!.units.map((u) => u.source).join("\n")).toMatch(/task_E__event[\s\S]*__DIRECT_MX0_3/);
+  });
 });

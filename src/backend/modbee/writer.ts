@@ -773,8 +773,9 @@ export interface ModbeeOutput {
   sites: { pou: string; line: number }[];
   /** The names `layoutTable` records refer to, by index. */
   layoutNames: string[];
-  /** The types of the layout table that are function blocks (their instances are blocks, not structures). */
-  blocks: string[];
+  /** The function blocks of the layout table whose instances carry a type number (TYPE__): those that take part in
+   *  inheritance or implement an interface. */
+  typed: string[];
   /** `plc_link` and `plc_vt` as C++, for a build that links every unit at once (the harness, the simulator). */
   linkSource: string;
   /** Every elementary or STRING variable the IDE shows: its path as ModBee names it and its place in the image. */
@@ -1612,7 +1613,7 @@ class Writer {
         header: "",
         sites: [],
         layoutNames: [],
-        blocks: [],
+        typed: [],
         units: [],
         link: [],
         vt: [],
@@ -1763,9 +1764,9 @@ class Writer {
       header: this.h.join("\n") + "\n",
       sites: this.sites,
       layoutNames: this.layoutNames,
-      blocks: this.ast.functionBlocks
-        .map((f) => f.name.toUpperCase())
-        .filter((n) => this.layoutNames.includes(n)),
+      typed: [...this.typeIds.keys()].filter((n) =>
+        this.layoutNames.includes(n),
+      ),
       warnings: this.warnings,
       recursion,
       units: [...this.units].map(([name, lines]) => ({
@@ -2320,7 +2321,7 @@ class Writer {
     for (const i of this.instances) walk({ k: "fb", name: i.type }, i.inst, 0);
     if (missing.length)
       throw new Refused(
-        `VAR_CONFIG gives no address to ${missing.join(", ")} (IEC 61131-3 6.5.5.4)`,
+        `VAR_CONFIG gives no address to ${missing.join(", ")}: every instance needs one (IEC 61131-3 6.5.5.4)`,
       );
   }
 
@@ -2362,36 +2363,36 @@ class Writer {
 
   private taskList(instances: Inst[]): ListedTask[] {
     const out: ListedTask[] = [];
-    for (const c of this.model?.configurations ?? [])
-      for (const r of c.resources)
-        for (const t of r.tasks) {
-          this.checkInterval(t);
-          for (const b of t.blocks ?? [])
-            this.addTasked(t.name.toUpperCase(), r.name.toUpperCase(), b);
-          const kind = t.kind ?? "cyclic";
-          out.push({
-            name: t.name.toUpperCase(),
-            written: t.name,
-            fn: `task_${this.id(t.name.toUpperCase())}`,
-            kind,
-            intervalUs:
-              kind === "freewheeling"
-                ? 0
-                : Math.round((t.interval?.nanoseconds ?? 0) / 1000),
-            priority:
-              t.priority ?? (kind === "freewheeling" ? 255 : out.length),
-            ...(t.core !== undefined ? { core: t.core } : {}),
-            ...(t.stack !== undefined ? { stack: t.stack } : {}),
-            ...(t.stopOnStuck !== undefined
-              ? { stopOnStuck: t.stopOnStuck }
-              : {}),
-            ...(t.restartOnFault !== undefined
-              ? { restartOnFault: t.restartOnFault }
-              : {}),
-            programs: instances.filter((i) => i.task === t.name.toUpperCase()),
-            ...(t.single ? { single: t.single } : {}),
-          });
-        }
+    // each resource's tasks in their order, the freewheeling task (the programs without WITH) after every other
+    const listed = (this.model?.configurations ?? []).flatMap((c) =>
+      c.resources.flatMap((r) => r.tasks.map((t) => ({ r, t }))),
+    );
+    const free = (x: { t: TaskDecl }) => (x.t.kind === "freewheeling" ? 1 : 0);
+    for (const { r, t } of [...listed].sort((a, b) => free(a) - free(b))) {
+      this.checkInterval(t);
+      for (const b of t.blocks ?? [])
+        this.addTasked(t.name.toUpperCase(), r.name.toUpperCase(), b);
+      const kind = t.kind ?? "cyclic";
+      out.push({
+        name: t.name.toUpperCase(),
+        written: t.name,
+        fn: `task_${this.id(t.name.toUpperCase())}`,
+        kind,
+        intervalUs:
+          kind === "freewheeling"
+            ? 0
+            : Math.round((t.interval?.nanoseconds ?? 0) / 1000),
+        priority: t.priority ?? (kind === "freewheeling" ? 255 : out.length),
+        ...(t.core !== undefined ? { core: t.core } : {}),
+        ...(t.stack !== undefined ? { stack: t.stack } : {}),
+        ...(t.stopOnStuck !== undefined ? { stopOnStuck: t.stopOnStuck } : {}),
+        ...(t.restartOnFault !== undefined
+          ? { restartOnFault: t.restartOnFault }
+          : {}),
+        programs: instances.filter((i) => i.task === t.name.toUpperCase()),
+        ...(t.single ? { single: t.single } : {}),
+      });
+    }
     return out;
   }
 
@@ -2637,6 +2638,8 @@ class Writer {
           access: `mem:${located.at}`,
           ...r,
         });
+      else if (located.k === "mem")
+        this.locatedLeaves(path, t, `(${located.at})`, retain);
       return;
     }
     if (access === null) return;
@@ -2729,6 +2732,84 @@ class Writer {
     }
   }
 
+  /** The leaves of a variable at a byte address (AT %MB0 : STRING, a structure, an array): each at the address plus
+   *  its C++ offset, as the variable's own type lays it out there. */
+  private locatedLeaves(path: string, t: T, at: string, retain: boolean): void {
+    const r = retain ? { retain: true as const } : {};
+    const size = (x: T) => `(uint32_t)sizeof(${this.decl(x, "").trim()})`;
+    switch (t.k) {
+      case "elem":
+        this.leaves.push({
+          path,
+          type: LEAF_NAME[t.name] ?? t.name,
+          access: `at|${at}|${size(t)}`,
+          ...r,
+        });
+        return;
+      case "enum":
+        this.leaves.push({
+          path,
+          type: t.base,
+          access: `at|${at}|${size(t)}`,
+          ...r,
+        });
+        return;
+      case "string":
+        this.leaves.push({
+          path,
+          type: t.wide ? "WSTRING" : "STRING",
+          access: `at|${at}|${size(t)}`,
+          len: t.n,
+          ...r,
+        });
+        return;
+      case "array": {
+        const walk = (k: number, p: string, off: string) => {
+          if (k === t.dims.length) {
+            this.locatedLeaves(p, t.of, off, retain);
+            return;
+          }
+          const d = t.dims[k]!,
+            inner = t.dims
+              .slice(k + 1)
+              .reduce((a, x) => a * (x.hi - x.lo + 1), 1);
+          for (let i = d.lo; i <= d.hi; i++)
+            walk(
+              k + 1,
+              `${p}[${i}]`,
+              `${off} + ${(i - d.lo) * inner} * ${size(t.of)}`,
+            );
+        };
+        walk(0, path, at);
+        return;
+      }
+      case "struct": {
+        const td = this.types.get(t.name)!;
+        const cpp = this.decl(t, "").trim();
+        if (td.definition.kind === "StructDefinition")
+          for (const f of td.definition.fields)
+            for (const n of f.names)
+              if (f.addressKind === "direct")
+                this.addLeaves(
+                  `${path}.${n.toUpperCase()}`,
+                  this.resolve(f.type),
+                  null,
+                  this.located(f.address!, this.resolve(f.type)),
+                );
+              else if (f.addressKind !== "partly")
+                this.locatedLeaves(
+                  `${path}.${n.toUpperCase()}`,
+                  this.resolve(f.type),
+                  `${at} + (uint32_t)__builtin_offsetof(${cpp}, ${this.id(n.toUpperCase())})`,
+                  retain,
+                );
+        return;
+      }
+      default:
+        throw new Unsupported(`a ${t.k} at a byte address in the leaf table`);
+    }
+  }
+
   /** The leaves of a structure with relative locations (or an array of them): each member at its byte or bit. */
   /** A structure with relative locations given to an ANY: one with a bit member is refused (as the bytecode refuses
    *  it); the others the bytecode describes and this writer does not yet. */
@@ -2810,6 +2891,14 @@ class Writer {
         );
         continue;
       }
+      // at|<offset>|<size>: C++ expressions, which hold "::"
+      if (l.access.startsWith("at|")) {
+        const [, at, size] = l.access.split("|");
+        this.c.push(
+          `    {"${l.path}", "${l.type}", (uint32_t)(${at}), ${size}, -1, ${l.retain ? 1 : 0}},`,
+        );
+        continue;
+      }
       const [kind, at, bit] = l.access.split(":");
       if (kind === "bit")
         this.c.push(`    {"${l.path}", "${l.type}", ${at}, 1, ${bit}, 0},`);
@@ -2852,7 +2941,10 @@ class Writer {
         (c.varAccessBlocks ?? []).flatMap((b) =>
           b.entries.map((e) => ({
             e,
-            resources: c.resources.map((r) => r.name.toUpperCase()),
+            // a resource written without RESOURCE (Single_Resource_Decl) has no name a path begins with
+            resources: c.resources
+              .filter((r) => !r.implicit)
+              .map((r) => r.name.toUpperCase()),
           })),
         ),
       ),
@@ -2861,7 +2953,9 @@ class Writer {
           b.entries.map((e) => ({
             e,
             resources: this.ast.configurations.flatMap((c) =>
-              c.resources.map((r) => r.name.toUpperCase()),
+              c.resources
+                .filter((r) => !r.implicit)
+                .map((r) => r.name.toUpperCase()),
             ),
             program: p.name.toUpperCase(),
           })),
@@ -3645,20 +3739,28 @@ class Writer {
   ): Place {
     const pr = this.propOf(type, name)!,
       t = this.resolve(pr.decl.type);
+    // `get` is written when it is read: a scope names every property of its block, and only a read is a call (the
+    // call graph of the recursion check takes each call written)
     if ((dyn && this.typeIds.has(type)) || this.ifaces.has(type)) {
       const ptr = this.ifaces.has(type) ? obj : `&(${obj})`;
+      const read = () => this.dispatchCall(type, `${name}__GET`, ptr, []);
       return {
         k: "prop",
         t,
-        get: this.dispatchCall(type, `${name}__GET`, ptr, []),
+        get get() {
+          return read();
+        },
         set: (v) => this.dispatchCall(type, `${name}__SET`, ptr, [v]),
       };
     }
     const self = `static_cast<::${pr.owner}*>(&(${obj}))`;
+    const read = () => `${this.fn(`${pr.owner}__${name}__GET`)}(ctx, ${self})`;
     return {
       k: "prop",
       t,
-      get: `${this.fn(`${pr.owner}__${name}__GET`)}(ctx, ${self})`,
+      get get() {
+        return read();
+      },
       set: (v) => `${this.fn(`${pr.owner}__${name}__SET`)}(ctx, ${self}, ${v})`,
     };
   }
@@ -4675,6 +4777,11 @@ class Writer {
   }
 
   private assign(target: Expression, value: Expression, ind: string): void {
+    // IEC 61131-3 Primary_Expr has no Array_Init: an array literal is an initial value (Array_Spec_Init) only
+    if (value.kind === "ArrayLiteralExpression")
+      throw new Refused(
+        "An array literal in a statement (only in an initial value) cannot be built for a ModBee controller",
+      );
     const p = this.place(target);
     if (p.t.k === "string") {
       this.c.push(
@@ -4702,7 +4809,7 @@ class Writer {
           ? `sizeof ${p.cpp}`
           : `sizeof(${this.decl(p.t, "").trim()})`;
       // TO_BIG_ENDIAN of a structure or an array (the bytecode's genAddr): a copy, each element of it turned around
-      let v = value;
+      let v: Expression = value;
       while (v.kind === "ParenthesizedExpression") v = v.expression;
       const fn =
         v.kind === "FunctionCallExpression" ? v.functionName.toUpperCase() : "";

@@ -152,4 +152,21 @@ describe("IEC 61131-3 6.4.4.5.2 and 6.5.1.3: values an initializer leaves out", 
       .initialValue as StructInitializerExpression;
     expect(init.elements.map((e) => e.name.toUpperCase())).toEqual(["X", "Y"]);
   });
+
+  it("gives a derived structure type its base type's own default for the members it leaves out (6.4.4.9.2)", () => {
+    const unit = ast(`
+      TYPE S : STRUCT a : INT; b : INT := 7; END_STRUCT := (a := 1); END_TYPE
+      TYPE T : S := (b := 9); END_TYPE
+      TYPE U : T; END_TYPE
+      PROGRAM Main VAR t1 : T; u1 : U; END_VAR END_PROGRAM
+    `);
+    applyTypeDefaults(unit);
+    const [t1, u1] = unit.programs[0]!.varBlocks[0]!.declarations.map(
+      (d) => d.initialValue as StructInitializerExpression,
+    );
+    const values = (e: StructInitializerExpression) =>
+      e.elements.map((x) => [x.name.toUpperCase(), (x.value as LiteralExpression).rawValue]);
+    expect(values(t1!)).toEqual([["B", "9"], ["A", "1"]]);
+    expect(values(u1!)).toEqual([["B", "9"], ["A", "1"]]);
+  });
 });

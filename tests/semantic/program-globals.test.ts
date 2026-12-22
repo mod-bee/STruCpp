@@ -56,7 +56,7 @@ PROGRAM Main VAR_GLOBAL CONSTANT z2: BYTE := 5; END_VAR VAR f : FB; END_VAR f();
         `PROGRAM Main VAR_GLOBAL z1: BYTE; END_VAR END_PROGRAM ${CFG(2)}`,
       ).join("\n"),
     ).toMatch(
-      /VAR_GLOBAL in PROGRAM 'MAIN' is one variable for the whole project.*instantiated 2 times.*6\.5\.2\.2/,
+      /VAR_GLOBAL in PROGRAM 'MAIN' is one variable for the whole project.*runs as I0, I1 .*6\.5\.2\.2/,
     );
   });
 

@@ -36,12 +36,15 @@ export function lowerProgramGlobals(ast: CompilationUnit): CompileError[] {
     });
   };
 
-  const instances = new Map<string, number>();
+  const instances = new Map<string, string[]>();
   for (const config of ast.configurations) {
     for (const resource of config.resources) {
       for (const instance of resource.programInstances) {
         const key = instance.programType.toUpperCase();
-        instances.set(key, (instances.get(key) ?? 0) + 1);
+        instances.set(key, [
+          ...(instances.get(key) ?? []),
+          instance.instanceName,
+        ]);
       }
     }
   }
@@ -55,14 +58,14 @@ export function lowerProgramGlobals(ast: CompilationUnit): CompileError[] {
       (b) => b.blockType !== "VAR_GLOBAL",
     );
 
-    const count = instances.get(program.name.toUpperCase()) ?? 0;
-    if (count > 1) {
+    const names = instances.get(program.name.toUpperCase()) ?? [];
+    if (names.length > 1) {
       for (const block of globals) {
         fail(
           block.sourceSpan,
           `VAR_GLOBAL in PROGRAM '${program.name}' is one variable for the whole project, as CODESYS has it, ` +
-            `but the program is instantiated ${count} times and IEC 61131-3 gives each instance its own (6.5.2.2). ` +
-            `Declare it in a global variable list, or instantiate '${program.name}' only once.`,
+            `but the program runs as ${names.join(", ")} and IEC 61131-3 gives each instance its own (6.5.2.2). ` +
+            `Declare it in a global variable list, or run '${program.name}' once.`,
         );
       }
       continue;

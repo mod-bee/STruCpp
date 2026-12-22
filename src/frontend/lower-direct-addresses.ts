@@ -227,6 +227,18 @@ export function lowerDirectAddresses(
               [],
               i.connections.map((x) => x.value),
             );
+  // a task's SINGLE and INTERVAL: a Data_Source, which may be a direct
+  // variable (IEC 61131-3 Annex A: Data_Source : Constant | Global_Var_Access
+  // | Prog_Output_Access | Direct_Variable)
+  for (const c of ast.configurations)
+    for (const r of c.resources)
+      for (const t of r.tasks)
+        lower(
+          [],
+          [...t.properties.values()].filter(
+            (x) => x.kind === "VariableExpression",
+          ),
+        );
   const block = (): VarBlock =>
     ({
       kind: "VarBlock",

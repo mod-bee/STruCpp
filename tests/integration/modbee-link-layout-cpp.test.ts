@@ -27,10 +27,11 @@ FUNCTION_BLOCK D EXTENDS B
 VAR_INPUT y : INT; END_VAR
 METHOD Get : INT Get := x + y; END_METHOD
 END_FUNCTION_BLOCK
+FUNCTION_BLOCK Plain VAR_INPUT z : INT; END_VAR END_FUNCTION_BLOCK
 FUNCTION Twice : INT VAR_INPUT v : INT; END_VAR Twice := v * 2; END_FUNCTION
 FUNCTION Four : INT VAR_INPUT v : INT; END_VAR Four := Twice(Twice(v)); END_FUNCTION
 PROGRAM Main
-VAR b : B; d : D; i : I; r : REF_TO B; s : S; viaI, viaRef, f : INT; END_VAR
+VAR b : B; d : D; p : Plain; i : I; r : REF_TO B; s : S; viaI, viaRef, f : INT; END_VAR
   b.x := 1; d.x := 2; d.y := 3;
   i := d; viaI := i.Get();
   r := REF(d); viaRef := r^.Get();
@@ -48,7 +49,7 @@ function build() {
 describe("modbee target: units, link table, layout table", () => {
   it("writes one unit per POU, then CONFIG and LAYOUT; the link table starts with plc_no_method", () => {
     const out = build();
-    expect(out.units.map((u) => u.name)).toEqual(["TWICE", "FOUR", "B", "D", "MAIN", "CONFIG", "LAYOUT"]);
+    expect(out.units.map((u) => u.name)).toEqual(["TWICE", "FOUR", "B", "D", "PLAIN", "MAIN", "CONFIG", "LAYOUT"]);
     expect(out.link[0]).toBe("plc_no_method");
     // Twice calls inside FOUR's unit go through the slot; MAIN calls FOUR through its slot
     const four = out.units.find((u) => u.name === "FOUR")!.source;
@@ -107,9 +108,9 @@ int main() {
       expect(at("S", "")).toMatchObject({ offset: 0, size: 12 });
       expect(at("S", "A")).toMatchObject({ offset: 0, size: 1 });
       expect(at("S", "")?.of).toBe("::S");
-      // which types are blocks: an instance of S is a structure, of B or D a block
-      expect(out.blocks).toEqual(expect.arrayContaining(["B", "D"]));
-      expect(out.blocks).not.toContain("S");
+      // which blocks carry a type number: B and D (an interface, inheritance), not Plain; S is a structure
+      expect([...out.typed].sort()).toEqual(["B", "D"]);
+      expect(out.layoutNames).toContain("PLAIN");
       expect(at("S", "B")).toMatchObject({ offset: 4, size: 4 });
       expect(at("S", "C")).toMatchObject({ offset: 8, size: 2 });
       expect(at("B", "TYPE__")).toMatchObject({ offset: 0, size: 2 });
