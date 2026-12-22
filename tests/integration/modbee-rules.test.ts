@@ -54,6 +54,10 @@ PROGRAM Main VAR b : BOOL; END_VAR VAR CONSTANT k : INT := 1; END_VAR b := F(a =
       "a STRING where a WSTRING is wanted: convert it with STRING_TO_WSTRING"],
     ["EXIT in an SFC action outside its own loop", `PROGRAM Main VAR _SFC_PASS : INT; _SFC_ACTION_END : BOOL := TRUE; END_VAR
 FOR _SFC_PASS := 1 TO 2 DO REPEAT EXIT; UNTIL _SFC_ACTION_END END_REPEAT; END_FOR; END_PROGRAM`, "EXIT outside a loop"],
+    ["ADR of a function's own variable as an initial value", `FUNCTION G : INT VAR a : INT; p : POINTER TO INT := ADR(a); END_VAR G := a; END_FUNCTION
+PROGRAM Main VAR x : INT; END_VAR x := G(); END_PROGRAM`, "the initial value must be the address of a variable with a fixed place"],
+    ["REF of a VAR_TEMP as an initial value", `PROGRAM Main VAR_TEMP a : INT; p : REF_TO INT := REF(a); END_VAR p^ := 1; END_PROGRAM`,
+      "the initial value must be the address of a variable with a fixed place"],
   ];
   for (const [what, src, message] of refused)
     it(`refuses ${what}`, () => expect(errors(src)).toContain(message));
@@ -158,5 +162,29 @@ PROGRAM Main VAR c, d : Counter; END_VAR VAR RETAIN r : R; END_VAR c(); d(); END
 PROGRAM Main VAR c : Counter; x : INT; END_VAR VAR NON_RETAIN y : INT; END_VAR c(); END_PROGRAM
 CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM RETAIN P WITH T : Main; END_RESOURCE END_CONFIGURATION`))
       .toEqual(["P.C.N", "P.X"]);
+  });
+});
+
+describe("modbee target: addresses and the ANY descriptors", () => {
+  it("takes ADR() and REF() of a global or a program's or block's variable as an initial value", () => {
+    const r = build(`FUNCTION_BLOCK F VAR a : INT := 5; p : POINTER TO INT := ADR(a); END_VAR END_FUNCTION_BLOCK
+VAR_GLOBAL g : DINT; pg : POINTER TO DINT := ADR(g); END_VAR
+FUNCTION H : INT VAR p : POINTER TO DINT := ADR(g); END_VAR H := 1; END_FUNCTION
+PROGRAM Main VAR b : ARRAY[0..3] OF BYTE; p : POINTER TO BYTE := ADR(b[2]); r : REF_TO BYTE := REF(b[1]); f : F; x : INT; END_VAR f(); x := H(); END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+  });
+
+  it("writes each ANY descriptor once, in the unit TYPES, reached through its link slot", () => {
+    const r = build(`TYPE S : STRUCT a : INT; b : REAL; END_STRUCT END_TYPE
+FUNCTION F : DINT VAR_INPUT v : ANY; END_VAR F := v.diSize; END_FUNCTION
+FUNCTION_BLOCK B VAR s : S; n : DINT; END_VAR n := F(s); END_FUNCTION_BLOCK
+PROGRAM Main VAR s : S; b : B; n : DINT; END_VAR n := F(s); b(); END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+    const units = r.modbee!.units;
+    const types = units.find((u) => u.name === "TYPES")!.source;
+    expect(types.match(/extern const plc::AnyDesc /g)?.length).toBe(1);
+    for (const u of units.filter((x) => x.name !== "TYPES")) expect(u.source).not.toMatch(/plc::AnyDesc /);
+    expect(units.find((u) => u.name === "B")!.source).toMatch(/plc::data<plc::AnyDesc>\(ctx, plc_any_0__SLOT\)/);
+    expect(r.modbee!.link).toContain("plc_any_0");
   });
 });

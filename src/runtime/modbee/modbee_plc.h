@@ -134,15 +134,8 @@ inline void at_bit_set(Ctx& ctx, uint32_t a, uint8_t v) {
 
 // A call to another unit: the function in its link slot (design 4.3).
 template <class F> inline F far(Ctx& c, uint16_t slot) { return reinterpret_cast<F>(c.link[slot]); }
-
-// A call to a helper that writes no memory (the REAL and LREAL functions; LEN, FIND, comparisons, conversions from
-// text): one small function per unit that jumps through the slot, marked pure, so the compiler keeps the program's
-// values in registers across the call as it does across a direct call (measured: the motion benchmark's body on the
-// S3 1,310 bytes through plc::far, 1,123 through this, 1,187 calling sqrt directly).
-template <class F, uint16_t S> struct Pure;
-template <class R, class... A, uint16_t S> struct Pure<R (*)(A...), S> {
-    __attribute__((pure, noinline)) static R call(Ctx& c, A... a) { return reinterpret_cast<R (*)(A...)>(c.link[S])(a...); }
-};
+// Read-only data of another unit (the ANY descriptors, in the unit TYPES): its address in its link slot.
+template <class T> inline const T* data(Ctx& c, uint16_t slot) { return static_cast<const T*>(c.link[slot]); }
 
 // A call of the method of the instance's own type (design 4.3): the type number, the first member of the instance,
 // picks the type's row of the link table; `m` is the method's place in every row. A type number no row has is a

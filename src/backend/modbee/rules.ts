@@ -98,7 +98,53 @@ export class Rules {
     this.located();
     this.relative();
     this.initialValues();
+    this.addressInits();
     return this.errors;
+  }
+
+  /**
+   * An address as an initial value (REF(v), and ADR(v) as CODESYS takes it) is written into the data image when the
+   * program is loaded, as ModBee's declare.ts writeInit does, so v needs a fixed place: a global, or a variable of a
+   * program or block that is not VAR_TEMP. A function's or method's own variables live only during its call.
+   */
+  private addressInits(): void {
+    const target = (e: Expression): string | undefined => {
+      const x =
+        e.kind === "RefExpression"
+          ? e.operand
+          : e.kind === "FunctionCallExpression" &&
+              e.functionName.toUpperCase() === "ADR" &&
+              e.arguments.length === 1
+            ? e.arguments[0]!.value
+            : undefined;
+      return x?.kind === "VariableExpression"
+        ? x.name.toUpperCase()
+        : undefined;
+    };
+    const check = (blocks: VarBlock[], fixed: (b: VarBlock) => boolean) => {
+      for (const b of blocks)
+        for (const d of b.declarations) {
+          const n = d.initialValue && target(d.initialValue);
+          if (!n) continue;
+          const owner = blocks.find((o) =>
+            o.declarations.some((x) =>
+              x.names.some((y) => y.toUpperCase() === n),
+            ),
+          );
+          if (owner && !fixed(owner))
+            this.error(
+              "the initial value must be the address of a variable with a fixed place",
+              d.initialValue,
+            );
+        }
+    };
+    const notTemp = (b: VarBlock) => b.blockType !== "VAR_TEMP";
+    for (const p of this.ast.programs) check(p.varBlocks, notTemp);
+    for (const fb of this.ast.functionBlocks) {
+      check(fb.varBlocks, notTemp);
+      for (const m of fb.methods) check(m.varBlocks, () => false);
+    }
+    for (const f of this.ast.functions) check(f.varBlocks, () => false);
   }
 
   /** Every body: its statements, and where it is (for its variables). */
