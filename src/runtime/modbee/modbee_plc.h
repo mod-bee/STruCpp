@@ -21,6 +21,9 @@ struct Services {
     int64_t (*cycle_time_ns)(Ctx& c);      // ns since boot at the start of the task's cycle: TIME(), TIME_MS()
     void (*soe_log)(Ctx& c, uint16_t id, int16_t value);   // a program event into the event log (SOE_LOG)
     void (*rtc_get)(int64_t* ns);          // the real-time clock: ns since 1970-01-01 (CURRENT_DT)
+    // minor 1: a call of the runtime's own blocks (namespace MBSYS of modbee-system): id the CRC-32 of the function's
+    // name, a its arguments, one 64-bit word each (what points: its address); its result as a word
+    uint64_t (*native)(Ctx& c, uint32_t id, uint64_t* a);
 };
 
 // What every function gets (design 4.3).
@@ -45,6 +48,23 @@ enum FaultKind : uint32_t { DIV0 = 1, BOUNDS = 2, STACK_OVERFLOW = 3, CALL_DEPTH
 inline constexpr uint32_t site(FaultKind k, uint32_t at) { return (static_cast<uint32_t>(k) << 24) | (at & 0xFFFFFFu); }
 [[noreturn]] inline void fault(Ctx& c, FaultKind k, uint32_t at) { c.svc->fault(c, site(k, at)); }
 
+// Where the stack is now: below the frame of the function this is in, which its first instruction has made.
+__attribute__((always_inline)) inline uintptr_t stack_now() {
+    uintptr_t s;
+#if defined(__xtensa__)
+    __asm__ volatile("mov %0, a1" : "=r"(s));
+#elif defined(__riscv)
+    __asm__ volatile("mv %0, sp" : "=r"(s));
+#elif defined(__arm__) || defined(__aarch64__)
+    __asm__ volatile("mov %0, sp" : "=r"(s));
+#elif defined(__x86_64__)
+    __asm__ volatile("movq %%rsp, %0" : "=r"(s));
+#else
+    s = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+#endif
+    return s;
+}
+
 // A call of a recursive body (a method or block body that calls itself, directly or through others): it counts
 // against the room the IDE gives the task's recursion (32 levels, or what attribute 'estimated-stack-usage' holds),
 // faulting CALL_DEPTH at the same call as the bytecode; and it faults STACK_OVERFLOW rather than run off the stack.
@@ -52,13 +72,19 @@ struct Level {
     Ctx& c;
     Level(Ctx& c_, uint32_t at) : c(c_) {
         if (c.calls_left == 0) fault(c, CALL_DEPTH, at);
-        if (c.stack_low && reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) < c.stack_low) fault(c, STACK_OVERFLOW, at);
+        if (c.stack_low && stack_now() < c.stack_low) fault(c, STACK_OVERFLOW, at);
         --c.calls_left;
     }
     ~Level() { ++c.calls_left; }
     Level(const Level&) = delete;
     Level& operator=(const Level&) = delete;
 };
+
+// A body with large variables of its own: a fault rather than the memory below the stack. The IDE gives a task the stack
+// its program needs; this holds where it cannot know (a C++ block's own calls).
+inline void stack_room(Ctx& c, uint32_t at) {
+    if (c.stack_low && stack_now() < c.stack_low) fault(c, STACK_OVERFLOW, at);
+}
 
 // Every loop back-edge and call: the Gate and the time limit (design 6.1).
 inline void loop_point(Ctx& c) {

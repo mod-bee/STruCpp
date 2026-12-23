@@ -172,6 +172,18 @@ END_PROGRAM`);
     expect(new Set(r.modbee!.recursion.bodies)).toEqual(new Set(["PARITY__ISEVEN", "PARITY__ISODD", "NODE__SUM", "CHAIN__body"]));
     expect(r.modbee!.recursion.tasks).toEqual({ task_T: 64 });   // the two methods of Parity, 32 levels each
   });
+  it("gives what a task's stack is worked out from: each entry point's calls, the recursions with their trips", () => {
+    const r = build(`FUNCTION Big : INT VAR_INPUT s : STRING(1000); END_VAR Big := LEN(s); END_FUNCTION
+FUNCTION_BLOCK B
+{attribute 'estimated-stack-usage' := '99'}
+METHOD D : DINT VAR_INPUT n : DINT; END_VAR IF n > 0 THEN D := THIS^.D(n := n - 1) + Big('x'); END_IF; END_METHOD
+END_FUNCTION_BLOCK
+PROGRAM Main VAR b : B; r : DINT; END_VAR r := b.D(n := 3); END_PROGRAM`);
+    expect(r.errors).toEqual([]);
+    expect(r.modbee!.stack).toEqual({ calls: { B__D: ["BIG", "B__D"], MAIN__body: ["B__D"], MAIN__init: ["B__init"], image_init: ["MAIN__init"], task_T: ["MAIN__body"] }, groups: [{ bodies: ["B__D"], trips: 12 }] });
+    const all = r.cppFiles.map((f) => f.content).join("\n");
+    expect(all.match(/plc::stack_room\(ctx, \d+u\);/g)).toHaveLength(1);   // Big's 1000 characters
+  });
   it("refuses a function on a cycle through a method", () => {
     expect(errors(`FUNCTION_BLOCK B METHOD M : INT VAR_INPUT n : INT; END_VAR M := F(n); END_METHOD END_FUNCTION_BLOCK
 FUNCTION F : INT VAR_INPUT n : INT; END_VAR VAR b : B; END_VAR IF n > 0 THEN F := b.M(n := n - 1); END_IF; END_FUNCTION

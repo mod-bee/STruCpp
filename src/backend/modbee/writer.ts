@@ -846,6 +846,13 @@ export interface ModbeeOutput {
   warnings: RuleError[];
   /** The recursions: their bodies (entry symbols) and each task's room, in calls of them (plc::Level). */
   recursion: { bodies: string[]; tasks: Record<string, number> };
+  /** What the most stack a task needs is worked out from, with the compiler's frame of each function: the entry points
+   *  each one calls (a call by an instance's type: every implementation it may be), and the recursions, each with the
+   *  trips round it that `tasks` above gives room for. */
+  stack: {
+    calls: Record<string, string[]>;
+    groups: { bodies: string[]; trips: number }[];
+  };
   /** Each library's C++ blocks (CompileOptions.modbeeCppBlocks): the unit of their empty bodies and methods (the
    *  simulator's), and the C++ a controller compiles in its place, which needs modbee_layout.h: `#define
    *  MBL__TYPE__MEMBER offset` and `MBL__TYPE size` of each of `types`, from the program's layout table. */
@@ -870,6 +877,8 @@ class Refused extends Error {}
 /** Levels of recursion a group keeps room for when no {attribute 'estimated-stack-usage'} says how much stack it
  *  needs (IEC 61131-3 6.6.1.1 leaves recursion to the implementer; CODESYS warns, C0298). */
 export const RECURSION_LEVELS = 32;
+/** A body with that many bytes of its own variables on the stack checks that it has the room (plc::stack_room). */
+const LARGE_FRAME = 256;
 
 /** Locations: %I at 0x00, %Q at 0x40, %M at 0x80 of the image (as ModBee's), byte-addressed. */
 const AREA: Record<string, number> = { I: 0x00, Q: 0x40, M: 0x80 };
@@ -1684,6 +1693,7 @@ class Writer {
   write(): ModbeeOutput {
     const tasks: ModbeeTask[] = [];
     let recursion: ModbeeOutput["recursion"] = { bodies: [], tasks: {} };
+    this.stackUse = { calls: {}, groups: [] };
     let cppBlocks: ModbeeOutput["cppBlocks"] = [];
     const ruleErrors = new Rules(this.ast, {
       sizeOf: (r) => {
@@ -1717,6 +1727,7 @@ class Writer {
         tasks,
         warnings: [],
         recursion,
+        stack: this.stackUse,
         cppBlocks: [],
         errors: [],
         ruleErrors,
@@ -1866,6 +1877,7 @@ class Writer {
       ),
       warnings: this.warnings,
       recursion,
+      stack: this.stackUse,
       cppBlocks,
       units: [...this.units].map(([name, lines]) => ({
         name,
@@ -4005,8 +4017,13 @@ class Writer {
         : undefined;
     this.scope = this.bodyScope(name, "function", f.varBlocks, "");
     if (ret) this.scope.result = { cpp: `${this.id(name)}__result`, t: ret };
-    this.beginBody(name, name, []);
+    this.beginBody(
+      name,
+      name,
+      this.ownSizes(f.varBlocks, ["VAR", "VAR_TEMP"], ret),
+    );
     this.c.push(`${this.fnSignature(f)} {`);
+    this.level();
     if (ret && this.aggregate(ret)) {
       this.c.push(
         `    plc::zero(&${this.id(name)}__result, sizeof ${this.id(name)}__result);`,
@@ -4253,6 +4270,7 @@ class Writer {
       ...this.bodyScope(name, "init", blocks, "self."),
       kind: "init",
     };
+    this.beginBody(`${name}__init`, name, []);
     this.c.push(
       `void ${name}__init(plc::Ctx& ctx, void* self_) {`,
       `    ::${name}& self = *static_cast<::${name}*>(self_);`,
@@ -4304,6 +4322,7 @@ class Writer {
 
   private writeImageInit(instances: Inst[]): void {
     this.scope = { pou: "", kind: "init", vars: new Map() };
+    this.beginBody("image_init", "image_init", []);
     this.c.push(
       "void image_init(plc::Ctx& ctx) {",
       "    plc::zero(ctx.ram, sizeof(Image));",
@@ -5321,6 +5340,7 @@ class Writer {
    * recursive bodies on any of its paths; each such body counts its calls (plc::Level) and faults CALL_DEPTH past it.
    * Writes the counts into the units (the `//@level` and `//@calls` marks).
    */
+  private stackUse: ModbeeOutput["stack"] = { calls: {}, groups: [] };
   private recursion(taskFns: string[]): ModbeeOutput["recursion"] {
     const next = (n: string): string[] => {
       const out: string[] = [];
@@ -5454,13 +5474,27 @@ class Writer {
         if (!l) continue;
         if (l[1] === "level" && recursive.has(l[2]!))
           lines[i] = `    plc::Level level_(ctx, ${l[3]}u);`;
+        else if (
+          l[1] === "level" &&
+          (this.frames.get(l[2]!)?.bytes ?? 0) >= LARGE_FRAME
+        )
+          lines[i] = `    plc::stack_room(ctx, ${l[3]}u);`;
         else if (l[1] === "calls" && recursive.size)
           lines[i] = `    ctx.calls_left = ${tasks[l[2]!] ?? 0}u;`;
         else lines.splice(i, 1);
       }
+    this.stackUse = {
+      calls: Object.fromEntries(
+        nodes
+          .map((n) => [n, [...new Set(next(n))].sort()] as const)
+          .filter((x) => x[1].length),
+      ),
+      groups: [...levels].map(([g, trips]) => ({ bodies: groups[g]!, trips })),
+    };
     return { bodies, tasks };
   }
-  /** A body's count of its calls (plc::Level) at its start, kept where the body is in a recursion (resolved in
+  /** A body's count of its calls (plc::Level) at its start, kept where the body is in a recursion; where it has
+   *  large variables of its own, a check of the stack's room (resolved in
    *  write()). */
   private level(): void {
     this.c.push(`    //@level ${this.body} ${this.site()}`);
