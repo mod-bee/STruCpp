@@ -143,4 +143,41 @@ int main() {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("converts an ANY argument's descriptor once for a version of the program, equal types to one copy", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "modbee-any-"));
+    try {
+      fs.writeFileSync(
+        path.join(dir, "any.cpp"),
+        `#include "modbee_blocks.h"
+#include <stdio.h>
+static plc::MemberDesc ma[2] = { { "x", "INT", nullptr, 0, 1, 2, 2, 2, 7 }, { "y", "REAL", nullptr, 4, 1, 4, 4, 4, 14 } };
+static plc::MemberDesc mb[1] = { { "z", "DINT", nullptr, 0, 1, 4, 4, 4, 8 } };
+static plc::TypeDesc ta = { "POINT", 8, 2, 0, ma, nullptr }, tb = { "DEPTH", 4, 1, 0, mb, nullptr };
+static plc::AnyDesc d1 = { 28, 8, 1, 8, 28, &ta, "p1", "POINT" }, d2 = { 28, 8, 1, 8, 28, &ta, "p2", "POINT" };
+int main() {
+  plc::Ctx ctx{};
+  ctx.version = 1;
+  uint8_t v1[8], v2[8];
+  const auto a = modbee_blocks::any(ctx, { v1, &d1 }), b = modbee_blocks::any(ctx, { v2, &d2 }), again = modbee_blocks::any(ctx, { v2, &d1 });
+  // the same type is one copy; the address is the call's
+  printf("%d %d %d %s %s %d ", a.TYPEDESC == b.TYPEDESC, again.TYPEDESC == a.TYPEDESC && again.NAME == a.NAME, again.PVALUE == v2, a.NAME, b.NAME, (int)a.TYPEDESC->MEMBERCOUNT);
+  printf("%d ", (int)modbee_blocks::the_pool.seen.size());
+  // the next version of the program has another descriptor at the same place
+  d1 = { 28, 4, 1, 4, 28, &tb, "depth", "DEPTH" };
+  ctx.version = 2;
+  const auto c = modbee_blocks::any(ctx, { v1, &d1 });
+  printf("%s %s %d ", c.NAME, c.TYPEDESC->NAME, (int)modbee_blocks::the_pool.seen.size());
+  // what the library kept of the version before is as it was
+  printf("%s %s\\n", a.NAME, a.TYPEDESC->MEMBERS[1].NAME);
+}
+`,
+      );
+      execSync(`g++ -std=gnu++17 -O1 -fsanitize=address,undefined -w -I${RUNTIME} any.cpp -o any`, { cwd: dir });
+      // (the library keeps its copies for ever: no leak check)
+      expect(execSync("./any", { cwd: dir, env: { ...process.env, ASAN_OPTIONS: "detect_leaks=0" } }).toString().trim()).toBe("1 1 1 p1 p2 2 2 depth DEPTH 1 p1 y");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

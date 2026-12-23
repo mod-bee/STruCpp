@@ -35,6 +35,8 @@ struct Ctx {
     uint8_t task;
     uint32_t calls_left;      // calls of the recursive bodies the task's room still allows (its task function sets it)
     uintptr_t stack_low;      // the lowest stack address a call may start below; 0: not checked (the runtime sets it)
+    uint32_t version;         // another for each version of the program: what is kept by an address of the program's
+                              // constants holds only for the same one (modbee_blocks.h)
 };
 
 // A fault's site: the kind in the top byte (ModBee's FAULT codes), the place in the rest (the IDE maps it to POU

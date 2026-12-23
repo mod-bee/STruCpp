@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 
 #include "modbee_plc.h"
 
@@ -204,8 +205,12 @@ struct Pool {
     std::mutex lock;
     std::set<std::string> texts;
     std::map<std::string, const strucpp::TypeDesc*> types;  // by content
+    // The arguments' descriptors met so far, by their address: constants of the program, so each is converted once.
+    // Only for the version `version` of the program: another may have others at the same places.
+    std::unordered_map<const plc::AnyDesc*, strucpp::IEC_ANY> seen;
+    uint32_t version = 0;
 };
-inline Pool& pool() { static Pool p; return p; }
+inline Pool the_pool;   // (one library, one source: made as the library starts)
 
 inline const char* text(Pool& pl, const char* s) { return s ? pl.texts.insert(s).first->c_str() : nullptr; }
 
@@ -250,12 +255,19 @@ inline const strucpp::TypeDesc* type(Pool& pl, const plc::TypeDesc* p) {
     return t;
 }
 
-inline strucpp::IEC_ANY any(const plc::Any& a) {
+inline strucpp::IEC_ANY any(const plc::Ctx& ctx, const plc::Any& a) {
     using namespace strucpp;
     IEC_ANY r;
     if (!a.d) return r;
-    Pool& pl = pool();
+    Pool& pl = the_pool;
     std::lock_guard<std::mutex> g(pl.lock);
+    if (pl.version != ctx.version) { pl.seen.clear(); pl.version = ctx.version; }
+    const auto had = pl.seen.find(a.d);
+    if (had != pl.seen.end()) {
+        r = had->second;
+        r.PVALUE = static_cast<uint8_t*>(a.p);
+        return r;
+    }
     r.TYPECLASS = static_cast<TYPE_CLASS>(a.d->cls);
     r.DISIZE = static_cast<int32_t>(a.d->size);
     r.DICOUNT = static_cast<int32_t>(a.d->n);
@@ -264,6 +276,7 @@ inline strucpp::IEC_ANY any(const plc::Any& a) {
     r.TYPEDESC = type(pl, a.d->type);
     r.NAME = a.d->name && *a.d->name ? text(pl, a.d->name) : nullptr;
     r.TYPENAME = text(pl, a.d->tname);
+    pl.seen.emplace(a.d, r);
     r.PVALUE = static_cast<uint8_t*>(a.p);
     return r;
 }

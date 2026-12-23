@@ -8783,7 +8783,7 @@ class Writer {
           : `strucpp::ArrayView1D<${this.openElem(v.t, view, `${name}.${v.declared}`)}>`;
       const viewOf = (v: { t: T; m: string }, from: string) =>
         v.t.k === "any"
-          ? `modbee_blocks::any(${from})`
+          ? `modbee_blocks::any(ctx, ${from})`
           : `strucpp::ArrayView1D<${this.openElem(v.t, view, "")}>(reinterpret_cast<${this.openElem(v.t, view, "")}*>(${from}.p), ${from}.b[0], ${from}.b[1])`;
       code.push(
         `// ---------------------------------------------------------------- ${fb.name}`,
@@ -8843,7 +8843,7 @@ class Writer {
         const bind = ps.map((p) => {
           const n = p.id;
           if (p.t.k === "any")
-            return `    strucpp::IEC_ANY a_${n} = modbee_blocks::any(${n});`;
+            return `    strucpp::IEC_ANY a_${n} = modbee_blocks::any(ctx, ${n});`;
           if (p.t.k === "open")
             return `    ${p.cpp} a_${n}(reinterpret_cast<${this.openElem(p.t, view, "")}*>(${n}.p), ${n}.b[0], ${n}.b[1]);`;
           if (p.dir === "in") {
