@@ -8,7 +8,10 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
+#if !defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS)
 #include <mutex>
+#define MODBEE_BLOCKS_LOCK std::mutex
+#endif
 #include <set>
 #include <string>
 #include <type_traits>
@@ -202,7 +205,13 @@ namespace modbee_blocks {
 // An ANY argument as the STruC++ runtime's IEC_ANY. Its texts and type descriptors are copies the library keeps for
 // ever, equal ones once (a block may keep them, and the program's own go with its version).
 struct Pool {
-    std::mutex lock;
+#if defined(MODBEE_BLOCKS_LOCK)
+    MODBEE_BLOCKS_LOCK lock;
+#else
+    // A bare-metal toolchain has no std::mutex (its libstdc++ knows no threads). None is needed on a controller: an
+    // argument is made in the task that calls the block, which has the program's data to itself then.
+    struct { void lock() {} void unlock() {} } lock;
+#endif
     std::set<std::string> texts;
     std::map<std::string, const strucpp::TypeDesc*> types;  // by content
     // The arguments' descriptors met so far, by their address: constants of the program, so each is converted once.
@@ -260,7 +269,11 @@ inline strucpp::IEC_ANY any(const plc::Ctx& ctx, const plc::Any& a) {
     IEC_ANY r;
     if (!a.d) return r;
     Pool& pl = the_pool;
-    std::lock_guard<std::mutex> g(pl.lock);
+    struct Guard {
+        decltype(pl.lock)& l;
+        explicit Guard(decltype(pl.lock)& x) : l(x) { l.lock(); }
+        ~Guard() { l.unlock(); }
+    } g(pl.lock);
     if (pl.version != ctx.version) { pl.seen.clear(); pl.version = ctx.version; }
     const auto had = pl.seen.find(a.d);
     if (had != pl.seen.end()) {
