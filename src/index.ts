@@ -1487,6 +1487,7 @@ export function compile(
       pipeline.projectModel,
       pipeline.mergedOptions.modbeeSurvey === true,
       pipeline.mergedOptions.modbeeLimits,
+      pipeline.mergedOptions.modbeeCppBlocks,
     );
     const errors = [
       ...out.ruleErrors.map((e) => ({

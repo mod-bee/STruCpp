@@ -33,7 +33,7 @@ import type {
   TaskedBlock,
   TaskDecl,
 } from "../../project-model.js";
-import type { SourceSpan } from "../../types.js";
+import type { ModbeeCppLibrary, SourceSpan } from "../../types.js";
 import { translateIECString } from "../codegen-utils.js";
 import { characterCount } from "../../semantic/type-checker.js";
 
@@ -260,6 +260,57 @@ const LEAF_NAME: Record<string, string> = {
   LDT: "DT",
   LDATE_AND_TIME: "DT",
 };
+
+/** The STruC++ runtime's IEC_<TYPE> a C++ block's variable of an elementary type is (modbee_blocks.h). */
+const COMPAT_ELEM = new Set([
+  "BOOL",
+  "SINT",
+  "INT",
+  "DINT",
+  "LINT",
+  "USINT",
+  "UINT",
+  "UDINT",
+  "ULINT",
+  "BYTE",
+  "WORD",
+  "DWORD",
+  "LWORD",
+  "REAL",
+  "LREAL",
+  "TIME",
+  "DATE",
+  "TOD",
+  "DT",
+]);
+/** Macros of Arduino and of chip SDKs that would hide names of C++ blocks' code (ModBee's earlier binding's list). */
+const CPP_BLOCK_MACROS = [
+  "min",
+  "max",
+  "abs",
+  "round",
+  "MIN",
+  "MAX",
+  "CONCAT",
+  "PA",
+  "PB",
+  "PC",
+  "PD",
+  "PE",
+  "PF",
+  "PG",
+  "PH",
+  "PJ",
+  "PK",
+  "PL",
+  "PM",
+  "PN",
+  "PP",
+  "PQ",
+  "PR",
+  "PS",
+  "PT",
+];
 
 /** What the writer knows of a type, resolved from a TypeReference. */
 type T =
@@ -795,6 +846,17 @@ export interface ModbeeOutput {
   warnings: RuleError[];
   /** The recursions: their bodies (entry symbols) and each task's room, in calls of them (plc::Level). */
   recursion: { bodies: string[]; tasks: Record<string, number> };
+  /** Each library's C++ blocks (CompileOptions.modbeeCppBlocks): the unit of their empty bodies and methods (the
+   *  simulator's), and the C++ a controller compiles in its place, which needs modbee_layout.h: `#define
+   *  MBL__TYPE__MEMBER offset` and `MBL__TYPE size` of each of `types`, from the program's layout table. */
+  cppBlocks: {
+    library: string;
+    unit: string;
+    source: string;
+    types: string[];
+    /** the link table's symbols the source defines (each block's body and methods) */
+    entries: string[];
+  }[];
   /** What the writer refuses ("modbee writer: ...": what it cannot write yet), where it was writing then. */
   errors: { message: string; line: number; file?: string }[];
   /** The rules the program breaks (rules.ts), each where it is broken: nothing is written then. */
@@ -862,10 +924,14 @@ export function writeModbee(
   model: ProjectModel | undefined,
   survey = false,
   limits?: { minIntervalUs?: number; dataBytes?: number },
+  cppBlocks?: ModbeeCppLibrary[],
 ): ModbeeOutput {
   const w = new Writer(ast, model);
   w.survey = survey;
   if (limits) w.limits = limits;
+  for (const l of cppBlocks ?? [])
+    for (const b of l.blocks)
+      w.cppBlocks.set(b.name.toUpperCase(), { ...b, library: l.library });
   return w.write();
 }
 
@@ -1087,11 +1153,12 @@ class Writer {
     for (const f of this.ast.functions)
       add(f.name.toUpperCase(), f.name.toUpperCase());
     for (const fb of this.ast.functionBlocks) {
-      const n = fb.name.toUpperCase();
-      add(`${n}__body`, n);
+      const n = fb.name.toUpperCase(),
+        cb = this.cbUnit(n) ?? n;
+      add(`${n}__body`, cb);
       add(`${n}__init`, n);
       for (const m of fb.methods)
-        if (!m.isAbstract) add(`${n}__${m.name.toUpperCase()}`, n);
+        if (!m.isAbstract) add(`${n}__${m.name.toUpperCase()}`, cb);
       for (const pr of fb.properties) {
         if (pr.getter) add(`${n}__${pr.name.toUpperCase()}__GET`, n);
         if (pr.setter) add(`${n}__${pr.name.toUpperCase()}__SET`, n);
@@ -1576,6 +1643,22 @@ class Writer {
   }
   /** modbeeSurvey: each type or POU that cannot be written is listed, and the rest still written. */
   survey = false;
+  /** The C++ blocks of libraries, by block (CompileOptions.modbeeCppBlocks). */
+  cppBlocks = new Map<
+    string,
+    {
+      library: string;
+      code: string;
+      codeLine: number;
+      file: string;
+      declaration: string;
+    }
+  >();
+  /** The unit of a C++ block's body and methods: one per library. */
+  private cbUnit(fb: string): string | undefined {
+    const b = this.cppBlocks.get(fb);
+    return b ? `CB_${b.library.toUpperCase().replace(/\W/g, "_")}` : undefined;
+  }
   private each(what: string, f: () => void): void {
     if (!this.survey) {
       f();
@@ -1601,6 +1684,7 @@ class Writer {
   write(): ModbeeOutput {
     const tasks: ModbeeTask[] = [];
     let recursion: ModbeeOutput["recursion"] = { bodies: [], tasks: {} };
+    let cppBlocks: ModbeeOutput["cppBlocks"] = [];
     const ruleErrors = new Rules(this.ast, {
       sizeOf: (r) => {
         try {
@@ -1633,6 +1717,7 @@ class Writer {
         tasks,
         warnings: [],
         recursion,
+        cppBlocks: [],
         errors: [],
         ruleErrors,
       };
@@ -1748,6 +1833,7 @@ class Writer {
       this.writeLayoutTable();
       this.callHelpers();
       linked = this.writeLink();
+      cppBlocks = this.writeCppBindings();
     } catch (e) {
       if (e instanceof Unsupported) this.fail(`modbee writer: ${e.message}`);
       else if (e instanceof Refused) this.fail(e.message);
@@ -1780,6 +1866,7 @@ class Writer {
       ),
       warnings: this.warnings,
       recursion,
+      cppBlocks,
       units: [...this.units].map(([name, lines]) => ({
         name,
         source: lines.join("\n") + "\n",
@@ -1973,6 +2060,8 @@ class Writer {
         ...this.inOutMembers(fb.varBlocks),
         ...this.edgeMembers(fb.varBlocks),
         ...tasked,
+        // a C++ block: its setup() has run (the first call of its body or a method runs it)
+        ...(this.cppBlocks.has(name) ? ["    uint8_t SETUP__;"] : []),
         "};",
         "",
       );
@@ -3964,7 +4053,13 @@ class Writer {
   }
 
   private writeFb(fb: FunctionBlockDeclaration): void {
-    const name = fb.name.toUpperCase();
+    const name = fb.name.toUpperCase(),
+      cb = this.cbUnit(name);
+    if (cb && (fb.properties.length || this.baseOf(name)))
+      throw new Unsupported(
+        `C++ block ${fb.name}: a C++ block has no properties and extends no block`,
+      );
+    if (cb) this.enter(cb);
     this.scope = this.fbScope(name, name, "fb");
     this.c.push(
       `void ${name}__body(plc::Ctx& ctx, void* self_) {`,
@@ -3991,6 +4086,7 @@ class Writer {
     }
     this.stmts(fb.body, "    ");
     this.c.push("fn_end:;", "}", "");
+    if (cb) this.enter(name);
     const base = this.baseOf(name),
       id = this.typeIds.get(name);
     this.writeInit(
@@ -4006,6 +4102,7 @@ class Writer {
         ...(id !== undefined ? [`    self.TYPE__ = ${id};`] : []),
       ],
     );
+    if (cb) this.enter(cb);
     for (const m of fb.methods) if (!m.isAbstract) this.writeMethod(name, m);
     for (const pr of fb.properties) this.writeProperty(name, pr);
   }
@@ -8440,6 +8537,425 @@ class Writer {
   }
 
   /** A C++ name for an IEC name: as written (upper case), `_x` as `st_X` (C++ reserves `_X`). */
+  // ------------------------------------------------------------------------------------- C++ blocks of libraries
+
+  /**
+   * Each library's C++ blocks as one C++ source (OpenPLC compiles a library's blocks as one translation unit, in file
+   * order: a block may call functions another defines). Its names are the STruC++ runtime's (strucpp::IECVar,
+   * IECStringVar, IEC_ANY: modbee_blocks.h) on the writer's plain data: a view of each block, structure and enumeration
+   * the blocks use, laid out as the writer's (checked against the layout the CPU's compiler made of the program:
+   * `MBL__TYPE__MEMBER` from the IDE's modbee_layout.h). Each block's variables are its names in its code, setup() runs
+   * at the first call of its body or of a method, then loop() at each call of its body; `TYPE__body` and each method
+   * `TYPE__M` have the writer's signatures, in the place of the empty ones of the unit CB_<LIBRARY>.
+   */
+  private writeCppBindings(): ModbeeOutput["cppBlocks"] {
+    const libs = new Map<string, string[]>();
+    for (const f of this.ast.functionBlocks) {
+      const n = f.name.toUpperCase(),
+        b = this.cppBlocks.get(n);
+      if (!b) continue;
+      if (!libs.has(b.library)) libs.set(b.library, []);
+      libs.get(b.library)!.push(n);
+    }
+    const out: ModbeeOutput["cppBlocks"] = [];
+    for (const [library, names] of libs) {
+      names.sort((a, b) => {
+        const x = this.cppBlocks.get(a)!.file,
+          y = this.cppBlocks.get(b)!.file;
+        return x < y ? -1 : x > y ? 1 : 0;
+      });
+      out.push({
+        library,
+        unit: this.cbUnit(names[0]!)!,
+        ...this.cppBinding(names),
+        entries: names.flatMap((n) => [
+          `${n}__body`,
+          ...this.fbs
+            .get(n)!
+            .methods.filter((m) => !m.isAbstract)
+            .map((m) => `${n}__${m.name.toUpperCase()}`),
+        ]),
+      });
+    }
+    return out;
+  }
+
+  /** A name of a C++ block's declaration as written there (the parser keeps it upper case; C++ is not). */
+  private writtenName(fb: string, upper: string): string {
+    const d = this.cppBlocks
+      .get(fb)
+      ?.declaration.replace(
+        /\(\*[\s\S]*?\*\)|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+        " ",
+      );
+    const m = d
+      ? new RegExp(`(?<![\\w])(${upper})(?=\\s*[,:])`, "i").exec(d)
+      : null;
+    return m ? m[1]! : upper;
+  }
+  private cppBinding(blocks: string[]): { source: string; types: string[] } {
+    const types: string[] = [],
+      viewed = new Set<string>(),
+      checks: string[] = [],
+      undefs = new Set<string>(),
+      usings: string[] = [],
+      laid: string[] = [];
+    const fail = (what: string) => {
+      throw new Unsupported(`C++ block: ${what}`);
+    };
+    const useEnum = (name: string): void => {
+      if (viewed.has(name)) return;
+      viewed.add(name);
+      const td = this.types.get(name);
+      if (td?.definition.kind !== "EnumDefinition") fail(`enumeration ${name}`);
+      const d = td!.definition as Extract<
+        TypeDeclaration["definition"],
+        { kind: "EnumDefinition" }
+      >;
+      const base =
+        ELEM[d.baseType?.name.toUpperCase() ?? "INT"]?.cpp ?? "int16_t";
+      let next = 0n;
+      const values = d.members.map((m) => {
+        const v = m.value ? this.constValue(m.value) : next;
+        if (v === undefined) fail(`enumeration value ${name}.${m.name}`);
+        next = v! + 1n;
+        undefs.add(m.name.toUpperCase());
+        undefs.add(m.name);
+        return `${m.name.toUpperCase()} = ${v}`;
+      });
+      types.push(
+        `enum class ${name} : ${base} { ${values.join(", ")} };`,
+        `using IEC_${name} = IEC_ENUM_Var<${name}>;`,
+      );
+      usings.push(`using ${name} = strucpp::${name};`);
+    };
+    // a member's type in a view: the STruC++ runtime's for it, of the same size and alignment as the writer's
+    const view = (t: T, where: string): string => {
+      switch (t.k) {
+        case "elem": {
+          const n = LEAF_NAME[t.name] ?? t.name;
+          return COMPAT_ELEM.has(n)
+            ? `strucpp::IEC_${n}`
+            : `strucpp::IECVar<${t.e.cpp}>`;
+        }
+        case "enum":
+          useEnum(t.name);
+          return `strucpp::IEC_ENUM_Var<strucpp::${t.name}>`;
+        case "string":
+          if (t.wide) fail(`${where}: WSTRING`);
+          return `strucpp::IECStringVar<${t.n}>`;
+        case "array": {
+          let s = view(t.of, where);
+          for (const d of [...t.dims].reverse())
+            s = `strucpp::Array1D<${s}, ${d.lo}, ${d.hi}>`;
+          return s;
+        }
+        case "struct":
+          useStruct(t.name);
+          return `strucpp::${t.name}`;
+        case "fb":
+          if (!this.cppBlocks.has(t.name))
+            fail(
+              `${where}: block ${t.name} (only C++ blocks are seen by C++ blocks)`,
+            );
+          useFb(t.name);
+          return `strucpp::${t.name}`;
+        case "ref":
+          return `${view(t.to, where)}*`;
+        default:
+          return fail(`${where}: ${t.k}`);
+      }
+    };
+    const check = (type: string, members: string[]) => {
+      laid.push(type);
+      checks.push(
+        `static_assert(sizeof(strucpp::${type}) == MBL__${type}, "${type}: its size is not the program's");`,
+        ...members.map(
+          (m) =>
+            `static_assert(offsetof(strucpp::${type}, ${m}) == MBL__${type}__${m}, "${type}.${m}: its place is not the program's");`,
+        ),
+      );
+    };
+    const useStruct = (name: string): void => {
+      if (viewed.has(name)) return;
+      viewed.add(name);
+      const td = this.types.get(name);
+      if (td?.definition.kind !== "StructDefinition")
+        return void fail(`type ${name}`);
+      const d = td.definition;
+      if (d.union || d.overlap || d.extends || this.relLayout(name))
+        fail(
+          `structure ${name} (a UNION, OVERLAP, EXTENDS or members at chosen places)`,
+        );
+      const lines: string[] = [],
+        members: string[] = [];
+      for (const f of d.fields) {
+        if (f.addressKind) fail(`${name}: a member at an address`);
+        const ft = this.resolve(f.type);
+        for (const n of f.names) {
+          const m = this.id(n);
+          lines.push(`    ${view(ft, `${name}.${n}`)} ${m};`);
+          members.push(m);
+          undefs.add(m);
+        }
+      }
+      types.push(`struct ${name} {`, ...lines, "};");
+      usings.push(`using ${name} = strucpp::${name};`);
+      check(name, members);
+    };
+    // a block: its members as the writer's (writeFbStruct), the hidden ones as they are
+    const own = new Map<
+      string,
+      { names: { declared: string; m: string; t: T; dir: string }[] }
+    >();
+    const useFb = (name: string): void => {
+      if (viewed.has(name)) return;
+      viewed.add(name);
+      const fb = this.fbs.get(name)!;
+      const lines: string[] = [],
+        members: string[] = [],
+        names: { declared: string; m: string; t: T; dir: string }[] = [];
+      if (this.typeIds.has(name)) lines.push("    uint16_t TYPE__;");
+      for (const b of fb.varBlocks) {
+        if (
+          !["VAR_INPUT", "VAR_OUTPUT", "VAR", "VAR_STAT", "VAR_INST"].includes(
+            b.blockType,
+          )
+        )
+          continue;
+        for (const d of b.declarations) {
+          const t = this.resolve(d.type);
+          for (const n of d.names) {
+            if (d.address) fail(`${name}.${n}: a variable at an address`);
+            const m = this.id(n);
+            lines.push(
+              t.k === "any" || t.k === "open"
+                ? `    ${this.rawView(t, view, `${name}.${n}`)} ${m};`
+                : `    ${view(t, `${name}.${n}`)} ${m};`,
+            );
+            members.push(m);
+            undefs.add(m);
+            names.push({
+              declared: this.writtenName(name, n.toUpperCase()),
+              m,
+              t,
+              dir: b.blockType,
+            });
+          }
+        }
+      }
+      for (const v of this.varsOf(fb.varBlocks, ["VAR_IN_OUT"])) {
+        const m = this.id(v.name),
+          declared = this.writtenName(name, v.name);
+        lines.push(
+          v.t.k === "open"
+            ? `    ${this.rawView(v.t, view, `${name}.${v.name}`)} ${m};`
+            : `    ${view(v.t, `${name}.${v.name}`)}* ${m};`,
+        );
+        members.push(m);
+        undefs.add(m);
+        names.push({ declared, m, t: v.t, dir: "VAR_IN_OUT" });
+      }
+      if (this.edges(fb.varBlocks).length)
+        fail(`${name}: R_EDGE or F_EDGE inputs`);
+      if (this.taskedTypes.has(name)) lines.push("    uint8_t TASKED__;");
+      lines.push("    uint8_t SETUP__;");
+      members.push("SETUP__");
+      types.push(`struct ${name} {`, ...lines, "};");
+      usings.push(`using ${name} = strucpp::${name};`);
+      own.set(name, { names });
+      check(name, members);
+    };
+    for (const b of blocks) useFb(b);
+
+    const code: string[] = [];
+    for (const name of blocks) {
+      const fb = this.fbs.get(name)!,
+        src = this.cppBlocks.get(name)!,
+        id = name.toLowerCase(),
+        vars = own.get(name)!.names;
+      this.at = fb.sourceSpan;
+      // the ANY and ARRAY[*] members: as the STruC++ runtime's IEC_ANY and ArrayView1D, made at each call
+      const views = vars.filter((v) => v.t.k === "any" || v.t.k === "open");
+      const viewType = (v: { t: T; declared: string }) =>
+        v.t.k === "any"
+          ? "strucpp::IEC_ANY"
+          : `strucpp::ArrayView1D<${this.openElem(v.t, view, `${name}.${v.declared}`)}>`;
+      const viewOf = (v: { t: T; m: string }, from: string) =>
+        v.t.k === "any"
+          ? `modbee_blocks::any(${from})`
+          : `strucpp::ArrayView1D<${this.openElem(v.t, view, "")}>(reinterpret_cast<${this.openElem(v.t, view, "")}*>(${from}.p), ${from}.b[0], ${from}.b[1])`;
+      code.push(
+        `// ---------------------------------------------------------------- ${fb.name}`,
+        `struct ${id}_views {${views.map((v) => ` ${viewType(v)} ${v.m};`).join("")} };`,
+        `static void ${id}_setup(strucpp::${name}* self_, ${id}_views* v_);`,
+        `static void ${id}_loop(strucpp::${name}* self_, ${id}_views* v_);`,
+      );
+      let text = src.code
+        .replace(
+          /\bvoid\s+setup\s*\(\s*(?:void)?\s*\)/g,
+          `static void ${id}_setup(strucpp::${name}* self_, ${id}_views* v_)`,
+        )
+        .replace(
+          /\bvoid\s+loop\s*\(\s*(?:void)?\s*\)/g,
+          `static void ${id}_loop(strucpp::${name}* self_, ${id}_views* v_)`,
+        );
+      const wrappers: string[] = [];
+      const enter = `    auto* s = static_cast<strucpp::${name}*>(self_);\n    ${id}_views v{${views.map((v) => viewOf(v, `s->${v.m}`)).join(", ")}};\n    if (!s->SETUP__) { ${id}_setup(s, &v); s->SETUP__ = 1; }`;
+      for (const m of fb.methods) {
+        if (m.isAbstract) continue;
+        const M = m.name.toUpperCase(),
+          fn = `${id}__${M.toLowerCase()}`,
+          ret = this.methodRet(m),
+          params = this.paramsOf(m.varBlocks);
+        const declared = (p: string) => this.writtenName(name, p);
+        for (const p of params)
+          if (vars.some((v) => v.m === p.name))
+            fail(
+              `${fb.name}.${m.name}: parameter ${declared(p.name)} has the name of a variable of the block`,
+            );
+        const result = !ret
+          ? "void"
+          : ret.k === "enum"
+            ? (useEnum(ret.name), `strucpp::${ret.name}`)
+            : view(ret, `${fb.name}.${m.name}`);
+        const ps = params.map((p) => {
+          const cpp =
+            p.t.k === "any"
+              ? "strucpp::IEC_ANY"
+              : p.t.k === "open"
+                ? `strucpp::ArrayView1D<${this.openElem(p.t, view, `${fb.name}.${m.name}`)}>`
+                : view(p.t, `${fb.name}.${m.name}.${p.name}`);
+          return { ...p, cpp, name: declared(p.name), id: this.id(p.name) };
+        });
+        const found = new RegExp(
+          `^[ \\t]*(?:[\\w:<>,]+[ \\t]+)+${m.name}\\s*\\(\\s*(?:void)?\\s*\\)\\s*\\{`,
+          "im",
+        ).exec(text);
+        if (!found)
+          fail(
+            `${fb.name}.${m.name} has no C++ definition (${m.name}() { ... })`,
+          );
+        const head = `static ${result} ${fn}(strucpp::${name}* self_, ${id}_views* v_${ps.map((p) => `, ${p.cpp}${p.t.k === "open" ? "*" : "&"} ${p.name}`).join("")})`;
+        code.push(`${head};`);
+        text = `${text.slice(0, found!.index)}${head} { (void)self_; (void)v_;${"\n".repeat((found![0].match(/\n/g) ?? []).length)}${text.slice(found!.index + found![0].length)}`;
+        // the writer's parameters as the code's: copies of inputs, the caller's outputs and in-outs in place
+        const bind = ps.map((p) => {
+          const n = p.id;
+          if (p.t.k === "any")
+            return `    strucpp::IEC_ANY a_${n} = modbee_blocks::any(${n});`;
+          if (p.t.k === "open")
+            return `    ${p.cpp} a_${n}(reinterpret_cast<${this.openElem(p.t, view, "")}*>(${n}.p), ${n}.b[0], ${n}.b[1]);`;
+          if (p.dir === "in") {
+            if (p.t.k === "string") return `    ${p.cpp} a_${n}(${n}__IN);`;
+            if (p.t.k === "struct" || p.t.k === "array" || p.t.k === "fb")
+              return `    ${p.cpp} a_${n}; std::memcpy(static_cast<void*>(&a_${n}), &${n}__IN, sizeof a_${n});`;
+            if (p.t.k === "enum")
+              return `    ${p.cpp} a_${n}(static_cast<strucpp::${p.t.name}>(${n}));`;
+            if (p.t.k === "elem" && p.t.name === "BOOL")
+              return `    ${p.cpp} a_${n}(${n} != 0);`;
+            if (p.t.k === "ref")
+              return `    ${p.cpp} a_${n}(reinterpret_cast<${p.cpp}>(${n}));`;
+            return `    ${p.cpp} a_${n}(${n});`;
+          }
+          if (p.t.k === "string")
+            return `    auto& a_${n} = *reinterpret_cast<${p.cpp}*>(&${n}[0]);`;
+          return `    auto& a_${n} = *reinterpret_cast<${p.cpp}*>(&${n});`;
+        });
+        const call = `${fn}(s, &v${ps.map((p) => `, ${p.t.k === "open" ? "&" : ""}a_${p.id}`).join("")})`;
+        const sig = this.methodSignature(name, m);
+        let body: string;
+        if (!ret) body = `    ${call};`;
+        else if (this.aggregate(ret))
+          body = `    const auto r_ = ${call};\n    std::memcpy(&${this.id(M)}__result, &r_, sizeof ${this.id(M)}__result);\n    return ${this.id(M)}__result;`;
+        else body = `    return (${this.cppOf(ret)})(${call});`;
+        wrappers.push(
+          `${sig} {\n    (void)ctx;\n${enter}\n${bind.join("\n")}${bind.length ? "\n" : ""}${body}\n}`,
+        );
+      }
+      const defines = vars.map((v) =>
+        v.t.k === "any"
+          ? `#define ${v.declared} (v_->${v.m})`
+          : v.t.k === "open"
+            ? `#define ${v.declared} (&v_->${v.m})`
+            : v.dir === "VAR_IN_OUT"
+              ? `#define ${v.declared} (*self_->${v.m})`
+              : `#define ${v.declared} (self_->${v.m})`,
+      );
+      code.push(
+        ...defines,
+        `#line ${src.codeLine} "${src.file}"`,
+        text,
+        `#line 1 "${fb.name} (binding)"`,
+        ...vars.map((v) => `#undef ${v.declared}`),
+        `void ${name}__body(plc::Ctx& ctx, void* self_) {\n    (void)ctx;\n${enter}\n    ${id}_loop(s, &v);\n}`,
+        ...wrappers,
+        "",
+      );
+    }
+    // a method's STRING, structure or array result: its type as the program's (methodSignature)
+    const results: string[] = [];
+    for (const name of blocks)
+      for (const m of this.fbs.get(name)!.methods) {
+        const r = this.methodRet(m);
+        if (r && this.aggregate(r))
+          results.push(
+            `typedef ${this.decl(r, `${name}__${m.name.toUpperCase()}__R`)};`,
+          );
+      }
+    const source = [
+      "// Generated by STruC++ (target modbee): the C++ blocks of a library. Do not edit.",
+      "#include <cstddef>",
+      "#include <cstdint>",
+      "#include <cstring>",
+      "#include <new>",
+      "#ifdef ARDUINO",
+      "#include <Arduino.h>",
+      "#endif",
+      '#include "modbee_plc.h"',
+      '#include "modbee_blocks.h"',
+      '#include "modbee_layout.h"',
+      ...CPP_BLOCK_MACROS.map((m) => `#undef ${m}`),
+      ...[...undefs].sort().map((m) => `#undef ${m}`),
+      "",
+      "namespace strucpp {",
+      ...types,
+      "}  // namespace strucpp",
+      "",
+      ...usings,
+      ...Object.entries(ELEM)
+        .filter(([n]) => COMPAT_ELEM.has(n))
+        .map(([n, e]) => `typedef ${e.cpp} IEC_${n};`),
+      ...results,
+      ...checks,
+      "",
+      ...code,
+    ].join("\n");
+    return { source: source + "\n", types: laid };
+  }
+  /** An ANY or ARRAY[*] member as the writer's (plc::Any, plc::Open), with the view's element type (the same layout). */
+  private rawView(
+    t: T,
+    view: (t: T, where: string) => string,
+    where: string,
+  ): string {
+    return t.k === "open"
+      ? `plc::Open<${this.openElem(t, view, where)}, 1>`
+      : "plc::Any";
+  }
+  /** The element of an ARRAY[*] (one dimension) as a view. */
+  private openElem(
+    t: T,
+    view: (t: T, where: string) => string,
+    where: string,
+  ): string {
+    if (t.k !== "open" || t.dims !== 1)
+      throw new Unsupported(
+        `C++ block: ${where}: an ARRAY[*] of more than one dimension`,
+      );
+    return view(t.of, where);
+  }
+
   private id(name: string): string {
     return /^_[A-Za-z]/.test(name)
       ? `st${name.toUpperCase()}`

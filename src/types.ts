@@ -9,6 +9,19 @@
 /**
  * Compilation options for the STruC++ compiler.
  */
+/** A library's C++ blocks (CompileOptions.modbeeCppBlocks). */
+export interface ModbeeCppLibrary {
+  library: string;
+  /** each block's code, its first line in `file`, and its declaration as written (the case of its names) */
+  blocks: {
+    name: string;
+    code: string;
+    codeLine: number;
+    file: string;
+    declaration: string;
+  }[];
+}
+
 export interface CompileOptions {
   /** Enable debug mode with additional output */
   debug: boolean;
@@ -119,6 +132,14 @@ export interface CompileOptions {
    * when the C++ is compiled: a static_assert).
    */
   modbeeLimits?: { minIntervalUs?: number; dataBytes?: number };
+
+  /**
+   * The C++ blocks of libraries (target `modbee`): a library's FUNCTION_BLOCKs whose bodies and methods are C++ (an
+   * OpenPLC library's .cpp blocks), with their code (after the declaration, `codeLine` its first line in `file`). Their
+   * bodies and methods go to a unit `CB_<LIBRARY>` of empty ones (the simulator's), and the writer gives each library's
+   * C++ binding (ModbeeOutput.cppBlocks), which a controller's build compiles in their place.
+   */
+  modbeeCppBlocks?: ModbeeCppLibrary[];
 
   /**
    * Compile instance paths (`inst.Prog.Var`) and globals used by POUs marked `{attribute 'instance_paths'}` as calls

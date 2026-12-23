@@ -104,7 +104,8 @@ inline int64_t f2i(double f, bool round) {
     if (f != f) return 0;
     if (f >= 9223372036854775808.0) return INT64_MAX;
     if (f <= -9223372036854775808.0) return INT64_MIN;
-    return static_cast<int64_t>(round ? __builtin_roundeven(f) : __builtin_trunc(f));
+    // rint: the nearest, ties to even in the rounding mode nothing changes (the S3's C library has no roundeven)
+    return static_cast<int64_t>(round ? __builtin_rint(f) : __builtin_trunc(f));
 }
 inline uint64_t f2u(double f, bool round) {
     const bool c = f >= 9223372036854775808.0;
