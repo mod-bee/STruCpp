@@ -871,6 +871,8 @@ export interface ModbeeOutput {
   /** The function blocks of the layout table whose instances carry a type number (TYPE__): those that take part in
    *  inheritance or implement an interface. */
   typed: string[];
+  /** The type number of each of them, which its instances hold: where another one changes it, they are to have theirs. */
+  typeNumbers: Record<string, number>;
   /** `plc_link` and `plc_vt` as C++, for a build that links every unit at once (the harness, the simulator). */
   linkSource: string;
   /** Every elementary or STRING variable the IDE shows: its path as ModBee names it and its place in the image. */
@@ -900,9 +902,9 @@ export interface ModbeeOutput {
     entries: string[];
   }[];
   /** The memory of __NEW: its bytes in the image (Image::HEAP__), and the blocks and types of the program that are made
-   *  in it, each with its type number (TYPE__) when it has one. Data there are not in the layout: an online change that
-   *  moves the data, or one that lays out such a type otherwise, is not possible. */
-  dynamic?: { bytes: number; types: { name: string; typeNo?: number }[] };
+   *  in it. What is there is not in the layout: an online change that moves the data, or one that lays out such a type
+   *  otherwise, is not possible. */
+  dynamic?: { bytes: number; types: string[] };
   /** What the writer refuses ("modbee writer: ...": what it cannot write yet), where it was writing then. */
   errors: { message: string; line: number; file?: string }[];
   /** The rules the program breaks (rules.ts), each where it is broken: nothing is written then. */
@@ -1878,6 +1880,7 @@ class Writer {
         sites: [],
         layoutNames: [],
         typed: [],
+        typeNumbers: {},
         units: [],
         link: [],
         vt: [],
@@ -2042,6 +2045,9 @@ class Writer {
       typed: [...this.typeIds.keys()].filter((n) =>
         this.layoutNames.includes(n),
       ),
+      typeNumbers: Object.fromEntries(
+        [...this.typeIds].filter(([n]) => this.layoutNames.includes(n)),
+      ),
       warnings: this.warnings,
       recursion,
       stack: this.stackUse,
@@ -2049,10 +2055,7 @@ class Writer {
       ...(this.dynamic && {
         dynamic: {
           bytes: this.dynamicBytes(),
-          types: [...this.dynamic.values()].map((name) => {
-            const typeNo = this.typeIds.get(name);
-            return { name, ...(typeNo !== undefined && { typeNo }) };
-          }),
+          types: [...this.dynamic.values()],
         },
       }),
       units: [...this.units].map(([name, lines]) => ({

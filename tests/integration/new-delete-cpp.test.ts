@@ -278,11 +278,8 @@ END_PROGRAM`;
       `${LOGGED}\n{attribute 'enable_dynamic_creation'} TYPE S : STRUCT n : INT; END_STRUCT END_TYPE\nPROGRAM Main VAR p : POINTER TO Bas; END_VAR p := __NEW(Der); END_PROGRAM`,
       "modbee",
     );
-    expect(r.modbee!.dynamic!.types).toEqual([
-      { name: "BAS", typeNo: 1 },
-      { name: "DER", typeNo: 2 },
-      { name: "S" },
-    ]);
+    expect(r.modbee!.dynamic!.types).toEqual(["BAS", "DER", "S"]);
+    expect(r.modbee!.typeNumbers).toEqual({ BAS: 1, DER: 2 });
   });
 
   it("joins free places and survives a program that writes past its own", () => {
