@@ -4594,6 +4594,7 @@ class Writer {
 
   /** A variable's initial value, or its type's (a block's own init, a structure's members' defaults). */
   private initVar(ind: string, p: Place, d: VarDeclaration): void {
+    if (d.sourceSpan?.startLine) this.at = d.sourceSpan;
     const t = p.t;
     if (t.k === "fb" && p.k === "lv" && d.initArguments?.length) {
       this.newInstance(ind, p.cpp, t.name, d.initArguments);

@@ -423,6 +423,12 @@ export class TypeChecker {
       }
     });
 
+    // Global variables, of the unit and of a configuration
+    const { globalScope } = this.symbolTables;
+    this.checkVarBlocks(ast.globalVarBlocks, globalScope);
+    for (const c of ast.configurations)
+      this.checkVarBlocks(c.varBlocks, globalScope);
+
     // Walk all programs
     for (const prog of ast.programs) {
       const scope = this.symbolTables.getProgramScope(prog.name);

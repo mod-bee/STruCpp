@@ -20,6 +20,7 @@ import type {
   EnumType,
   Expression,
   FunctionBlockDeclaration,
+  RefExpression,
   FunctionCallExpression,
   MethodCallExpression,
   LiteralExpression,
@@ -989,7 +990,12 @@ export class SemanticAnalyzer {
                 name: method.name,
                 kind: "variable",
                 type: retType,
-                declaration: undefined as unknown as VarDeclaration,
+                declaration: {
+                  kind: "VarDeclaration",
+                  sourceSpan: method.sourceSpan,
+                  names: [method.name],
+                  type: method.returnType,
+                },
                 isInput: false,
                 isOutput: false,
                 isInOut: false,
@@ -2910,8 +2916,21 @@ export class SemanticAnalyzer {
     externalVariables: ReadonlySet<string>,
     folding: ReadonlySet<string>,
   ): void {
+    // what these name is the variable itself, not its value
+    const named = new Set<ASTNode>();
     walkAST(root, (node) => {
-      if (node.kind !== "VariableExpression") return;
+      if (node.kind === "RefExpression")
+        named.add((node as RefExpression).operand);
+      if (
+        node.kind === "FunctionCallExpression" &&
+        /^(ADR|BITADR|X?SIZEOF|(LOWER|UPPER)_BOUND)$/i.test(
+          (node as FunctionCallExpression).functionName,
+        )
+      ) {
+        const first = (node as FunctionCallExpression).arguments[0];
+        if (first) named.add(first.value);
+      }
+      if (node.kind !== "VariableExpression" || named.has(node)) return;
       const ref = node as VariableExpression;
       const upper = ref.name.toUpperCase();
       const plain =

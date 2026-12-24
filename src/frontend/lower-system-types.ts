@@ -3,7 +3,9 @@
  * `__SYSTEM.ExceptionCode` (CODESYS and TwinCAT "__TRY, __CATCH, __FINALLY,
  * __ENDTRY"): the enumerated type of what `__CATCH(exc)` gives. A program that
  * names it gets it as a type of its own, `ExceptionCode`, and the names with
- * `__SYSTEM.` before them become that type's.
+ * `__SYSTEM.` before them become that type's. `__SYSTEM.TYPE_CLASS`, an
+ * enumeration over DWORD whose members the outputs know, is a DWORD as the type
+ * of a variable.
  */
 import type {
   CompilationUnit,
@@ -71,7 +73,7 @@ const CODES: Record<string, number> = {
   UNKNOWN: 0xffffffff,
 };
 
-export function lowerExceptionCode(unit: CompilationUnit): CompileError[] {
+export function lowerSystemTypes(unit: CompilationUnit): CompileError[] {
   const errors: CompileError[] = [];
   let used = false;
   const seen = new Set<object>();
@@ -81,8 +83,11 @@ export function lowerExceptionCode(unit: CompilationUnit): CompileError[] {
     seen.add(n);
     for (const [k, v] of Object.entries(n)) {
       if (typeof v === "string") {
-        if (k === "value" || k === "rawValue" || v.toUpperCase() !== QUALIFIED)
-          continue;
+        if (k === "value" || k === "rawValue") continue;
+        const type = v.toUpperCase();
+        if (type === "__SYSTEM.TYPE_CLASS")
+          (n as Record<string, unknown>)[k] = "DWORD";
+        if (type !== QUALIFIED) continue;
         (n as Record<string, unknown>)[k] = NAME;
         used = true;
       } else if (typeof v === "object" && v !== null) rename(v as object);
