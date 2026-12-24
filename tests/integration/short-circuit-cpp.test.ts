@@ -84,6 +84,22 @@ i := 0; WHILE i <= 3 AND_THEN a[i] < 3 DO i := i + 1; END_WHILE;`,
     ).toEqual([0, 1, 1, 1, 2]);
   });
 
+  it("take the bits of a BYTE or a WORD, also as what is written", () => {
+    expect(
+      runIn(
+        w,
+        `TYPE S : STRUCT w : WORD; b : ARRAY[0..1] OF BYTE; END_STRUCT END_TYPE
+PROGRAM Main VAR x : BYTE := 16#05; s1 : S; p : POINTER TO WORD; a, b, c, d, e : INT; END_VAR
+IF x.0 AND_THEN x.2 THEN a := 1; END_IF
+IF x.1 OR_ELSE x.%X2 THEN b := 1; END_IF
+s1.w.3 := x.0 AND_THEN NOT x.1; c := WORD_TO_INT(s1.w);
+s1.b[1].7 := x.1 OR_ELSE x.0; d := BYTE_TO_INT(s1.b[1]);
+IF p <> 0 AND_THEN p^.0 THEN e := 1; END_IF END_PROGRAM`,
+        ["a", "b", "c", "d", "e"],
+      ),
+    ).toEqual([1, 1, 8, 128, 0]);
+  });
+
   it("bind as AND and OR do, and chain from left to right", () => {
     expect(
       runIn(
@@ -133,6 +149,20 @@ describe("AND_THEN and OR_ELSE: what is refused", () => {
       "operator OR_ELSE needs BOOL on both sides, not WORD: OR takes bit strings",
     ]);
   });
+  // CODESYS's BIT, packed into bytes, is no type here: the declaration says so, and only it
+  it.each(WRITERS)("BIT is refused where it is declared (%s)", (w) => {
+    const e = errorsOf(
+      `TYPE S : STRUCT p : BIT; END_STRUCT END_TYPE
+PROGRAM Main VAR s1 : S; t : BOOL; END_VAR t := s1.p AND_THEN t; END_PROGRAM`,
+      w,
+    );
+    expect(new Set(e)).toEqual(
+      new Set([
+        "Undefined type 'BIT' in STRUCT 'S': CODESYS's BIT, one bit of a byte, is not supported; use BOOL, or the bits of a BYTE (b.0)",
+      ]),
+    );
+  });
+
   it.each(WRITERS)("are keywords, as in CODESYS (%s)", (w) => {
     expect(
       errorsOf(main("AND_THEN : BOOL;", "AND_THEN := TRUE;"), w).length,

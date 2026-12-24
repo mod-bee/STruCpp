@@ -42,6 +42,7 @@ import { isQualifiedOnly } from "../frontend/attributes.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
 import { Scope, SymbolTables, libraryBlockMember } from "./symbol-table.js";
 import type {
+  AnySymbol,
   FunctionBlockSymbol,
   FunctionSymbol,
   VariableSymbol,
@@ -110,7 +111,7 @@ import { checkFbLifecycleRules } from "./fb-lifecycle.js";
 import { checkStructLayouts } from "./struct-layout.js";
 import { checkPartlyLocated } from "./partly-located.js";
 
-import { checkDeclarationNames } from "./declaration-names.js";
+import { checkDeclarationNames, isIecKeyword } from "./declaration-names.js";
 import { bindOwnPropertyAccess } from "./own-property-access.js";
 
 // =============================================================================
@@ -1126,6 +1127,7 @@ export class SemanticAnalyzer {
             ) {
               this.symbolTables.globalScope.remove(name);
             }
+            if (this.globalNameTaken(name, decl, ast)) continue;
             if (block.isConstant) {
               this.symbolTables.globalScope.define({
                 name,
@@ -1161,6 +1163,54 @@ export class SemanticAnalyzer {
         }
       }
     }
+  }
+
+  /**
+   * A global variable named like another global, a data type or a POU, which
+   * share the global name space (IEC 61131-3 6.9.1): an error with both places.
+   */
+  private globalNameTaken(
+    name: string,
+    decl: VarDeclaration,
+    ast: CompilationUnit,
+  ): boolean {
+    const other = this.symbolTables.globalScope.lookupLocal(name);
+    if (!other) return false;
+    // (an interface is registered as a type without its declaration)
+    const iface = ast.interfaces.find(
+      (x) => x.name.toUpperCase() === name.toUpperCase(),
+    );
+    const what: Partial<Record<AnySymbol["kind"], string>> = {
+      variable: "a global variable",
+      constant: "a global constant",
+      type: "a data type",
+      function: "a function",
+      functionBlock: "a function block",
+      program: "a program",
+    };
+    const at = iface
+      ? iface.sourceSpan
+      : "declaration" in other
+        ? (other.declaration as ASTNode | undefined)?.sourceSpan
+        : undefined;
+    const i = decl.names.indexOf(name);
+    const written = decl.declaredNames?.[i] ?? name;
+    const place = !at?.startLine
+      ? ""
+      : at.file
+        ? ` (${at.file}:${at.startLine})`
+        : ` (line ${at.startLine})`;
+    this.addError(
+      // the name of an elementary type
+      isIecKeyword(name)
+        ? `'${written}' is a keyword and cannot be used as a variable name (IEC 61131-3 6.1.3, Table 10)`
+        : `The global variable '${written}' has the name of ${iface ? "an interface" : (what[other.kind] ?? "another global name")}${place}: ` +
+            `one name stands for one thing in the global name space (IEC 61131-3 6.9.1); rename one of them`,
+      decl.sourceSpan.startLine,
+      decl.sourceSpan.startCol,
+      decl.sourceSpan.file,
+    );
+    return true;
   }
 
   /**
@@ -6339,6 +6389,7 @@ export class SemanticAnalyzer {
     expr: {
       name: string;
       fieldAccess: string[];
+      accessChain?: AccessStep[];
       sourceSpan: { startLine: number; startCol: number; file?: string };
     },
     varTypeMap: Map<string, string>,
@@ -6360,8 +6411,27 @@ export class SemanticAnalyzer {
       let typeName = varTypeMap.get(expr.name.toUpperCase());
       if (!typeName) return;
 
-      // If the variable has subscripts (array indexing), resolve to the element type
-      if (i === 0 && hasSubscripts) {
+      // The path as written, its subscripts in their places (`s.b[1].7`)
+      if (expr.accessChain?.length) {
+        let fields = 0,
+          type: string | undefined = typeName;
+        for (const [k, step] of expr.accessChain.entries()) {
+          if (step.kind === "field") {
+            if (fields++ === i) break;
+            type =
+              parsePartialAccess(step.name)?.resultType ??
+              resolveFieldType(type, step.name, ast);
+          } else if (step.kind === "subscript") {
+            const element = resolveArrayElementType(type, ast);
+            // `m[i][j]` of a two-dimensional array is `m[i, j]`
+            if (element || expr.accessChain[k - 1]?.kind !== "subscript")
+              type = element;
+          }
+          if (!type) return;
+        }
+        typeName = type;
+      } else if (i === 0 && hasSubscripts) {
+        // If the variable has subscripts (array indexing), resolve to the element type
         const elemType = resolveArrayElementType(typeName, ast);
         if (elemType) {
           typeName = elemType;
@@ -6371,7 +6441,7 @@ export class SemanticAnalyzer {
       }
 
       // Walk intermediate fields to resolve the type
-      for (let j = 0; j < i; j++) {
+      for (let j = 0; j < i && !expr.accessChain?.length; j++) {
         const intermediateField = expr.fieldAccess[j]!;
         // An earlier partial access: a part of it is taken of its type
         // (`d.%W1.%B1`, CODESYS "Partial variable access").
@@ -6622,7 +6692,10 @@ export class SemanticAnalyzer {
 
     if (!this.isKnownType(nameToCheck)) {
       this.addError(
-        `Undefined type '${nameToCheck}'${context ? " in " + context : ""}`,
+        `Undefined type '${nameToCheck}'${context ? " in " + context : ""}` +
+          (nameToCheck.toUpperCase() === "BIT"
+            ? ": CODESYS's BIT, one bit of a byte, is not supported; use BOOL, or the bits of a BYTE (b.0)"
+            : ""),
         typeRef.sourceSpan.startLine,
         typeRef.sourceSpan.startCol,
         typeRef.sourceSpan.file,

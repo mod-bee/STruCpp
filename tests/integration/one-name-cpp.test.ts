@@ -49,6 +49,34 @@ describe("one name, one declaration", () => {
     }
   });
 
+  it.each([
+    ...KINDS,
+    ["a global variable", "VAR_GLOBAL PUMP : BOOL; END_VAR"],
+    ["a global constant", "VAR_GLOBAL CONSTANT PUMP : BOOL := TRUE; END_VAR"],
+  ])("a global variable and %s", (what, x) => {
+    const g = "VAR_GLOBAL Pump : INT; END_VAR";
+    for (const w of WRITERS) {
+      const one = build(`${x}\n${g}\n${MAIN}`, w).errors;
+      expect(one).toHaveLength(1);
+      expect(one[0]!.line).toBe(2);
+      expect(one[0]!.message).toMatch(
+        new RegExp(
+          `^The global variable 'Pump' has the name of ${what} \\(main\\.st:1\\): `,
+        ),
+      );
+      const files = [
+        { name: "g.st", text: `\n${g}` },
+        { name: "x.st", text: x },
+        { name: "main.st", text: MAIN },
+      ];
+      const two = build(files, w).errors;
+      expect(two).toHaveLength(1);
+      const said = `${two[0]!.file}:${two[0]!.line} ${two[0]!.message}`;
+      expect(said).toContain("g.st:2");
+      expect(said).toContain("x.st:1");
+    }
+  });
+
   it("two interfaces of one name", () => {
     const i = "INTERFACE Pump METHOD M END_METHOD END_INTERFACE";
     for (const w of WRITERS)

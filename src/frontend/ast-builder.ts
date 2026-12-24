@@ -1721,7 +1721,10 @@ export class ASTBuilder {
       isReference: true,
       referenceKind: "pointer_to",
     };
-    if (arrayDimensions.length > 0) {
+    if (arrayDimensions.length < dimNodes.length) {
+      // A bound without a constant value: reported by checkArrayBounds.
+      result.name = `__INLINE_ARRAY_${elementTypeName}`;
+    } else {
       result.arrayDimensions = arrayDimensions;
       result.elementTypeName = elementTypeName;
       if (elementMaxLength !== undefined) {

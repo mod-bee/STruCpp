@@ -81,6 +81,9 @@ describe.each(WRITERS)("array bounds that are not constant (%s)", (w) => {
     for (const src of [
       `${N}PROGRAM Main VAR x : INT; a : ARRAY[${b}] OF INT; END_VAR END_PROGRAM`,
       `${N}TYPE A : ARRAY[${b}] OF INT; END_TYPE PROGRAM Main VAR x : INT; END_VAR END_PROGRAM`,
+      `${N}PROGRAM Main VAR x : INT; a : POINTER TO ARRAY[${b}] OF INT; END_VAR END_PROGRAM`,
+      `${N}TYPE A : POINTER TO ARRAY[${b}] OF INT; END_TYPE PROGRAM Main VAR x : INT; END_VAR END_PROGRAM`,
+      `${N}TYPE A : POINTER TO ARRAY[0..1, ${b}] OF INT; END_TYPE PROGRAM Main VAR x : INT; END_VAR END_PROGRAM`,
       `${N}INTERFACE I METHOD M VAR_IN_OUT a : ARRAY[${b}] OF INT; END_VAR END_METHOD END_INTERFACE PROGRAM Main VAR x : INT; END_VAR END_PROGRAM`,
     ])
       expect(errorsOf(src, w), src).toContain(BOUND);
