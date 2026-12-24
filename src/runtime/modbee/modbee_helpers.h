@@ -6,6 +6,10 @@
 #include <stdint.h>
 #include "modbee_str.h"
 
+// The memory of __NEW: places one after the other, each a head of 8 bytes, then its data. Zeroed it is one free place.
+void* plc_m_new(uint8_t* pool, uint32_t size, int64_t count, uint32_t each, uint32_t no);   // zeroed; null: no room
+uint32_t plc_m_drop(uint8_t* pool, uint32_t size, void* at, uint32_t* bytes);                // its number, once; 0: none
+void plc_m_free(void* at);
 char* plc_str_assign_s(char* d, uint32_t cap, const char* s);
 uint16_t* plc_str_assign_w(uint16_t* d, uint32_t cap, const uint16_t* s);
 char* plc_str_concat_s(char* d, uint32_t cap, const char* a, const char* b);

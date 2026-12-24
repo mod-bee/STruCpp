@@ -33,13 +33,16 @@ import type {
   RefExpression,
   AssignmentStatement,
   RefAssignStatement,
+  NewExpression,
   Statement,
   VarBlock,
   MethodDeclaration,
   VarDeclaration,
   TypeReference,
   TypeDefinition,
+  ASTNode,
 } from "../frontend/ast.js";
+import { hasAttribute } from "../frontend/ast.js";
 import type {
   AnySymbol,
   FunctionBlockSymbol,
@@ -342,6 +345,8 @@ export interface AnalyzerRules {
   iecIdentifiers?: boolean;
   /** The sizes of a flat located-variable image (CompileOptions.locatedAreas). */
   locatedAreas?: { I: number; Q: number; M: number };
+  /** The sources that are libraries' (CompileOptions.librarySources). */
+  librarySources?: ReadonlySet<string>;
 }
 
 /**
@@ -422,6 +427,8 @@ export class TypeChecker {
         }
       }
     });
+
+    this.checkNewPlaces(ast);
 
     // Global variables, of the unit and of a configuration
     const { globalScope } = this.symbolTables;
@@ -3094,6 +3101,130 @@ export class TypeChecker {
     return resolveAccessType(base, expr, this.accessLookup);
   }
 
+  /** __NEW is the right side of an assignment and nothing else (CODESYS "Operator: __NEW"). */
+  private checkNewPlaces(ast: CompilationUnit): void {
+    const assigned = new Set<ASTNode>();
+    walkAST(ast, (node) => {
+      if (node.kind === "AssignmentStatement")
+        assigned.add((node as AssignmentStatement).value);
+      if (node.kind === "NewExpression" && !assigned.has(node))
+        this.addError(
+          "__NEW stands only on the right side of an assignment (p := __NEW(T);)",
+          node.sourceSpan.startLine,
+          node.sourceSpan.startCol,
+          node.sourceSpan.file,
+        );
+    });
+  }
+
+  /** What the pointer given to __DELETE, or the one __NEW is assigned to, points to; an error when it is none. */
+  private dynamicTarget(
+    operator: string,
+    pointer: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    const type = this.accessedTypeOf(pointer, scope);
+    const stored = type && this.storedType(type);
+    // (a REF_TO refers to a declared variable, IEC 61131-3 Ed.3 6.4.4.10.2)
+    if (stored && referenceLevels(stored)[0] === "pointer_to")
+      return dereferenced(stored);
+    if (stored || pointer.kind !== "VariableExpression")
+      this.addError(
+        operator === "__NEW"
+          ? "__NEW gives a pointer: the variable it is assigned to is a POINTER TO"
+          : "__DELETE takes a pointer that __NEW gave",
+        pointer.sourceSpan.startLine,
+        pointer.sourceSpan.startCol,
+        pointer.sourceSpan.file,
+      );
+    return undefined;
+  }
+
+  /**
+   * `p := __NEW(T)` and `p := __NEW(T, n)` (CODESYS "Operator: __NEW"): T is an elementary type, a function block or a
+   * type of the user; those of the program say with {attribute 'enable_dynamic_creation'} that they may be made so.
+   */
+  private checkNew(
+    target: Expression,
+    value: NewExpression,
+    scope: Scope,
+  ): void {
+    const { allocationType: type, arraySize } = value;
+    const fail = (message: string, at: ASTNode = type): void =>
+      this.addError(
+        message,
+        at.sourceSpan.startLine,
+        at.sourceSpan.startCol,
+        at.sourceSpan.file,
+      );
+    const pointee = this.dynamicTarget("__NEW", target, scope);
+    if (arraySize) {
+      const n = this.resolveExprType(arraySize, scope);
+      if (n && !_isTypeInCategory(n, "ANY_INT"))
+        fail("The number of elements of __NEW is an integer", arraySize);
+    }
+    const name = type.name.toUpperCase();
+    if (type.arrayDimensions || referenceLevels(type).length > 0) {
+      fail(
+        "__NEW takes a type by its name; an array is __NEW(T, n), n elements of T",
+      );
+      return;
+    }
+    const kind = this.kindOf(type);
+    if (
+      pointee &&
+      referenceLevels(pointee).length === 0 &&
+      /^W?STRING$/i.test(pointee.name) &&
+      !/^W?STRING$/.test(name)
+    )
+      value.asText = true;
+    if (kind === "elementary") return;
+    const fb = this.ast && findFunctionBlock(this.ast, type.name);
+    const declared = this.symbolTables.lookupType(type.name)?.declaration;
+    if (this.ast && findInterface(this.ast, type.name)) {
+      fail(`__NEW(${name}): ${name} is an interface, not a block`);
+      return;
+    }
+    if (fb?.isAbstract) {
+      fail(`__NEW(${name}): ${name} is ABSTRACT, there is no instance of it`);
+      return;
+    }
+    const own = fb ?? declared;
+    if (
+      own &&
+      !hasAttribute(own, "enable_dynamic_creation") &&
+      !("library" in own && own.library !== undefined) &&
+      !this.ast?.libraryFunctionBlocks?.includes(
+        own as FunctionBlockDeclaration,
+      ) &&
+      !this.rules.librarySources?.has(own.sourceSpan.file)
+    )
+      fail(
+        `__NEW(${name}): ${name} needs {attribute 'enable_dynamic_creation'} before its declaration`,
+      );
+    // a pointer to another block or structure than the new one or its bases
+    if (!pointee || !own || referenceLevels(pointee).length > 0) return;
+    const wanted = pointee.name.toUpperCase();
+    const other = this.kindOf(pointee);
+    if (other !== "fb" && other !== "struct") return;
+    const seen = new Set<string>();
+    let at: string | undefined = name;
+    while (at !== undefined && at !== wanted && !seen.has(at)) {
+      seen.add(at);
+      const block: FunctionBlockDeclaration | undefined =
+        this.ast && findFunctionBlock(this.ast, at);
+      const def: TypeDefinition | undefined =
+        this.symbolTables.lookupType(at)?.declaration?.definition;
+      at = (
+        block?.extends ??
+        this.symbolTables.lookupType(at)?.declaration?.extends ??
+        (def?.kind === "TypeReference" ? def.name : undefined)
+      )?.toUpperCase();
+    }
+    if (at !== wanted)
+      fail(`Cannot assign POINTER TO ${name} to POINTER TO ${wanted}`, target);
+  }
+
   /** `type` through the names given to it: an alias or a subrange is stored as its base type (IEC 61131-3 6.4.4.9). */
   private storedType(type: AccessType): AccessType {
     for (let i = 0; i < MAX_TYPE_ALIAS_DEPTH; i++) {
@@ -3772,6 +3903,10 @@ export class TypeChecker {
           scope,
         );
         const valueType = this.resolveExprType(stmt.value, scope);
+        if (stmt.value.kind === "NewExpression") {
+          this.checkNew(stmt.target, stmt.value, scope);
+          break;
+        }
         // A POINTER TO variable holds an address, ADR's, whatever its target
         // type (CODESYS "Operator: ADR", "Data Type: POINTER TO"; IEC
         // 61131-3 Ed.3 has REF_TO and REF() only, 6.4.4.10), as it did for
@@ -4014,6 +4149,7 @@ export class TypeChecker {
 
       case "DeleteStatement": {
         this.resolveExprType(stmt.pointer, scope);
+        this.dynamicTarget("__DELETE", stmt.pointer, scope);
         break;
       }
 

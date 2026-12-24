@@ -32,7 +32,7 @@ describe("Phase 3.5: __NEW Scalar Allocation", () => {
     const result = compileST(`
       PROGRAM TestNewInt
         VAR
-          pInt : INT;
+          pInt : POINTER TO INT;
         END_VAR
         pInt := __NEW(INT);
       END_PROGRAM
@@ -45,7 +45,7 @@ describe("Phase 3.5: __NEW Scalar Allocation", () => {
     const result = compileST(`
       PROGRAM TestNewReal
         VAR
-          pReal : REAL;
+          pReal : POINTER TO REAL;
         END_VAR
         pReal := __NEW(REAL);
       END_PROGRAM
@@ -58,7 +58,7 @@ describe("Phase 3.5: __NEW Scalar Allocation", () => {
     const result = compileST(`
       PROGRAM TestNewBool
         VAR
-          pBool : BOOL;
+          pBool : POINTER TO BOOL;
         END_VAR
         pBool := __NEW(BOOL);
       END_PROGRAM
@@ -69,6 +69,7 @@ describe("Phase 3.5: __NEW Scalar Allocation", () => {
 
   it("should parse __NEW with user-defined type", () => {
     const result = compileST(`
+      {attribute 'enable_dynamic_creation'}
       TYPE
         Point : STRUCT
           x : REAL;
@@ -77,7 +78,7 @@ describe("Phase 3.5: __NEW Scalar Allocation", () => {
       END_TYPE
       PROGRAM TestNewStruct
         VAR
-          pPoint : INT;
+          pPoint : POINTER TO INT;
         END_VAR
         pPoint := __NEW(Point);
       END_PROGRAM
@@ -96,7 +97,7 @@ describe("Phase 3.5: __NEW Array Allocation", () => {
     const result = compileST(`
       PROGRAM TestNewArray
         VAR
-          pArr : INT;
+          pArr : POINTER TO INT;
         END_VAR
         pArr := __NEW(INT, 10);
       END_PROGRAM
@@ -109,7 +110,7 @@ describe("Phase 3.5: __NEW Array Allocation", () => {
     const result = compileST(`
       PROGRAM TestNewArrayVar
         VAR
-          pArr : REAL;
+          pArr : POINTER TO REAL;
           size : INT;
         END_VAR
         size := 100;
@@ -124,7 +125,7 @@ describe("Phase 3.5: __NEW Array Allocation", () => {
     const result = compileST(`
       PROGRAM TestNewArrayExpr
         VAR
-          pArr : INT;
+          pArr : POINTER TO INT;
           n : INT;
         END_VAR
         n := 5;
@@ -145,7 +146,7 @@ describe("Phase 3.5: __DELETE Statement", () => {
     const result = compileST(`
       PROGRAM TestDelete
         VAR
-          pInt : INT;
+          pInt : POINTER TO INT;
         END_VAR
         pInt := __NEW(INT);
         __DELETE(pInt);
@@ -158,6 +159,7 @@ describe("Phase 3.5: __DELETE Statement", () => {
 
   it("should parse __DELETE with struct pointer", () => {
     const result = compileST(`
+      {attribute 'enable_dynamic_creation'}
       TYPE
         Data : STRUCT
           value : INT;
@@ -165,7 +167,7 @@ describe("Phase 3.5: __DELETE Statement", () => {
       END_TYPE
       PROGRAM TestDeleteStruct
         VAR
-          pData : INT;
+          pData : POINTER TO INT;
         END_VAR
         pData := __NEW(Data);
         __DELETE(pData);
@@ -186,7 +188,7 @@ describe("Phase 3.5: Combined __NEW/__DELETE Usage", () => {
     const result = compileST(`
       PROGRAM TestAllocUseFree
         VAR
-          pArr : INT;
+          pArr : POINTER TO INT;
           i : INT;
         END_VAR
         pArr := __NEW(INT, 10);
@@ -203,8 +205,8 @@ describe("Phase 3.5: Combined __NEW/__DELETE Usage", () => {
     const result = compileST(`
       PROGRAM TestMultiAlloc
         VAR
-          p1 : INT;
-          p2 : INT;
+          p1 : POINTER TO INT;
+          p2 : POINTER TO INT;
         END_VAR
         p1 := __NEW(INT);
         p2 := __NEW(INT);
@@ -249,7 +251,7 @@ describe("Phase 3.5: Case Insensitivity", () => {
     const result = compileST(`
       PROGRAM TestLower
         VAR
-          p : INT;
+          p : POINTER TO INT;
         END_VAR
         p := __new(INT);
       END_PROGRAM
@@ -262,7 +264,7 @@ describe("Phase 3.5: Case Insensitivity", () => {
     const result = compileST(`
       PROGRAM TestLowerDel
         VAR
-          p : INT;
+          p : POINTER TO INT;
         END_VAR
         p := __NEW(INT);
         __delete(p);

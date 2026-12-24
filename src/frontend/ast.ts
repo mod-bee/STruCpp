@@ -1282,6 +1282,8 @@ export interface NewExpression extends TypedNode {
   kind: "NewExpression";
   allocationType: TypeReference;
   arraySize?: Expression;
+  /** Set by the checker: assigned to a POINTER TO STRING or WSTRING, the elements are its bytes (`__NEW(BYTE, 81)`). */
+  asText?: boolean;
 }
 
 /**

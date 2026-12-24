@@ -206,12 +206,11 @@ Dynamic allocation for CODESYS compatibility:
 
 ```cpp
 template<typename T> T* iec_new();                  // __NEW(Type)
-template<typename T> T* iec_new_array(size_t n);    // __NEW(Type, size)
+template<typename T, typename N> T* iec_new_array(N n);   // __NEW(Type, size)
 template<typename T> void iec_delete(T*& ptr);       // __DELETE(ptr)
-template<typename T> void iec_delete_array(T*& ptr); // __DELETE(array_ptr)
 ```
 
-Uses `malloc`/`free` with placement new. Sets pointer to `nullptr` after deletion.
+Uses `malloc`/`free` with placement new. What was made is destroyed as what it is, also through a pointer to its base, and the pointer is then `nullptr`; an address `__NEW` did not give is a fault.
 
 ## Composite Types
 

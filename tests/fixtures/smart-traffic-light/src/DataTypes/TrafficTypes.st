@@ -17,6 +17,7 @@ TYPE
     END_STRUCT;
 
   (* Log entry for state change events *)
+  {attribute 'enable_dynamic_creation'}
   LogEntry :
     STRUCT
       previousState : TrafficState;

@@ -6930,6 +6930,16 @@ export class CodeGenerator {
     stmt: AssignmentStatement,
     indent: string,
   ): void {
+    if (stmt.value.kind === "NewExpression" && stmt.value.asText) {
+      const to = this.generateExpression(stmt.target);
+      const size = stmt.value.arraySize
+        ? this.generateExpression(stmt.value.arraySize)
+        : "1";
+      this.emit(
+        `${indent}${to} = strucpp::iec_new_text<typename std::remove_reference<decltype(${to})>::type::element_type>(${size});`,
+      );
+      return;
+    }
     if (
       stmt.target.kind === "VariableExpression" &&
       stmt.target.instancePath !== undefined &&

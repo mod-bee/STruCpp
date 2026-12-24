@@ -1366,6 +1366,9 @@ function runPipeline(
       ...(options.locatedAreas !== undefined
         ? { locatedAreas: options.locatedAreas }
         : {}),
+      ...(options.librarySources !== undefined
+        ? { librarySources: new Set(options.librarySources) }
+        : {}),
     });
     const semanticResult = analyzer.analyze(ast, semanticSymbolTables, {
       externalInstancePaths: mergedOptions.externalInstancePaths === true,

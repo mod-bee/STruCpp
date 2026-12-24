@@ -66,6 +66,7 @@ FUNCTION_BLOCK FB_Base
   END_METHOD
 END_FUNCTION_BLOCK
 
+{attribute 'enable_dynamic_creation'}
 FUNCTION_BLOCK FB_Derived EXTENDS FB_Base
   VAR_OUTPUT m : INT := 2; END_VAR
   METHOD FB_Init : BOOL

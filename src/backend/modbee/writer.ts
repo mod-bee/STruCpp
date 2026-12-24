@@ -30,6 +30,7 @@ import type {
   VarAccessEntry,
   VarBlock,
   VarDeclaration,
+  NewExpression,
   VariableExpression,
 } from "../../frontend/ast.js";
 import type {
@@ -39,6 +40,8 @@ import type {
 } from "../../project-model.js";
 import type { ModbeeCppLibrary, SourceSpan } from "../../types.js";
 import { translateIECString } from "../codegen-utils.js";
+import { hasAttribute } from "../../frontend/ast.js";
+import { walkAST } from "../../ast-utils.js";
 import { characterCount } from "../../semantic/type-checker.js";
 import {
   FB_EXIT,
@@ -896,6 +899,10 @@ export interface ModbeeOutput {
     /** the link table's symbols the source defines (each block's body and methods) */
     entries: string[];
   }[];
+  /** The memory of __NEW: its bytes in the image (Image::HEAP__), and the blocks and types of the program that are made
+   *  in it, each with its type number (TYPE__) when it has one. Data there are not in the layout: an online change that
+   *  moves the data, or one that lays out such a type otherwise, is not possible. */
+  dynamic?: { bytes: number; types: { name: string; typeNo?: number }[] };
   /** What the writer refuses ("modbee writer: ...": what it cannot write yet), where it was writing then. */
   errors: { message: string; line: number; file?: string }[];
   /** The rules the program breaks (rules.ts), each where it is broken: nothing is written then. */
@@ -905,6 +912,11 @@ export interface ModbeeOutput {
 class Unsupported extends Error {}
 /** A program ModBee refuses, as its bytecode compiler does. */
 class Refused extends Error {}
+
+/** The bytes __NEW has when the controller's settings say nothing. */
+const DYNAMIC_BYTES = 8192;
+const DYNAMIC_EXIT =
+  "void dynamic_exit(plc::Ctx& ctx, uint32_t no, void* at, uint32_t bytes)";
 
 /** Levels of recursion a group keeps room for when no {attribute 'estimated-stack-usage'} says how much stack it
  *  needs (IEC 61131-3 6.6.1.1 leaves recursion to the implementer; CODESYS warns, C0298). */
@@ -964,7 +976,7 @@ export function writeModbee(
   ast: CompilationUnit,
   model: ProjectModel | undefined,
   survey = false,
-  limits?: { minIntervalUs?: number; dataBytes?: number },
+  limits?: Writer["limits"],
   cppBlocks?: ModbeeCppLibrary[],
 ): ModbeeOutput {
   const w = new Writer(ast, model);
@@ -1243,6 +1255,7 @@ class Writer {
       add(t.fn, "CONFIG");
       if (t.kind === "event") add(`${t.fn}__event`, "CONFIG");
     }
+    if (this.dynamicExits().length) add("dynamic_exit", "CONFIG");
   }
   /** The function of `type` for a dispatched method ("BODY", "M", "P__GET"), or undefined. */
   private implOf(type: string, key: string): string | undefined {
@@ -1913,6 +1926,7 @@ class Writer {
           instances.push({ inst: name, type: name, cpp: this.id(name) });
       }
       this.instances = instances;
+      this.findDynamic();
       const taskList = this.taskList(instances);
       this.writeImage(instances);
       this.writePrototypes();
@@ -1930,6 +1944,7 @@ class Writer {
         ...HOOKS.filter(() => this.hookedImage()).map(
           (w) => `void image_${w}(plc::Ctx& ctx);`,
         ),
+        ...(this.dynamicExits().length ? [`${DYNAMIC_EXIT};`] : []),
         ...taskList.flatMap((t) => [
           `void ${t.fn}(plc::Ctx& ctx);`,
           ...(t.kind === "event"
@@ -1969,6 +1984,7 @@ class Writer {
       this.writeImageInit(instances);
       for (const w of HOOKS)
         if (this.hookedImage()) this.writeImageHook(instances, w);
+      this.writeDynamicExit();
       for (const t of taskList) {
         const task: ModbeeTask = {
           name: t.name,
@@ -2030,6 +2046,15 @@ class Writer {
       recursion,
       stack: this.stackUse,
       cppBlocks,
+      ...(this.dynamic && {
+        dynamic: {
+          bytes: this.dynamicBytes(),
+          types: [...this.dynamic.values()].map((name) => {
+            const typeNo = this.typeIds.get(name);
+            return { name, ...(typeNo !== undefined && { typeNo }) };
+          }),
+        },
+      }),
       units: [...this.units].map(([name, lines]) => ({
         name,
         source: lines.join("\n") + "\n",
@@ -2829,6 +2854,8 @@ class Writer {
     for (const b of this.tasked)
       for (const x of [b.run, b.inbox, b.outbox])
         this.h.push(`    ::${b.fb} ${x.slice(4)};`);
+    if (this.dynamic)
+      this.h.push(`    alignas(8) uint8_t HEAP__[${this.dynamicBytes()}];`);
     this.h.push("};", "");
     // the leaves: globals, then each instance's variables
     for (const [name, g] of this.globals)
@@ -4804,6 +4831,184 @@ class Writer {
     );
   }
 
+  /**
+   * The memory of __NEW and __DELETE (CODESYS "Operator: __NEW": of the size the application is given), in a program that
+   * uses them: each block and type that may be made there, by the number its places carry. Undefined: no such memory.
+   */
+  private dynamic: Map<number, string> | undefined;
+  private dynamicBytes(): number {
+    return Math.ceil((this.limits.dynamicBytes ?? DYNAMIC_BYTES) / 8) * 8;
+  }
+  private findDynamic(): void {
+    const names = new Set<string>();
+    let used = false;
+    walkAST(this.ast, (n) => {
+      if (n.kind === "DeleteStatement") used = true;
+      if (n.kind !== "NewExpression") return;
+      used = true;
+      const t = this.resolve((n as NewExpression).allocationType);
+      if (t.k === "fb" || t.k === "struct") names.add(t.name);
+    });
+    if (!used) return;
+    // one that may be made stays known when the program makes none any more
+    for (const d of [...this.ast.functionBlocks, ...this.ast.types])
+      if (
+        hasAttribute(d, "enable_dynamic_creation") &&
+        !(d.kind === "FunctionBlockDeclaration" && d.isAbstract)
+      ) {
+        const t = this.resolve({
+          kind: "TypeReference",
+          sourceSpan: d.sourceSpan,
+          name: d.name,
+          isReference: false,
+          referenceKind: "none",
+        });
+        if (t.k === "fb" || t.k === "struct") names.add(t.name);
+      }
+    this.dynamic = new Map();
+    for (const name of [...names].sort()) {
+      let no = 0;
+      for (const c of name) no = (no * 31 + c.charCodeAt(0)) & 0xffff;
+      while (no < 2 || no === 0xffff || this.dynamic.has(no))
+        no = (no + 1) & 0xffff;
+      this.dynamic.set(no, name);
+    }
+  }
+  /** Those of them that have an FB_Exit in them. */
+  private dynamicExits(): { no: number; t: T }[] {
+    return [...(this.dynamic ?? [])]
+      .map(([no, name]) => ({
+        no,
+        t: { k: this.fbs.has(name) ? "fb" : "struct", name } as T,
+      }))
+      .filter(({ t }) => this.hooked(t, "exit"));
+  }
+  /** `dynamic_exit`: FB_Exit of what __DELETE frees, by the number its place carries, the last element first. */
+  private writeDynamicExit(): void {
+    const all = this.dynamicExits();
+    if (!all.length) return;
+    this.scope = { pou: "", kind: "init", vars: new Map() };
+    this.beginBody("dynamic_exit", "__DELETE", []);
+    this.body = undefined; // which FB_Exit it calls each __DELETE says (exitsOf)
+    this.c.push(
+      `${DYNAMIC_EXIT} {`,
+      "    uint32_t done = 0; plc::Steps s{0, done}; const uint8_t copy = 0;",
+      "    switch (no) {",
+      ...all.flatMap(({ no, t }) => {
+        const type = this.decl(t, "").trim();
+        return [
+          `    case ${no}: for (uint32_t i = bytes / (uint32_t)sizeof(${type}); i-- > 0;) {`,
+          ...this.hookCalls(
+            "        ",
+            `static_cast<${this.decl(t, "*")}>(at)[i]`,
+            t,
+            "exit",
+          ),
+          "        } break;",
+        ];
+      }),
+      "    default: break;",
+      "    }",
+      "}",
+      "",
+    );
+  }
+
+  /** The `T__exit` a __DELETE of a pointer to `to` calls: of `to` and what extends it. */
+  private exitsOf(to: T): string[] {
+    if (to.k !== "fb" && to.k !== "struct") return [];
+    const blocks = (t: T): string[] =>
+      !this.hooked(t, "exit")
+        ? []
+        : t.k === "fb"
+          ? [`${t.name}__exit`]
+          : t.k === "array"
+            ? blocks(t.of)
+            : t.k === "struct"
+              ? (
+                  this.types.get(t.name)!.definition as StructDefinition
+                ).fields.flatMap((f) => blocks(this.resolve(f.type)))
+              : [];
+    const is = (name: string) => {
+      for (
+        let n: string | undefined = name, i = 0;
+        n !== undefined && i < 64;
+        i++
+      ) {
+        if (n === to.name) return true;
+        n = (
+          this.fbs.get(n)?.extends ?? this.types.get(n)?.extends
+        )?.toUpperCase();
+      }
+      return false;
+    };
+    return this.dynamicExits().flatMap(({ t }) =>
+      is((t as { name: string }).name) ? blocks(t) : [],
+    );
+  }
+
+  /** `p := __NEW(T)`, `__NEW(T, n)`: n of them at their initial values, a block after its FB_Init; 0 without room. */
+  private newStmt(target: Expression, e: NewExpression, ind: string): void {
+    const p = this.place(target);
+    if (p.k !== "lv" || p.set || p.t.k !== "ref")
+      throw new Unsupported("__NEW into this variable");
+    const t = this.resolve(e.allocationType),
+      type = this.decl(t, "").trim(),
+      n = this.tmpNo++,
+      m = `new${n}`,
+      name = t.k === "fb" || t.k === "struct" ? t.name : undefined,
+      no = [...this.dynamic!].find(([, x]) => x === name)?.[0] ?? 1;
+    const count = e.arraySize
+      ? this.expr(e.arraySize, elemT("LINT"))
+      : undefined;
+    this.c.push(
+      `${ind}{`,
+      ...(count
+        ? [`${ind}    const int64_t n${n} = (int64_t)(${count});`]
+        : []),
+      `${ind}    ${this.decl(t, `(*${m})`)} = static_cast<${this.decl(t, "(*)")}>(plc_m_new(IMG.HEAP__, sizeof IMG.HEAP__, ${count ? `n${n}` : 1}, sizeof(${type}), ${no}));`,
+    );
+    if (t.k === "fb" || this.hasDefaults(t)) {
+      if (count) {
+        this.c.push(
+          `${ind}    for (int64_t i${n} = 0; ${m} && i${n} < n${n}; i${n}++) {`,
+        );
+        this.typeDefaults(`${ind}        `, `${m}[i${n}]`, t);
+      } else {
+        this.c.push(`${ind}    if (${m}) {`);
+        this.typeDefaults(`${ind}        `, `(*${m})`, t);
+      }
+      this.c.push(`${ind}    }`);
+    }
+    this.c.push(
+      `${ind}    ${p.cpp} = reinterpret_cast<decltype(+${p.cpp})>(${m});`,
+      `${ind}}`,
+    );
+  }
+
+  /** `__DELETE(p)`: FB_Exit, then p is 0 and its place free; an address __NEW did not give is a fault, 0 nothing. */
+  private deleteStmt(pointer: Expression, ind: string): void {
+    const p = this.place(pointer);
+    if (p.k !== "lv" || p.set || p.t.k !== "ref")
+      throw new Unsupported("__DELETE of this");
+    const exits = this.dynamicExits().length > 0;
+    for (const x of this.exitsOf(p.t.to)) this.edge(x);
+    this.c.push(
+      `${ind}if (${p.cpp}) {`,
+      `${ind}    void* const at = (void*)${p.cpp}; uint32_t bytes = 0;`,
+      `${ind}    const uint32_t no = plc_m_drop(IMG.HEAP__, sizeof IMG.HEAP__, at, &bytes);`,
+      `${ind}    if (!no) plc::fault(ctx, plc::NULL_REF, ${this.site()});`,
+      ...(exits
+        ? [
+            `${ind}    if (no > 1) ${this.fn("dynamic_exit")}(ctx, no, at, bytes);`,
+          ]
+        : []),
+      `${ind}    ${p.cpp} = nullptr;`,
+      `${ind}    plc_m_free(at);`,
+      `${ind}}`,
+    );
+  }
+
   /** FB_Exit of a function's, a method's or a body's own instances, as a call ends (as the C++ backend's destructor). */
   private localExits(blocks: VarBlock[], kinds: string[], at = ""): string[] {
     const calls = this.varsOf(blocks, kinds)
@@ -5169,7 +5374,12 @@ class Writer {
     }
     switch (s.kind) {
       case "AssignmentStatement":
-        this.assign(s.target, s.value, ind);
+        if (s.value.kind === "NewExpression")
+          this.newStmt(s.target, s.value, ind);
+        else this.assign(s.target, s.value, ind);
+        return;
+      case "DeleteStatement":
+        this.deleteStmt(s.pointer, ind);
         return;
       case "RefAssignStatement": {
         const to = this.refPlace(s.target);
@@ -5780,7 +5990,11 @@ class Writer {
   }
   private line = 0;
   /** The controller's limits (CompileOptions.modbeeLimits). */
-  limits: { minIntervalUs?: number; dataBytes?: number } = {};
+  limits: {
+    minIntervalUs?: number;
+    dataBytes?: number;
+    dynamicBytes?: number;
+  } = {};
 
   // ---- recursion (IEC 61131-3 6.6.1.1: "The recursive call of POUs and methods is Implementer specific.")
   /** The entry point being written (a body, method, property, task), and the entry points it calls: `?TYPE?KEY` for
@@ -6349,9 +6563,6 @@ class Writer {
         throw new Unsupported("REF of a bit");
       }
     }
-    // dynamic memory: none on a controller (the IDE's KIND_WORDS)
-    if (e.kind === "NewExpression")
-      throw new Refused("__NEW cannot be built for a ModBee controller");
     throw new Unsupported(`expression ${e.kind}`);
   }
 

@@ -85,3 +85,59 @@ float plc_m_pow_r(float a, float b) { return (float)PLC_M(pow)((double)a, (doubl
 double plc_m_pow_l(double a, double b) { return (double)PLC_M(pow)((double)a, (double)b); }
 float plc_m_atan2_r(float a, float b) { return (float)PLC_M(atan2)((double)a, (double)b); }
 double plc_m_atan2_l(double a, double b) { return (double)PLC_M(atan2)((double)a, (double)b); }
+
+namespace {
+// size: the place's bytes, its head included, 0 for the rest of a memory never used; no: 0 free, NO_MORE while its
+// FB_Exit runs; left: the bytes at its end that are not asked for.
+struct Head { uint32_t size; uint16_t no; uint16_t left; };
+constexpr uint16_t NO_MORE = 0xffff;
+// The place at `at`, its size made sure of: a program that wrote past its own place gets no memory, not a walk outside.
+Head* head(uint8_t* pool, uint32_t size, uint32_t at) {
+    if (size - at < sizeof(Head)) return nullptr;
+    Head* h = reinterpret_cast<Head*>(pool + at);
+    if (h->size == 0 && h->no == 0) h->size = size - at;
+    return h->size < sizeof(Head) || h->size % 8 || h->size > size - at ? nullptr : h;
+}
+}
+void* plc_m_new(uint8_t* pool, uint32_t size, int64_t count, uint32_t each, uint32_t no) {
+    if (count <= 0 || each == 0 || (uint64_t)count > size / each) return nullptr;
+    const uint32_t bytes = (uint32_t)count * each, need = (bytes + 7) / 8 * 8 + sizeof(Head);
+    for (uint32_t at = 0; at < size;) {
+        Head* h = head(pool, size, at);
+        if (!h) return nullptr;
+        if (h->no == 0) {
+            // the free places after it are one with it
+            while (at + h->size < size) {
+                const Head* next = head(pool, size, at + h->size);
+                if (!next || next->no != 0) break;
+                h->size += next->size;
+            }
+            if (h->size >= need) {
+                if (h->size > need) { Head* rest = reinterpret_cast<Head*>(pool + at + need); rest->size = h->size - need; rest->no = 0; }
+                h->size = need;
+                h->no = (uint16_t)no;
+                h->left = (uint16_t)(need - sizeof(Head) - bytes);
+                __builtin_memset(h + 1, 0, need - sizeof(Head));
+                return h + 1;
+            }
+        }
+        at += h->size;
+    }
+    return nullptr;
+}
+uint32_t plc_m_drop(uint8_t* pool, uint32_t size, void* p, uint32_t* bytes) {
+    for (uint32_t at = 0; at < size;) {
+        Head* h = head(pool, size, at);
+        if (!h || static_cast<void*>(h) >= p) return 0;
+        if (h + 1 == p) {
+            const uint32_t no = h->no;
+            if (no == 0 || no == NO_MORE) return 0;
+            h->no = NO_MORE;
+            *bytes = h->size - (uint32_t)sizeof(Head) - h->left;
+            return no;
+        }
+        at += h->size;
+    }
+    return 0;
+}
+void plc_m_free(void* p) { (static_cast<Head*>(p) - 1)->no = 0; }

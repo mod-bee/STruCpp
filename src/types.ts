@@ -135,9 +135,14 @@ export interface CompileOptions {
   /**
    * The controller's limits (target `modbee`), as the IDE gives them: the shortest task interval it runs, in µs (1000
    * when not given: an MCU; a Linux controller 100), and the bytes its data image may take (sizeof(Image), checked
-   * when the C++ is compiled: a static_assert).
+   * when the C++ is compiled: a static_assert), and of these the bytes __NEW has (8192 when not given; a program without
+   * __NEW and __DELETE has none).
    */
-  modbeeLimits?: { minIntervalUs?: number; dataBytes?: number };
+  modbeeLimits?: {
+    minIntervalUs?: number;
+    dataBytes?: number;
+    dynamicBytes?: number;
+  };
 
   /**
    * The C++ blocks of libraries (target `modbee`): a library's FUNCTION_BLOCKs whose bodies and methods are C++ (an
@@ -163,6 +168,12 @@ export interface CompileOptions {
    * through the host functions; everything declared in other files compiles normally. Undefined means all of them.
    */
   externalSources?: string[];
+
+  /**
+   * The source files (`fileName` / `additionalSources[].fileName`) that are libraries': __NEW makes their blocks and
+   * types without {attribute 'enable_dynamic_creation'} (CODESYS "Operator: __NEW").
+   */
+  librarySources?: string[];
 
   /** Primary source file name for error reporting (default: "main.st") */
   fileName?: string;

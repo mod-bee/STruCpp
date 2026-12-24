@@ -5,90 +5,99 @@
 /**
  * STruC++ Runtime - IEC Dynamic Memory Allocation
  *
- * Implements CODESYS-compatible __NEW/__DELETE operators for dynamic memory.
- * Uses malloc/free with placement new for allocation to match IEC semantics:
- * - Returns nullptr (0) on failure (no exceptions)
- * - __DELETE sets pointer to nullptr after freeing
- * - Array allocation constructs each element
+ * CODESYS's __NEW and __DELETE ("Operator: __NEW", "Operator: __DELETE"), on
+ * malloc and free:
+ * - __NEW constructs what it makes (a block's FB_Init runs) and gives 0 when
+ *   there is no memory
+ * - __DELETE destroys it as what it was made (FB_Exit runs, also through a
+ *   pointer to its base or to BYTE), then sets the pointer to 0; for 0 it does
+ *   nothing, and an address __NEW did not give is a fault
+ * As in CODESYS, two tasks do not call them at the same time.
  */
 
 #pragma once
 
 #include <cstdlib>
 #include <cstddef>
+#include <cstdint>
 #include <new>
 #include "iec_ptr.hpp"
 
 namespace strucpp {
 
-/**
- * Allocate and construct a single object of type T.
- * Returns nullptr on allocation failure.
- */
+namespace detail {
+
+// before each thing made: how to destroy it, and the one made before it
+struct alignas(alignof(std::max_align_t)) DynamicHead {
+    DynamicHead* next;
+    void (*destroy)(void* at, std::size_t count);
+    std::size_t count;
+};
+inline DynamicHead*& dynamic_heads() noexcept {
+    static DynamicHead* first = nullptr;
+    return first;
+}
 template<typename T>
-T* iec_new() {
-    void* mem = std::malloc(sizeof(T));
+void destroy_all(void* at, std::size_t count) {
+    while (count > 0) static_cast<T*>(at)[--count].~T();
+}
+template<typename T>
+T* make(std::size_t count, std::size_t bytes) {
+    void* mem = std::malloc(sizeof(DynamicHead) + bytes);
     if (!mem) return nullptr;
-    return new (mem) T();  // Placement new for construction
+    DynamicHead* h = new (mem) DynamicHead{nullptr, &destroy_all<T>, count};
+    T* at = reinterpret_cast<T*>(h + 1);
+    for (std::size_t i = 0; i < count; ++i) new (static_cast<void*>(&at[i])) T();
+    h->next = dynamic_heads();
+    dynamic_heads() = h;
+    return at;
+}
+inline void destroy(void* at) {
+    for (DynamicHead** p = &dynamic_heads(); *p; p = &(*p)->next)
+        if (static_cast<void*>(*p + 1) == at) {
+            DynamicHead* h = *p;
+            *p = h->next;
+            h->destroy(at, h->count);
+            std::free(h);
+            return;
+        }
+#if STRUCPP_HAS_EXCEPTIONS
+    throw std::runtime_error("__DELETE of an address __NEW did not give");
+#else
+    iec_runtime_fault(IecFault::NullReference, "__DELETE of an address __NEW did not give");
+#endif
 }
 
-/**
- * Allocate and construct an array of count elements of type T.
- * Returns nullptr on allocation failure.
- */
+} // namespace detail
+
+/** __NEW(T) */
 template<typename T>
-T* iec_new_array(std::size_t count) {
-    if (count == 0) return nullptr;
-    void* mem = std::malloc(sizeof(T) * count);
-    if (!mem) return nullptr;
-    T* arr = static_cast<T*>(mem);
-    for (std::size_t i = 0; i < count; ++i) {
-        new (&arr[i]) T();  // Construct each element
-    }
-    return arr;
+T* iec_new() { return detail::make<T>(1, sizeof(T)); }
+
+/** __NEW(T, count) */
+template<typename T, typename N>
+T* iec_new_array(N count) {
+    const long long n = static_cast<long long>(count);
+    if (n <= 0 || static_cast<unsigned long long>(n) > (SIZE_MAX / 2) / sizeof(T)) return nullptr;
+    return detail::make<T>(static_cast<std::size_t>(n), static_cast<std::size_t>(n) * sizeof(T));
 }
 
-/**
- * Deallocate a single object. Sets pointer to nullptr after freeing.
- * Safe to call with nullptr (no-op).
- */
+/** `p := __NEW(BYTE, count)` with p a POINTER TO STRING: a string that has the room of S, whatever count is. */
+template<typename S, typename N>
+S* iec_new_text(N count) { return static_cast<long long>(count) > 0 ? iec_new<S>() : nullptr; }
+
+/** __DELETE(p) */
 template<typename T>
 void iec_delete(T*& ptr) {
-    if (ptr) {
-        ptr->~T();  // Call destructor
-        std::free(ptr);
-        ptr = nullptr;
-    }
+    if (!ptr) return;
+    detail::destroy(const_cast<void*>(static_cast<const volatile void*>(ptr)));
+    ptr = nullptr;
 }
-
-/**
- * Deallocate via IEC_Ptr. Extracts raw pointer, frees, and resets to nullptr.
- */
 template<typename T>
 void iec_delete(IEC_Ptr<T>& ptr) {
-    T* raw = ptr.get();
-    if (raw) {
-        raw->~T();
-        std::free(raw);
-        ptr = nullptr;
-    }
-}
-
-/**
- * Deallocate an array of objects. Sets pointer to nullptr after freeing.
- * Note: For simplicity, this uses the same iec_delete since we don't
- * track array sizes. The destructor for individual elements is trivial
- * for IEC elementary types.
- */
-template<typename T>
-void iec_delete_array(T*& ptr, std::size_t count) {
-    if (ptr) {
-        for (std::size_t i = 0; i < count; ++i) {
-            ptr[i].~T();
-        }
-        std::free(ptr);
-        ptr = nullptr;
-    }
+    if (!ptr.get_void()) return;
+    detail::destroy(ptr.get_void());
+    ptr = nullptr;
 }
 
 }  // namespace strucpp

@@ -43,7 +43,6 @@ PROGRAM Main VAR e : INT; END_VAR SubPrg(); e := SubPrg.n; END_PROGRAM`, "'SUBPR
 PROGRAM Main VAR b : BOOL; END_VAR VAR CONSTANT k : INT := 1; END_VAR b := F(a => k); END_PROGRAM`, "Cannot write an output into CONSTANT variable 'K'"],
     ["an ANY member it does not have", `FUNCTION F : DINT VAR_INPUT v : ANY; END_VAR F := v.size; END_FUNCTION PROGRAM Main VAR n : DINT; END_VAR n := F(n); END_PROGRAM`,
       "ANY has no member 'SIZE' (TypeClass, pValue, diSize)"],
-    ["__NEW", `PROGRAM Main VAR p : POINTER TO INT; END_VAR p := __NEW(INT); END_PROGRAM`, "__NEW cannot be built for a ModBee controller"],
     ["a STRING length that is not constant", `PROGRAM Main VAR x : STRING(3 + y); y : INT; END_VAR END_PROGRAM`, "expected a constant integer expression"],
     ["< of structures", `TYPE S : STRUCT a : INT; END_STRUCT END_TYPE PROGRAM Main VAR A : S; r : BOOL; END_VAR r := A < A; END_PROGRAM`,
       "operator < is not defined for S: = and <> compare structures and arrays element by element (IEC 61131-3 7.3.3.2.2)"],
