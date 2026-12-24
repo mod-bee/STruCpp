@@ -47,6 +47,20 @@ function build() {
 }
 
 describe("modbee target: units, link table, layout table", () => {
+  it("tells constants apart in the layout table: an online change takes the new program's value", () => {
+    const r = compile(`TYPE S : STRUCT a : INT; END_STRUCT END_TYPE
+VAR_GLOBAL CONSTANT K : INT := 5; T1 : ARRAY[0..2] OF S := [(a := 1)]; NM : STRING(20) := 'x'; END_VAR
+VAR_GLOBAL G : INT; END_VAR
+FUNCTION_BLOCK FB VAR CONSTANT KB : LREAL := 1.5; END_VAR VAR_INPUT CONSTANT kin : INT := 2; END_VAR VAR v : S; END_VAR END_FUNCTION_BLOCK
+PROGRAM Main VAR CONSTANT KP : BOOL := TRUE; END_VAR VAR f : FB; p : POINTER TO S; END_VAR END_PROGRAM
+CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 0); PROGRAM P WITH T : Main; END_RESOURCE END_CONFIGURATION`, { target: "modbee" });
+    expect(r.errors.map((e) => e.message)).toEqual([]);
+    const names = r.modbee!.layoutNames, unit = r.modbee!.units.map((u) => u.source).join("\n");
+    const rows = [...unit.matchAll(/^ {4}\{ (\d+), (\d+), .*, (\d+) \},$/gm)].map((m) => m.slice(1).map((i) => names[Number(i)]!));
+    const constants = rows.filter(([, , of]) => of!.startsWith("const ")).map(([t, m, of]) => `${t}.${m} ${of}`);
+    expect(constants.sort()).toEqual(["FB.KB const double", "Image.K const int16_t", "Image.NM const char[21]", "Image.T1 const ::S[3]", "MAIN.KP const uint8_t"]);
+  });
+
   it("writes one unit per POU, then CONFIG and LAYOUT; the link table starts with plc_no_method", () => {
     const out = build();
     expect(out.units.map((u) => u.name)).toEqual(["TWICE", "FOUR", "B", "D", "PLAIN", "MAIN", "CONFIG", "LAYOUT"]);

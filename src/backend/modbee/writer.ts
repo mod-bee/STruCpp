@@ -1285,6 +1285,8 @@ class Writer {
     };
   }
   private layoutNames: string[] = [];
+  /** `TYPE.MEMBER` in C++ of each constant that has a place in the data (writeLayoutTable). */
+  private constMembers = new Set<string>();
   /**
    * Every call of a helper (modbee_helpers.h: the STRING, WSTRING, REAL and LREAL functions) goes through its link
    * slot, as a call to another unit: the helpers are one unit of their own, compiled once (design 6.4). The small
@@ -1322,7 +1324,8 @@ class Writer {
    * Design 6.3: per structure, block, program and the Image, each member's offset and size as the compiler laid them
    * out, as records { type, member, offset, size } (names by index into layoutNames) in the section .modbee_layout,
    * which is never downloaded: the IDE reads it from the object file and so never guesses the target's alignment. A
-   * block's base is the member "(base)" at 0 (one non-empty base, its first member the type number).
+   * block's base is the member "(base)" at 0 (one non-empty base, its first member the type number). A constant's
+   * type begins with "const ": an online change gives it the new program's value, never the old one.
    */
   private writeLayoutTable(): void {
     const names = new Map<string, number>();
@@ -1365,8 +1368,9 @@ class Writer {
       const decl = line.trim();
       const m = /([A-Za-z_]\w*)\s*((?:\)|\[[^\]]*\])*)\s*;$/.exec(decl);
       if (!m || type === "plc_leaf") continue;
+      const constant = this.constMembers.has(`${type}.${m[1]}`) ? "const " : "";
       // the member's C++ type as written, without its name: int32_t, ::NODE[3], ::CHAIN (*), void*
-      const of = `${decl.slice(0, m.index).trim()}${m[2]!.replace(/\s+/g, "")}`;
+      const of = `${constant}${decl.slice(0, m.index).trim()}${m[2]!.replace(/\s+/g, "")}`;
       recs.push(
         `{ ${no(type)}, ${no(m[1]!)}, (uint32_t)__builtin_offsetof(::${type}, ${m[1]}), (uint32_t)sizeof(((::${type}*)0)->${m[1]}), ${no(of)} }`,
       );
@@ -2145,6 +2149,21 @@ class Writer {
     return [];
   }
 
+  /** Members declared, the constants noted. A VAR_INPUT CONSTANT is the caller's to set: not one of them. */
+  private members(
+    type: string,
+    vars: { d: VarDeclaration; name: string; t: T; block: VarBlock }[],
+  ): string[] {
+    return vars
+      .filter((v) => !v.d.address)
+      .map((v) => {
+        const id = this.id(v.name);
+        if (v.block.isConstant && v.block.blockType !== "VAR_INPUT")
+          this.constMembers.add(`${type}.${id}`);
+        return `    ${this.decl(v.t, id)};`;
+      });
+  }
+
   private varsOf(
     blocks: VarBlock[],
     kinds?: string[],
@@ -2199,9 +2218,7 @@ class Writer {
       this.h.push(
         `struct ${name}${base ? ` : ::${base}` : ""} {`,
         ...typeNo,
-        ...vars
-          .filter((v) => !v.d.address)
-          .map((v) => `    ${this.decl(v.t, this.id(v.name))};`),
+        ...this.members(name, vars),
         ...this.partlyMembers(vars),
         ...this.inOutMembers(fb.varBlocks),
         ...this.edgeMembers(fb.varBlocks),
@@ -2218,16 +2235,15 @@ class Writer {
       this.each(`program ${p.name}`, () => {
         const name = p.name.toUpperCase();
         const all = this.varsOf(p.varBlocks, [
-            "VAR_INPUT",
-            "VAR_OUTPUT",
-            "VAR",
-            "VAR_TEMP",
-            "VAR_STAT",
-          ]),
-          vars = all.filter((v) => !v.d.address);
+          "VAR_INPUT",
+          "VAR_OUTPUT",
+          "VAR",
+          "VAR_TEMP",
+          "VAR_STAT",
+        ]);
         this.h.push(
           `struct ${name} {`,
-          ...vars.map((v) => `    ${this.decl(v.t, this.id(v.name))};`),
+          ...this.members(name, all),
           ...this.partlyMembers(all),
           ...this.inOutMembers(p.varBlocks),
           ...this.edgeMembers(p.varBlocks),
@@ -2791,6 +2807,7 @@ class Writer {
             continue;
           }
           this.globals.set(name, { cpp: `IMG.${this.id(name)}`, t });
+          if (b.isConstant) this.constMembers.add(`Image.${this.id(name)}`);
           this.h.push(`    ${this.decl(t, this.id(name))};`);
         }
       }
