@@ -9269,8 +9269,8 @@ export class CodeGenerator {
    * The arguments of a formal method call in the method's declared order
    * (IEC 61131-3 6.6.1.4.2, which methods follow): each named argument in its
    * parameter's place, an omitted input as its declared initial value (else
-   * its type's default). A positional call, or one that omits an output or
-   * an in-out, is taken as written. Entries are the call's own argument, or
+   * its type's default), an omitted output as none. A call that omits an
+   * in-out is taken as written. Entries are the call's own argument, or
    * the C++ of a default.
    */
   private methodCallPlan<A extends { name?: string; value: Expression }>(
@@ -9279,13 +9279,16 @@ export class CodeGenerator {
     args: ReadonlyArray<A>,
   ): Array<{ arg?: A; code?: string; slot?: string }> {
     const asWritten = args.map((arg) => ({ arg }));
-    // A positional call is taken as written; a call with no arguments is a
-    // formal call that omits them all (IEC 61131-3 6.6.1.4.2).
-    if (args.length > 0 && !args.some((a) => a.name !== undefined)) {
-      return asWritten;
-    }
     const decl = this.findMethodDecl(ownerType, methodName);
     if (!decl) return asWritten;
+    // A positional call that gives every parameter is taken as written; a
+    // call with no arguments omits them all (IEC 61131-3 6.6.1.4.2).
+    if (
+      !args.some((a) => a.name !== undefined) &&
+      args.length >= (this.methodCallParams(ownerType, methodName)?.length ?? 0)
+    ) {
+      return asWritten;
+    }
     // Positional arguments before named ones (CODESYS `m.Split(8, Half =>
     // h)`) fill the parameters no name claims, in declaration order.
     const claimed = new Set(

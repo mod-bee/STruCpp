@@ -5867,7 +5867,11 @@ class Writer {
           return this.aggSource(a.value, t, ind);
         }
         const tmp = `dflt${this.tmpNo++}`;
-        this.c.push(`${ind}${this.decl(t, tmp)} = {};`);
+        // no initializer: a RETURN before it jumps over it
+        this.c.push(
+          `${ind}${this.decl(t, tmp)};`,
+          `${ind}plc::zero(&${tmp}, sizeof ${tmp});`,
+        );
         this.typeDefaults(ind, tmp, t);
         return `(const void*)&${tmp}`;
       };
@@ -8325,11 +8329,9 @@ class Writer {
       }
       if (p.dir === "in")
         return p.d.initialValue ? this.expr(p.d.initialValue, p.t) : "0";
-      if (this.aggregate(p.t))
-        return `plc::Tmp<${this.decl(p.t, "").trim()}>().ref()`;
-      const tmp = `out${this.tmpNo++}`;
-      this.c.push(`    ${this.cppOf(p.t)} ${tmp}{};`);
-      return tmp;
+      // an output left out: a place in the call itself, as no RETURN before it can jump over a variable's start, and
+      // the condition of ELSIF or UNTIL would not see one
+      return `plc::Tmp<${this.decl(p.t, "").trim()}>().ref()`;
     });
   }
 
