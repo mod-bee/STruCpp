@@ -519,7 +519,7 @@ export interface TypeDeclaration extends ASTNode, NamespaceScoped {
    * `applyTypeDefaults` in the AST builder.
    */
   defaultValue?: Expression;
-  /** Set on a TYPE hoisted from an inline enumeration or subrange. */
+  /** Set on a TYPE hoisted from an inline enumeration or subrange, or from an array of arrays. */
   inline?: InlineTypeOrigin;
   /**
    * `TYPE D EXTENDS B : STRUCT ...` (CODESYS "Data Structure: STRUCT",
@@ -532,9 +532,9 @@ export interface TypeDeclaration extends ASTNode, NamespaceScoped {
 
 /** Where a hoisted inline type was written. */
 export interface InlineTypeOrigin {
-  /** First variable of the declaration. */
+  /** First variable of the declaration ("" for the inner array of an array of arrays, which many may use). */
   variable: string;
-  /** POU, type or TEST that holds the declaration. */
+  /** POU, type or TEST that holds the declaration ("" as above). */
   container: string;
   /** POU whose bodies see the members; absent for global, CONFIGURATION and STRUCT fields. */
   owner?: string;

@@ -3,7 +3,7 @@
 /** ARRAY[..] OF ARRAY[..] OF T written in a declaration (CODESYS "Data Type: ARRAY", "Array of arrays"). */
 
 import { describe, expect, it } from "vitest";
-import { parse } from "../../src/index.js";
+import { compile, parse } from "../../src/index.js";
 import { WRITERS, errorsOf, runIn } from "./two-writers.js";
 
 const RUNS: [string, string, number][] = [
@@ -41,6 +41,14 @@ describe("arrays of arrays", () => {
   it.each(RUNS)("%s", (_, source, a) => {
     for (const w of WRITERS)
       expect([w, ...runIn(w, source, ["a"])]).toEqual([w, a]);
+  });
+
+  it("no message names the inner array's own type", () => {
+    const r = compile(
+      "PROGRAM Main VAR s : ARRAY[1..2] OF ARRAY[1..2] OF INT; END_VAR s[1][1] := 1; END_PROGRAM",
+      { target: "modbee", codesys: true, iecIdentifiers: true },
+    );
+    expect([...r.errors, ...r.warnings].map((e) => e.message)).toEqual([]);
   });
 
   it("the inner array's type is not among the parsed source's own", () => {

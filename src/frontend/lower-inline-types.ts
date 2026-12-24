@@ -450,6 +450,7 @@ function lowerArraysOfArrays(unit: CompilationUnit): void {
       sourceSpan: definition.sourceSpan,
       name,
       definition,
+      inline: { variable: "", container: "" },
     });
   };
   visit([...unit.types]);

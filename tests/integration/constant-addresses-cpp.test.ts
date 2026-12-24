@@ -37,6 +37,14 @@ PROGRAM Main VAR a : INT; END_VAR a := pk^ + ps^.v * 10 + pw^ * 100 + pa^ * 1000
     { a: 2435 },
   ],
   [
+    "a global constant pointed at from a program and a block",
+    `
+VAR_GLOBAL CONSTANT K : INT := 5; T : ARRAY[0..1] OF INT := [3, 4]; END_VAR
+FUNCTION_BLOCK B1 VAR p : POINTER TO INT := ADR(T[1]); END_VAR VAR_OUTPUT o : INT; END_VAR o := p^; END_FUNCTION_BLOCK
+PROGRAM Main VAR a : INT; pk : POINTER TO INT := ADR(K); b : B1; END_VAR b(); a := pk^ * 10 + b.o; END_PROGRAM`,
+    { a: 54 },
+  ],
+  [
     "the result of a function, method or property as an in-out",
     `
 TYPE S : STRUCT v : INT; END_STRUCT END_TYPE

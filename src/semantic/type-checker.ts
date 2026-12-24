@@ -2653,7 +2653,10 @@ export class TypeChecker {
       // Not a variable of this POU: a global (as VAR_EXTERNAL elsewhere, or a
       // file-level global), else the general check reports it.
       const sym = scope.lookup(operand.name);
-      if (sym?.kind !== "variable" || sym.isGlobal !== true) {
+      const constant =
+        sym?.kind === "constant" &&
+        this.symbolTables.globalScope.lookup(operand.name) === sym;
+      if (!constant && (sym?.kind !== "variable" || sym.isGlobal !== true)) {
         fail(
           `${op}() in an initial value takes a global or a variable of the same POU; '${operand.name}' is neither`,
         );
