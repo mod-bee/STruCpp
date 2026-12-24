@@ -1,5 +1,6 @@
 // The `modbee` C++ writer (README.md here; modbee-plc LEAN-RUNTIME-DESIGN.md 6.1): plain values and structs, free
 // functions taking `plc::Ctx&`, the data image in `ctx.ram`, ModBee's results where C++ leaves them undefined.
+import { CONST_COPY, flatAt, splitConst } from "./const-init.js";
 import { Instances } from "./instances.js";
 import { Rules, type RuleError } from "./rules.js";
 import type {
@@ -4624,6 +4625,73 @@ class Writer {
 
   /** A variable's initial value, or its type's (a block's own init, a structure's members' defaults). */
   private initVar(ind: string, p: Place, d: VarDeclaration): void {
+    const from = this.c.length;
+    this.initPlace(ind, p, d);
+    if (p.k === "lv" && (p.t.k === "array" || p.t.k === "struct"))
+      this.constInit(ind, p, from);
+  }
+
+  /**
+   * An array's or structure's initial values that are known now, as constant data and one copy, where that is smaller
+   * than the statements (this.c from `from` on) that set them: the C++ compiler runs those in a constexpr object. What
+   * is not known (an address, a call) is set after the copy, as is what is set over it.
+   */
+  private constInit(ind: string, p: Place & { k: "lv" }, from: number): void {
+    if (!this.plainData(p.t)) return;
+    const lines = this.c.slice(from);
+    const split = splitConst(lines, p.cpp);
+    if (split.code <= this.dataLayout(p.t).size + CONST_COPY) return;
+    const n = this.tmpNo++;
+    this.c.length = from;
+    this.c.push(
+      `${ind}{`,
+      `${ind}    struct K${n} { ${this.decl(p.t, "v")}; };`,
+      `${ind}    static constexpr K${n} k${n} = [] {`,
+      `${ind}        K${n} k{};`,
+      ...split.known.map((x) => `        ${x}`),
+      `${ind}        return k;`,
+      `${ind}    }();`,
+      `${ind}    plc::copy(&${p.cpp}, &k${n}, sizeof k${n});`,
+      `${ind}}`,
+      ...split.rest,
+    );
+  }
+  /** What a value of such a type takes on a controller (an address: 4 bytes), and its alignment. */
+  private dataLayout(t: T): { size: number; align: number } {
+    if (t.k === "array") {
+      const of = this.dataLayout(t.of);
+      const n = t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
+      return { size: n * of.size, align: of.align };
+    }
+    if (t.k !== "struct") {
+      const size = t.k === "ref" || t.k === "iface" ? 4 : this.sizeOf(t);
+      return { size, align: t.k === "string" ? (t.wide ? 2 : 1) : size };
+    }
+    const all = { size: 0, align: 1 };
+    const up = (n: number, to: number) => Math.ceil(n / to) * to;
+    for (const f of (this.types.get(t.name)!.definition as StructDefinition)
+      .fields) {
+      const m = this.dataLayout(this.resolve(f.type));
+      for (let i = 0; i < f.names.length; i++)
+        all.size = up(all.size, m.align) + m.size;
+      all.align = Math.max(all.align, m.align);
+    }
+    return { size: up(all.size, all.align), align: all.align };
+  }
+  /** Whether a type's C++ can be made in a constexpr object: no block, no UNION, no relative location in it. */
+  private plainData(t: T): boolean {
+    if (t.k === "array") return this.plainData(t.of);
+    if (t.k !== "struct") return t.k !== "fb" && t.k !== "open";
+    const td = this.types.get(t.name);
+    return (
+      td?.definition.kind === "StructDefinition" &&
+      !td.definition.union &&
+      !this.relLayout(t.name) &&
+      td.definition.fields.every((f) => this.plainData(this.resolve(f.type)))
+    );
+  }
+
+  private initPlace(ind: string, p: Place, d: VarDeclaration): void {
     if (d.sourceSpan?.startLine) this.at = d.sourceSpan;
     const t = p.t;
     if (t.k === "fb" && p.k === "lv" && d.initArguments?.length) {
@@ -5059,11 +5127,7 @@ class Writer {
       const iv = `i${this.tmpNo++}`;
       const n = t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
       this.c.push(`${ind}for (int ${iv} = 0; ${iv} < ${n}; ${iv}++) {`);
-      this.typeDefaults(
-        ind + "    ",
-        `(&${cpp}${"[0]".repeat(t.dims.length)})[${iv}]`,
-        t.of,
-      );
+      this.typeDefaults(ind + "    ", flatAt(cpp, t.dims.length, iv), t.of);
       this.c.push(`${ind}}`);
       return;
     }
@@ -5211,15 +5275,15 @@ class Writer {
       throw new Unsupported("array initial value");
     const t = p.t,
       n = t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
-    const flat = `(&${p.cpp}${"[0]".repeat(t.dims.length)})`;
+    const flat = (i: number) => flatAt(p.cpp, t.dims.length, `${i}`);
     e.elements.slice(0, n).forEach((x, i) => {
-      const el: Place = { k: "lv", cpp: `${flat}[${i}]`, t: t.of };
+      const el: Place = { k: "lv", cpp: flat(i), t: t.of };
       if (x.kind === "DefaultValueExpression")
         this.typeDefaults(ind, el.cpp, t.of);
       else this.assignInit(ind, el, x);
     });
     for (let i = e.elements.length; i < n; i++)
-      this.typeDefaults(ind, `${flat}[${i}]`, t.of);
+      this.typeDefaults(ind, flat(i), t.of);
   }
 
   private structInit(

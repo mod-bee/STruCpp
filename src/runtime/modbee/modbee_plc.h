@@ -302,5 +302,19 @@ template <class T> inline T bswap(T v) {
 }
 inline void copy(void* d, const void* s, size_t n) { __builtin_memmove(d, s, n); }
 inline void zero(void* d, size_t n) { __builtin_memset(d, 0, n); }
+// Element i, counted through all D dimensions, of an array: also in a constant expression, where no index leaves its row.
+template <int D, class T, size_t N> constexpr auto& at(T (&a)[N], size_t i) {
+  if constexpr (D == 1) return a[i];
+  else {
+    constexpr size_t n = sizeof(T) / sizeof(at<D - 1>(a[0], 0));
+    return at<D - 1>(a[i / n], i % n);
+  }
+}
+// A text in a constant object's string (const-init.ts), of at most `cap` characters; the object starts zeroed.
+template <class C, class L> constexpr void text(C* d, size_t cap, const L* s) {
+  size_t i = 0;
+  for (; i < cap && s[i]; i++) d[i] = static_cast<C>(s[i]);
+  d[i] = 0;
+}
 
 }  // namespace plc
