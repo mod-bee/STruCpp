@@ -5,6 +5,10 @@
  * enable_dynamic_creation"; Beckhoff infosys TC3 "__NEW" (tc3_plc_intro/45035998802876043).
  */
 
+import { execFileSync } from "child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
+import { tmpdir } from "os";
+import { join, resolve } from "path";
 import { describe, expect, it } from "vitest";
 import { compile } from "../../src/index.js";
 import { WRITERS, build, errorsOf, runIn, warningsOf } from "./two-writers.js";
@@ -258,8 +262,8 @@ VAR p, last : POINTER TO DWORD; many : INT; again : BOOL; a, b, c : POINTER TO B
   __DELETE(last); last := __NEW(DWORD, 6); again := last <> 0;
 END_PROGRAM`;
   it("is as large as it is set, 8192 bytes when it is not, and gives 0 when it is full", () => {
-    // 24 bytes and a head of 8 each
-    expect(runIn("modbee", FILL, ["many", "again"])).toEqual([256, 1]);
+    // 24 bytes and a head of 8 each; 8 bytes and a bit for each 8 of the memory for itself
+    expect(runIn("modbee", FILL, ["many", "again"])).toEqual([251, 1]);
     const set = compile(FILL, {
       target: "modbee",
       modbeeLimits: { dynamicBytes: 100 },
@@ -288,16 +292,81 @@ END_PROGRAM`;
         "modbee",
         `
 PROGRAM Main
-VAR a, b, c, d : POINTER TO DWORD; k : INT; joined, none : BOOL; END_VAR
+VAR a, b, c, d : POINTER TO DWORD; k, many : INT; joined, none : BOOL; END_VAR
   a := __NEW(DWORD, 1000); b := __NEW(DWORD, 1000);
   __DELETE(a); __DELETE(b);
   c := __NEW(DWORD, 2000); joined := c <> 0; __DELETE(c);
   a := __NEW(DWORD, 2); b := __NEW(DWORD, 2);
   FOR k := 0 TO 3 DO a[k] := 16#FFFFFFFF; END_FOR
-  d := __NEW(DWORD, 2); none := d = 0;
+  REPEAT d := __NEW(DWORD, 2); many := many + 1; UNTIL d = 0 END_REPEAT
+  none := many > 100;
 END_PROGRAM`,
         ["joined", "none"],
       ),
     ).toEqual([1, 1]);
   });
+
+  it("places never overlap, are zeroed, and are found again only by their own address (random)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "strucpp-pool-"));
+    const runtime = resolve(__dirname, "../../src/runtime/modbee");
+    writeFileSync(
+      join(dir, "t.cpp"),
+      `#include "${runtime}/modbee_helpers.cpp"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+int main() {
+    for (uint32_t size : {64u, 104u, 1000u, 8192u, 40000u}) {
+        size = (size + 7) / 8 * 8;
+        uint8_t* pool = static_cast<uint8_t*>(aligned_alloc(8, size));
+        memset(pool, 0, size);
+        std::map<uint8_t*, std::pair<uint32_t, uint32_t>> has;
+        srand(size);
+        for (int i = 0; i < 200000; i++) {
+            if (rand() % 2) {
+                const uint32_t each = 1 + rand() % 24, n = 1 + rand() % (rand() % 10 ? 8 : 60), no = 1 + rand() % 60000;
+                uint8_t* p = static_cast<uint8_t*>(plc_m_new(pool, size, n, each, no));
+                if (!p) { if (has.empty() && n * each + 32 + size / 64 < size) return printf("no room in an empty one\\n"), 1; continue; }
+                if (p < pool || p + n * each > pool + size || (p - pool) % 8) return printf("outside\\n"), 1;
+                auto after = has.lower_bound(p);
+                if (after != has.end() && p + n * each > after->first - 8) return printf("over the next\\n"), 1;
+                if (after != has.begin()) { auto b = std::prev(after); if (b->first + b->second.first > p - 8) return printf("over the last\\n"), 1; }
+                for (uint32_t k = 0; k < n * each; k++) if (p[k]) return printf("not zeroed\\n"), 1;
+                memset(p, 0xa5, n * each);
+                has[p] = {n * each, no};
+            } else if (!has.empty()) {
+                auto it = std::next(has.begin(), rand() % has.size());
+                uint32_t bytes = 0;
+                for (uint8_t* q = it->first - 8; q < it->first + it->second.first; q++)
+                    if (q != it->first && plc_m_drop(pool, size, q, &bytes)) return printf("another address\\n"), 1;
+                if (plc_m_drop(pool, size, it->first, &bytes) != it->second.second || bytes != it->second.first) return printf("lost\\n"), 1;
+                if (plc_m_drop(pool, size, it->first, &bytes)) return printf("twice\\n"), 1;
+                plc_m_free(pool, it->first);
+                if (plc_m_drop(pool, size, it->first, &bytes)) return printf("freed\\n"), 1;
+                has.erase(it);
+            }
+        }
+        free(pool);
+    }
+    puts("ok");
+}
+`,
+    );
+    try {
+      execFileSync("g++", [
+        "-std=c++17",
+        "-O1",
+        "-fsanitize=address,undefined",
+        "-o",
+        join(dir, "t"),
+        join(dir, "t.cpp"),
+      ]);
+      expect(
+        execFileSync(join(dir, "t"), { encoding: "utf8" }).trim(),
+      ).toBe("ok");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60000);
 });

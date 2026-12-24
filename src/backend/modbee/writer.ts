@@ -5007,7 +5007,7 @@ class Writer {
           ]
         : []),
       `${ind}    ${p.cpp} = nullptr;`,
-      `${ind}    plc_m_free(at);`,
+      `${ind}    plc_m_free(IMG.HEAP__, at);`,
       `${ind}}`,
     );
   }
