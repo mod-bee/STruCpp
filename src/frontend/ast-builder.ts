@@ -3515,13 +3515,30 @@ export class ASTBuilder {
 
     // Check for method call expression: instance.method(args)
     if (children.methodCall) {
-      return this.buildMethodCallExpression(getFirstNode(children.methodCall)!);
+      return this.withResultPath(
+        this.buildMethodCallExpression(getFirstNode(children.methodCall)!),
+        children,
+      );
     }
 
     // Check for function call (before variable - both start with Identifier, parser disambiguates)
     if (children.functionCall) {
-      return this.buildFunctionCallExpression(
-        getFirstNode(children.functionCall)!,
+      return this.withResultPath(
+        this.buildFunctionCallExpression(getFirstNode(children.functionCall)!),
+        children,
+      );
+    }
+
+    // Check for a block instance called where it stands (`ts[1](IN := x)`)
+    const callNode = getFirstNode(children.instanceArguments);
+    if (children.variable && callNode) {
+      return this.withResultPath(
+        this.buildInstanceCall(
+          node,
+          getFirstNode(children.variable),
+          callNode.children as CstChildren,
+        ),
+        callNode.children as CstChildren,
       );
     }
 
@@ -4566,7 +4583,54 @@ export class ASTBuilder {
    */
   buildInstanceCallStatement(node: CstNode): FunctionCallStatement {
     const children = node.children as CstChildren;
-    const variableNode = getFirstNode(children.variable);
+    return {
+      kind: "FunctionCallStatement",
+      sourceSpan: nodeToSourceSpan(node),
+      call: this.buildInstanceCall(
+        node,
+        getFirstNode(children.variable),
+        children,
+      ),
+    };
+  }
+
+  /** What an expression reads of a call where it stands: `.Q`, `[...]`, `^`. */
+  private withResultPath<
+    C extends FunctionCallExpression | MethodCallExpression,
+  >(call: C, children: CstChildren): C {
+    const path = getFirstNode(children.resultPath);
+    if (!path) return call;
+    const c = path.children as CstChildren;
+    const steps = [
+      ...getAllNodes(c.identifierOrKeyword).map((n) => ({
+        at: nodeToSourceSpan(n),
+        text: `.${getIdentifierOrKeywordImage(n)}`,
+      })),
+      ...[
+        ...getAllTokens(c.IntegerLiteral),
+        ...getAllTokens(c.PartialAccess),
+      ].map((t) => ({ at: tokenToSourceSpan(t), text: `.${t.image}` })),
+      ...getAllTokens(c.LBracket).map((t) => ({
+        at: tokenToSourceSpan(t),
+        text: "[...]",
+      })),
+      ...getAllTokens(c.Caret).map((t) => ({
+        at: tokenToSourceSpan(t),
+        text: "^",
+      })),
+    ];
+    steps.sort(
+      (a, b) =>
+        a.at.startLine - b.at.startLine || a.at.startCol - b.at.startCol,
+    );
+    return { ...call, resultPath: steps.map((x) => x.text).join("") };
+  }
+
+  private buildInstanceCall(
+    node: CstNode,
+    variableNode: CstNode | undefined,
+    children: CstChildren,
+  ): FunctionCallExpression {
     const instance = variableNode
       ? this.buildVariableExpression(variableNode)
       : undefined;
@@ -4580,15 +4644,11 @@ export class ASTBuilder {
     }
 
     return {
-      kind: "FunctionCallStatement",
+      kind: "FunctionCallExpression",
       sourceSpan: nodeToSourceSpan(node),
-      call: {
-        kind: "FunctionCallExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        functionName: instance?.name ?? "",
-        arguments: args,
-        ...(instance !== undefined ? { instance } : {}),
-      },
+      functionName: instance?.name ?? "",
+      arguments: args,
+      ...(instance !== undefined ? { instance } : {}),
     };
   }
 

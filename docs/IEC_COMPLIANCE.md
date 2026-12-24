@@ -53,7 +53,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 |-----|--------|-------|
 | PROGRAM | Supported | With CONFIGURATION/RESOURCE/TASK structure |
 | FUNCTION | Supported | With return type, all parameter modes |
-| FUNCTION_BLOCK | Supported | Instantiation, invocation, member access |
+| FUNCTION_BLOCK | Supported | Instantiation, invocation, member access. An instance is called by a statement and its outputs are read after it (§7.3.3.2.4); a call inside an expression, `IF ton1(IN := x).Q THEN`, is an error that says so |
 | INTERFACE | Supported | Method prototypes, EXTENDS, interface variables, `?=` — see [Interfaces](#interfaces-666). `PROPERTY` in an INTERFACE (CODESYS) too |
 
 ## Variable Declarations

@@ -2012,6 +2012,99 @@ export class TypeChecker {
   /**
    * Infer type of a function call expression.
    */
+  /**
+   * A call in an expression that has no value there: of a block instance, whose outputs are read after a call by a
+   * statement (IEC 61131-3 7.3.3.2.4), of a block's type, of a program; or whose result is taken apart where it is
+   * called (`F(x).a`). True when it was refused.
+   */
+  private checkCallHasValue(
+    expr: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): boolean {
+    if (this.statementCall === expr) return false;
+    const fail = (message: string): true => {
+      this.addError(
+        message,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return true;
+    };
+    const path = expr.resultPath;
+    if (expr.kind === "FunctionCallExpression") {
+      const at = expr.instance;
+      const written =
+        at?.kind === "VariableExpression"
+          ? `${at.name}${(at.accessChain ?? [])
+              .map((s) =>
+                s.kind === "field"
+                  ? `.${s.name}`
+                  : s.kind === "subscript"
+                    ? "[...]"
+                    : "^",
+              )
+              .join("")}`
+          : expr.functionName;
+      const [head, ...rest] = expr.functionName.split(".");
+      const named: Expression = at ?? {
+        kind: "VariableExpression",
+        sourceSpan: expr.sourceSpan,
+        name: head!,
+        subscripts: [],
+        fieldAccess: rest,
+        isDereference: false,
+      };
+      // a function is called by its name also where a variable has that name
+      const called =
+        !at && this.symbolTables.lookupFunction(expr.functionName)
+          ? undefined
+          : this.accessedTypeOf(named, scope);
+      const type =
+        called !== undefined &&
+        called.arrayDimensions === undefined &&
+        (called.referenceKind === "none" ||
+          called.referenceKind === "reference_to")
+          ? this.symbolTables.lookupFunctionBlock(called.name)
+          : undefined;
+      if (type) {
+        const output =
+          path ??
+          (type.declaration.varBlocks
+            .filter((b) => b.blockType === "VAR_OUTPUT")
+            .flatMap((b) => b.declarations.flatMap((d) => d.names))
+            .concat(type.outputs.map((o) => o.name))
+            .map((n) => `.${n}`)[0] ||
+            undefined);
+        return fail(
+          `'${written}' is an instance of function block '${type.name}': call it as a statement, ${written}(...);` +
+            `${output ? ` and read its output after it, ${written}${output}` : " it has no value"} (IEC 61131-3 7.3.3.2.4)`,
+        );
+      }
+      if (at)
+        return fail(
+          `'${written}' is no instance of a function block: only a function, a method or a block instance can be called`,
+        );
+      const own = scope.lookup(expr.functionName);
+      if (own?.kind === "functionBlock")
+        return fail(
+          `'${written}' is a function block, not an instance of one: declare an instance, call it as a statement and read its output after it (IEC 61131-3 7.3.3.2.4)`,
+        );
+      if (own?.kind === "program")
+        return fail(
+          `'${written}' is a program: call it as a statement, ${written}(...); it has no value`,
+        );
+      if (path)
+        return fail(
+          `'${written}(...)${path}': assign the result of the call to a variable first, and read '${path}' of that`,
+        );
+    } else if (path)
+      return fail(
+        `'${expr.methodName}(...)${path}': assign the result of the call to a variable first, and read '${path}' of that`,
+      );
+    return false;
+  }
+
   private inferFunctionCallType(
     expr: FunctionCallExpression,
     scope: Scope,
@@ -2031,6 +2124,7 @@ export class TypeChecker {
       expr.functionName,
     );
 
+    if (this.checkCallHasValue(expr, scope)) return undefined;
     const nameUpper = expr.functionName.toUpperCase();
     this.checkStandardCallRules(expr, nameUpper, scope);
 
@@ -2334,6 +2428,7 @@ export class TypeChecker {
       this.resolveExprType(arg.value, scope);
     }
 
+    if (this.checkCallHasValue(expr, scope)) return undefined;
     if (!objType || !this.ast) return undefined;
 
     // Get the type name for the object

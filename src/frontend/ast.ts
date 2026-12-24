@@ -1106,6 +1106,8 @@ export interface FunctionCallExpression extends TypedNode {
    * emitted against.
    */
   instance?: Expression;
+  /** What the source reads of the call where it stands (`.Q`): always refused, by the type checker. */
+  resultPath?: string;
 }
 
 /**
@@ -1117,6 +1119,8 @@ export interface MethodCallExpression extends TypedNode {
   object: Expression; // The expression to call the method on
   methodName: string;
   arguments: Argument[];
+  /** As FunctionCallExpression.resultPath. */
+  resultPath?: string;
 }
 
 /**

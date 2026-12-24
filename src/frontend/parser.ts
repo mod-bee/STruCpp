@@ -2500,7 +2500,10 @@ export class STParser extends CstParser {
             this.LA(1).tokenType === tokens.SUPER && this.isSuperAhead(),
         },
         {
-          ALT: () => this.SUBRULE(this.methodCall),
+          ALT: () => {
+            this.SUBRULE(this.methodCall);
+            this.OPTION(() => this.SUBRULE(this.resultPath));
+          },
           GATE: () => this.isMethodCallAhead(),
         },
         {
@@ -2516,8 +2519,19 @@ export class STParser extends CstParser {
         },
         // functionCall and variable both start with Identifier;
         // functionCall needs Ident( lookahead to disambiguate
-        { ALT: () => this.SUBRULE(this.functionCall) },
-        { ALT: () => this.SUBRULE(this.variable) },
+        {
+          ALT: () => {
+            this.SUBRULE(this.functionCall);
+            this.OPTION2(() => this.SUBRULE2(this.resultPath));
+          },
+        },
+        {
+          ALT: () => {
+            this.SUBRULE(this.variable);
+            // `ts[1](IN := x)`, `p^(...)`: no call has a value there, which the checker says
+            this.OPTION3(() => this.SUBRULE(this.instanceArguments));
+          },
+        },
         {
           ALT: () => {
             this.CONSUME(tokens.LParen);
@@ -2528,6 +2542,49 @@ export class STParser extends CstParser {
         },
       ],
       IGNORE_AMBIGUITIES: true,
+    });
+  });
+
+  /** `(args)` after a block instance that is no plain name, in an expression. */
+  public instanceArguments = this.RULE("instanceArguments", () => {
+    this.CONSUME(tokens.LParen);
+    this.OPTION(() => this.SUBRULE(this.argumentList));
+    this.CONSUME(tokens.RParen);
+    this.OPTION2(() => this.SUBRULE(this.resultPath));
+  });
+
+  /**
+   * What follows a call in an expression: `.Q` of `ton1(IN := x).Q`. No call's result is taken apart where it is
+   * called; the checker says how it is written instead.
+   */
+  public resultPath = this.RULE("resultPath", () => {
+    this.AT_LEAST_ONE(() => {
+      this.OR([
+        {
+          ALT: () => {
+            this.CONSUME(tokens.LBracket);
+            this.AT_LEAST_ONE_SEP({
+              SEP: tokens.Comma,
+              DEF: () => this.SUBRULE(this.expression),
+            });
+            this.CONSUME(tokens.RBracket);
+          },
+        },
+        {
+          ALT: () => {
+            this.CONSUME(tokens.Dot);
+            this.OR2({
+              DEF: [
+                { ALT: () => this.SUBRULE(this.identifierOrKeyword) },
+                { ALT: () => this.CONSUME(tokens.IntegerLiteral) },
+                { ALT: () => this.CONSUME(tokens.PartialAccess) },
+              ],
+              IGNORE_AMBIGUITIES: true,
+            });
+          },
+        },
+        { ALT: () => this.CONSUME(tokens.Caret) },
+      ]);
     });
   });
 
@@ -2544,8 +2601,9 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.RParen);
     // Method chaining: .method2(args).method3(args)...
-    this.MANY(() => {
-      this.SUBRULE(this.chainedMethodCall);
+    this.MANY({
+      GATE: () => this.LA(3).tokenType === tokens.LParen,
+      DEF: () => this.SUBRULE(this.chainedMethodCall),
     });
   });
 
