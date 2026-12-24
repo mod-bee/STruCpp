@@ -1264,7 +1264,32 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.RBracket);
     this.CONSUME(tokens.OF);
-    this.SUBRULE(this.dataType);
+    // ARRAY[..] OF ARRAY[..] OF T (CODESYS "Data Type: ARRAY", "Array of arrays"), OF POINTER TO ARRAY[..] OF T
+    this.OR({
+      DEF: [
+        {
+          ALT: () => {
+            this.MANY2(() =>
+              this.OR2([
+                {
+                  ALT: () => {
+                    this.CONSUME(tokens.POINTER);
+                    this.CONSUME(tokens.TO);
+                  },
+                },
+                { ALT: () => this.CONSUME(tokens.REFERENCE_TO) },
+              ]),
+            );
+            this.SUBRULE(this.arrayType);
+          },
+          GATE: () =>
+            this.LA(1).tokenType === tokens.ARRAY ||
+            this.isReferenceToArrayAhead(),
+        },
+        { ALT: () => this.SUBRULE(this.dataType) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
   });
 
   /**

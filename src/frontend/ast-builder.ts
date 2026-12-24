@@ -282,8 +282,19 @@ function usingDirectiveNames(node: CstNode): string[][] {
   );
 }
 
-function getDataTypeName(children: CstChildren): string | undefined {
-  return qualifiedTypeName(children);
+/** The tokens of a node, joined. */
+function textOf(node: CstNode | undefined): string {
+  const tokens: IToken[] = [];
+  const visit = (n: CstNode): void => {
+    for (const child of Object.values(n.children).flat())
+      if ("image" in child) tokens.push(child);
+      else visit(child);
+  };
+  if (node) visit(node);
+  return tokens
+    .sort((a, b) => a.startOffset - b.startOffset)
+    .map((t) => t.image)
+    .join("_");
 }
 
 /**
@@ -1652,17 +1663,13 @@ export class ASTBuilder {
       dimensions.push(this.buildArrayDimension(dimNode));
     }
 
-    // Get element type from dataType
-    const dataTypeNode = getFirstNode(children.dataType);
-    const elementType: TypeReference = dataTypeNode
-      ? this.buildTypeReference(dataTypeNode)
-      : {
-          kind: "TypeReference",
-          sourceSpan: nodeToSourceSpan(node),
-          name: "INT",
-          isReference: false,
-          referenceKind: "none",
-        };
+    const elementType = this.arrayElementType(children) ?? {
+      kind: "TypeReference",
+      sourceSpan: nodeToSourceSpan(node),
+      name: "INT",
+      isReference: false,
+      referenceKind: "none",
+    };
 
     return {
       kind: "ArrayDefinition",
@@ -1670,6 +1677,62 @@ export class ASTBuilder {
       dimensions,
       elementType,
     };
+  }
+
+  /** The element type of an arrayType: a data type, or an array written there, named after its bounds and elements. */
+  private arrayElementType(children: CstChildren): TypeReference | undefined {
+    const dataTypeNode = getFirstNode(children.dataType);
+    if (dataTypeNode) return this.buildTypeReference(dataTypeNode);
+    const arrayNode = getFirstNode(children.arrayType);
+    if (!arrayNode) return undefined;
+    const array = this.buildArrayDefinition(arrayNode);
+    const bound = (e: Expression | undefined, node: CstNode | undefined) => {
+      const value = node && this.extractIntegerFromExpression(node);
+      if (value === undefined || !e) return { e, text: textOf(node) };
+      const literal: Expression = {
+        kind: "LiteralExpression",
+        sourceSpan: e.sourceSpan,
+        literalType: "INT",
+        value,
+        rawValue: String(value),
+      };
+      return { e: literal, text: String(value) };
+    };
+    const dims = getAllNodes(
+      (arrayNode.children as CstChildren).arrayDimension,
+    );
+    const parts = array.dimensions.map((d, i) => {
+      if (d.isVariableLength) return "ANY";
+      const [lo, hi] = getAllNodes(
+        (dims[i]!.children as CstChildren).expression,
+      );
+      const start = bound(d.start, lo),
+        end = bound(d.end, hi);
+      if (start.e) d.start = start.e;
+      if (end.e) d.end = end.e;
+      return `${start.text}_${end.text}`;
+    });
+    const of = array.elementType;
+    const chain =
+      of.referenceChain ??
+      (of.referenceKind === "none" ? [] : [of.referenceKind]);
+    const name = ["__ARRAY", ...parts, "OF", ...chain, of.name, of.maxLength]
+      .filter((x) => x !== undefined)
+      .join("_")
+      .replace(/-/g, "M")
+      .replace(/\W/g, "_")
+      .toUpperCase();
+    return this.withReferencePrefixes(
+      {
+        kind: "TypeReference",
+        sourceSpan: nodeToSourceSpan(arrayNode),
+        name,
+        isReference: false,
+        referenceKind: "none",
+        elementArray: { name, definition: array },
+      },
+      children,
+    );
   }
 
   /**
@@ -1680,21 +1743,11 @@ export class ASTBuilder {
   buildPointerToArrayTypeReference(arrayNode: CstNode): TypeReference {
     const arrayChildren = arrayNode.children as CstChildren;
 
-    // Get element type from nested dataType
-    const elementTypeNode = getFirstNode(arrayChildren.dataType);
-    let elementTypeName = "INT";
-    let elementMaxLength: number | string | undefined;
-    if (elementTypeNode) {
-      const elemChildren = elementTypeNode.children as CstChildren;
-      const elemName = getDataTypeName(elemChildren);
-      if (elemName) {
-        elementTypeName = elemName;
-      }
-      // The element's own declared length — `STRING(23)` in
-      // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
-      const length = this.buildTypeReference(elementTypeNode).maxLength;
-      if (length !== undefined) elementMaxLength = length;
-    }
+    // The element's type, with its own declared length — `STRING(23)` in
+    // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
+    const element = this.arrayElementType(arrayChildren);
+    const elementTypeName = element?.name ?? "INT";
+    const elementMaxLength = element?.maxLength;
 
     // Extract integer bounds from dimensions
     const dimNodes = getAllNodes(arrayChildren.arrayDimension);
@@ -1727,9 +1780,10 @@ export class ASTBuilder {
       if (elementMaxLength !== undefined) {
         result.elementMaxLength = elementMaxLength;
       }
-      const elementChain = this.elementReferenceChain(elementTypeNode);
+      const elementChain = this.elementReferenceChain(element);
       if (elementChain) result.elementReferenceChain = elementChain;
     }
+    if (element?.elementArray) result.elementArray = element.elementArray;
     return result;
   }
 
@@ -2538,21 +2592,11 @@ export class ASTBuilder {
       }
     }
 
-    // Get element type from nested dataType
-    const elementTypeNode = getFirstNode(arrayChildren.dataType);
-    let elementTypeName = "INT";
-    let elementMaxLength: number | string | undefined;
-    if (elementTypeNode) {
-      const elemChildren = elementTypeNode.children as CstChildren;
-      const elemName = getDataTypeName(elemChildren);
-      if (elemName) {
-        elementTypeName = elemName;
-      }
-      // The element's own declared length — `STRING(23)` in
-      // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
-      const length = this.buildTypeReference(elementTypeNode).maxLength;
-      if (length !== undefined) elementMaxLength = length;
-    }
+    // The element's type, with its own declared length — `STRING(23)` in
+    // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
+    const element = this.arrayElementType(arrayChildren);
+    const elementTypeName = element?.name ?? "INT";
+    const elementMaxLength = element?.maxLength;
 
     // Create synthetic name based on whether it's VLA or fixed
     const dimSuffix = ndims > 1 ? `${ndims}D` : "1D";
@@ -2603,8 +2647,9 @@ export class ASTBuilder {
       result.elementMaxLength = elementMaxLength;
     }
     // Also on an ARRAY[*], whose element type is otherwise only in its name.
-    const elementChain = this.elementReferenceChain(elementTypeNode);
+    const elementChain = this.elementReferenceChain(element);
     if (elementChain) result.elementReferenceChain = elementChain;
+    if (element?.elementArray) result.elementArray = element.elementArray;
     return result;
   }
 
@@ -2613,11 +2658,9 @@ export class ASTBuilder {
    * `ARRAY[0..3] OF POINTER TO INT`), or undefined for a plain element.
    */
   private elementReferenceChain(
-    elementTypeNode: CstNode | undefined,
+    element: TypeReference | undefined,
   ): ReferenceKind[] | undefined {
-    if (!elementTypeNode) return undefined;
-    const element = this.buildTypeReference(elementTypeNode);
-    if (element.referenceKind === "none") return undefined;
+    if (!element || element.referenceKind === "none") return undefined;
     return element.referenceChain ?? [element.referenceKind];
   }
 

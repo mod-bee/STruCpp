@@ -5,6 +5,7 @@
  *
  *   state : (Idle, Running) := Idle;    →  TYPE __INLINE_ENUM_MAIN_STATE : (Idle, Running); END_TYPE
  *   level : INT(0..100) := 50;          →  TYPE __INLINE_SUBRANGE_MAIN_LEVEL : INT(0..100); END_TYPE
+ *   a : ARRAY[1..2] OF ARRAY[0..2] OF INT;  →  TYPE __ARRAY_0_2_OF_INT : ARRAY[0..2] OF INT; END_TYPE
  *
  * The parser keeps such a type where it was written (`TypeReference.
  * inlineDefinition`), so `parse()` returns the source as the user wrote it:
@@ -12,7 +13,9 @@
  * merged unit, before semantic analysis, and from then on the declaration is
  * an ordinary use of a declared type.
  *
- * Names are derived from the owning POU (or type) and the first declared
+ * An array of arrays: one TYPE for all inner arrays written alike, so that they are of one type.
+ *
+ * The other names are derived from the owning POU (or type) and the first declared
  * variable, so C++ code can name them. Two declarations that derive the same
  * name, or one that matches a declared TYPE, are reported as errors.
  *
@@ -425,12 +428,41 @@ function qualifyBody(
   qualifyTree(node, { local, variables, globalMembers, errors });
 }
 
+/** Declare the inner arrays of arrays of arrays, those inside them first. */
+function lowerArraysOfArrays(unit: CompilationUnit): void {
+  const known = new Set(unit.types.map((t) => t.name.toUpperCase()));
+  const visit = (node: unknown): void => {
+    if (node === null || typeof node !== "object") return;
+    if (Array.isArray(node)) {
+      node.forEach(visit);
+      return;
+    }
+    for (const [key, value] of Object.entries(node))
+      if (key !== "sourceSpan") visit(value);
+    const type = node as TypeReference;
+    if (type.kind !== "TypeReference" || !type.elementArray) return;
+    const { name, definition } = type.elementArray;
+    delete type.elementArray;
+    if (known.has(name)) return;
+    known.add(name);
+    unit.types.push({
+      kind: "TypeDeclaration",
+      sourceSpan: definition.sourceSpan,
+      name,
+      definition,
+    });
+  };
+  visit([...unit.types]);
+  visit({ ...unit, types: [] });
+}
+
 /**
  * Declare every anonymous enumeration and subrange in `unit` as a TYPE and
  * point its declaration at it. Mutates `unit`; a unit with none is untouched.
  * Returns the name collisions and ambiguous members it found.
  */
 export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
+  lowerArraysOfArrays(unit);
   const hoisted: TypeDeclaration[] = [];
 
   for (const program of unit.programs) {
