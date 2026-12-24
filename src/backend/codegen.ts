@@ -114,6 +114,7 @@ import {
   resolveArrayElementAccessType,
   resolveFieldDeclaration as resolveFieldDeclarationUtil,
   type AccessLookup,
+  type AccessType,
   resolveArrayElementType as resolveArrayElementTypeUtil,
   MAX_TYPE_ALIAS_DEPTH,
   resolveArrayShapeByName,
@@ -3367,9 +3368,12 @@ export class CodeGenerator {
     for (const [i, step] of steps.entries()) {
       if (type === undefined) return undefined;
       if (step.kind === "subscript") {
-        const element: string | undefined = this.ast
-          ? resolveArrayElementTypeUtil(type, this.ast)
-          : undefined;
+        const element: string | undefined = this.elementTypeName(
+          type,
+          undefined,
+          expr.name.toUpperCase(),
+          steps.slice(0, i + 1),
+        );
         // `m[i][j]` of a two-dimensional array is `m[i, j]`
         if (element !== undefined || steps[i - 1]?.kind !== "subscript")
           type = element;
@@ -3400,19 +3404,8 @@ export class CodeGenerator {
           this.expressionTypeName(expr.object),
           expr.methodName,
         )?.returnType?.name;
-      case "FunctionCallExpression": {
-        const dot = expr.functionName.indexOf(".");
-        if (dot <= 0) return undefined;
-        const prefix = expr.functionName.substring(0, dot).toUpperCase();
-        const owner =
-          prefix === "THIS"
-            ? this.currentFBName
-            : prefix === "SUPER"
-              ? this.currentFBExtends
-              : this.currentScopeVarTypes.get(prefix);
-        return this.findMethodDecl(owner, expr.functionName.substring(dot + 1))
-          ?.returnType?.name;
-      }
+      case "FunctionCallExpression":
+        return this.calledDecl(expr)?.returnType?.name;
       default:
         return undefined;
     }
@@ -3754,8 +3747,8 @@ export class CodeGenerator {
    * parameter of its base, STRUCT EXTENDS), any other argument itself.
    */
   private referenceBindTarget(value: Expression): string {
-    return this.isReferenceToVariable(value)
-      ? `${this.generateExpression(value)}.target()`
+    return this.namesByReference(value)
+      ? `${this.generateAliasLvalue(value)}.target()`
       : `*${this.generateAddressOf(value)}`;
   }
 
@@ -3913,11 +3906,14 @@ export class CodeGenerator {
       const target =
         typeof object === "string"
           ? object
-          : this.heldStorage(
+          : this.referencedInstance(
               object,
-              this.globalRefOf(object.name.toUpperCase())!,
-              "",
-              holds,
+              this.heldStorage(
+                object,
+                this.globalRefOf(object.name.toUpperCase())!,
+                "",
+                holds,
+              ),
             );
       this.argOverrides = overrides;
       const codes = this.generateCallArguments(objectType, method, args);
@@ -3958,7 +3954,10 @@ export class CodeGenerator {
       temps.push(`auto ${tmp} = ${code};`);
       return tmp;
     });
-    const target = this.renderLockedTail(object, temps);
+    const target = this.referencedInstance(
+      object,
+      this.renderLockedTail(object, temps),
+    );
     const call = `${ref.acc}with_lock([&](auto* __glk){ return ${target}.${method}(${callArgs.join(", ")}); })`;
     return temps.length === 0
       ? call
@@ -6942,7 +6941,10 @@ export class CodeGenerator {
           if (trimmed) base.accessChain = trimmed;
           else delete base.accessChain;
         }
-        return this.renderAccessTail("(*__glk)", base, upper);
+        return this.referencedInstance(
+          base,
+          this.renderAccessTail("(*__glk)", base, upper),
+        );
       });
       this.emit(
         `${indent}${globalRef.acc}with_lock([&](auto* __glk){ ${obj}.set_${propWrite.propertyName}(${tmp}); });`,
@@ -7103,12 +7105,13 @@ export class CodeGenerator {
     // Any other source is bound in place: a shared global's own storage, not
     // a copy read under its lock (IEC 61131-3 Ed.3 6.4.4.10.3; a reference
     // is not locked, as in CODESYS).
-    const source = this.isReferenceToVariable(stmt.source)
-      ? `${this.generateExpression(stmt.source)}.target()`
-      : this.generateAliasLvalue(stmt.source);
+    const source = this.referencedInstance(
+      stmt.source,
+      this.generateAliasLvalue(stmt.source),
+    );
     const targetKind =
       stmt.target.kind === "VariableExpression"
-        ? this.refAssignTargetKind(stmt.target)
+        ? this.referenceKindOf(stmt.target)
         : undefined;
     if (targetKind === "ref_to") {
       this.emit(`${indent}${target} = REF(${source});`);
@@ -7119,10 +7122,99 @@ export class CodeGenerator {
   }
 
   /**
-   * The reference kind of a REF= target: a variable's own, or for a member or
-   * element (`s.r`, `arr[1]`) the declared kind of what it lands on.
+   * The instance a call or a method is of, written as `code`: through a
+   * REFERENCE TO (a variable, `s.r`, `arr[1]`, a method's result) what it
+   * names, whose own type then chooses the method.
    */
-  private refAssignTargetKind(target: VariableExpression): string | undefined {
+  private referencedInstance(expr: Expression, code: string): string {
+    return this.namesByReference(expr) ? `${code}.target()` : code;
+  }
+  /** Whether the steps from a variable (or from a value of `rootType`) end at a REFERENCE TO. */
+  private chainNamesByReference(
+    rootType: string | undefined,
+    nameUpper: string,
+    chain: AccessStep[],
+  ): boolean {
+    return (
+      this.pathType(rootType, nameUpper, chain)?.referenceKind ===
+      "reference_to"
+    );
+  }
+  /**
+   * The type an index at the end of `chain` gives: an array's element, or for
+   * `p[i]` of a POINTER TO what it points to; `arrayType` is the array's when
+   * the path cannot be followed.
+   */
+  private elementTypeName(
+    arrayType: string,
+    rootType: string | undefined,
+    nameUpper: string,
+    chain: AccessStep[],
+  ): string | undefined {
+    return (
+      this.pathType(rootType, nameUpper, chain)?.name ??
+      (this.ast ? resolveArrayElementTypeUtil(arrayType, this.ast) : undefined)
+    );
+  }
+  private pathType(
+    rootType: string | undefined,
+    nameUpper: string,
+    chain: AccessStep[],
+  ): AccessType | undefined {
+    const root: AccessType | undefined =
+      this.currentScopeVarTypeRefs.get(nameUpper) ??
+      (rootType !== undefined
+        ? { name: rootType, referenceKind: "none" }
+        : undefined);
+    if (root === undefined) return undefined;
+    const path = { accessChain: chain } as VariableExpression;
+    return resolveAccessType(root, path, this.accessLookup);
+  }
+  private namesByReference(expr: Expression): boolean {
+    switch (expr.kind) {
+      case "ParenthesizedExpression":
+        return this.namesByReference(expr.expression);
+      case "VariableExpression":
+        return this.referenceKindOf(expr) === "reference_to";
+      case "MethodCallExpression":
+        return (
+          this.findMethodDecl(
+            this.expressionTypeName(expr.object),
+            expr.methodName,
+          )?.returnType?.referenceKind === "reference_to"
+        );
+      case "FunctionCallExpression":
+        return (
+          this.calledDecl(expr)?.returnType?.referenceKind === "reference_to"
+        );
+      default:
+        return false;
+    }
+  }
+  /** The function, or the method written `inst.M(...)`, a call runs. */
+  private calledDecl(
+    expr: FunctionCallExpression,
+  ): { returnType?: TypeReference } | undefined {
+    const upper = expr.functionName.toUpperCase();
+    const dot = upper.indexOf(".");
+    if (dot <= 0)
+      return this.ast?.functions.find((f) => f.name.toUpperCase() === upper);
+    const prefix = upper.substring(0, dot);
+    const owner =
+      prefix === "THIS"
+        ? this.currentFBName
+        : prefix === "SUPER"
+          ? this.currentFBExtends
+          : this.currentScopeVarTypes.get(prefix);
+    return this.findMethodDecl(owner, upper.substring(dot + 1));
+  }
+
+  /**
+   * The reference kind of a REF= target or of an instance called: a
+   * variable's own, or for a member or element (`s.r`, `arr[1]`) the declared
+   * kind of what it lands on.
+   */
+  private referenceKindOf(target: VariableExpression): string | undefined {
     const nameUpper = target.name.toUpperCase();
     const hasAccess =
       target.subscripts.length > 0 ||
@@ -8089,18 +8181,6 @@ export class CodeGenerator {
       }
     }
 
-    // A member or element of what a REFERENCE TO variable refers to: the
-    // reference is implicit (CODESYS "Data Type: REFERENCE TO"), so the
-    // access is on its target.
-    if (
-      this.currentScopeVarRefKinds.get(nameUpper) === "reference_to" &&
-      (expr.fieldAccess.length > 0 ||
-        expr.subscripts.length > 0 ||
-        (expr.accessChain !== undefined && expr.accessChain.length > 0))
-    ) {
-      result = `${result}.target()`;
-    }
-
     return this.renderAccessTail(result, expr, nameUpper);
   }
 
@@ -8264,7 +8344,14 @@ export class CodeGenerator {
     nameUpper: string,
     indexCode: (e: Expression) => string = (e) => this.generateExpression(e),
   ): string {
-    let result = base;
+    // A member or element of what a REFERENCE TO variable refers to: the
+    // reference is implicit (CODESYS "Data Type: REFERENCE TO"), so the
+    // access is on its target.
+    let result =
+      this.hasAccessTail(expr) &&
+      this.currentScopeVarRefKinds.get(nameUpper) === "reference_to"
+        ? `${base}.target()`
+        : base;
 
     // Use ordered access chain when available (preserves interleaving)
     if (expr.accessChain && expr.accessChain.length > 0) {
@@ -8297,13 +8384,23 @@ export class CodeGenerator {
       // Subscripted, the fields belong to the ELEMENT: an FB element's member
       // renamed for a method of its block (`ISOPEN_`) is found through it.
       if (expr.subscripts.length > 0 && currentType !== undefined) {
-        currentType = this.ast
-          ? resolveArrayElementTypeUtil(currentType, this.ast)
-          : undefined;
+        const element = [
+          { kind: "subscript" as const, indices: expr.subscripts },
+        ];
+        if (this.chainNamesByReference(currentType, nameUpper, element))
+          result += ".target()";
+        currentType = this.elementTypeName(
+          currentType,
+          undefined,
+          nameUpper,
+          element,
+        );
       }
       for (let i = 0; i < expr.fieldAccess.length; i++) {
         const field = expr.fieldAccess[i]!;
         const isLast = i === expr.fieldAccess.length - 1;
+        const inReference =
+          !isLast && this.isReferenceToMember(currentType, field);
         // Partial access: `.0`/`.%X0` for a bit, `.%B1`, `.%W0`, `.%D1` for a
         // wider part. Shifted by the part's width, so index 0 is the least
         // significant.
@@ -8328,6 +8425,7 @@ export class CodeGenerator {
           ? `${field}_`
           : field;
         result += `.${fieldCppName}`;
+        if (inReference) result += ".target()";
         if (!isLast) {
           currentType = fieldType;
         }
@@ -8363,9 +8461,19 @@ export class CodeGenerator {
   ): string {
     let result = base;
     let currentType = rootType ?? this.currentScopeVarTypes.get(baseNameUpper);
+    let inReference = false;
 
     for (let i = 0; i < chain.length; i++) {
       const step = chain[i]!;
+      // a member or element of what a REFERENCE TO on the way names
+      if (inReference) result += ".target()";
+      inReference =
+        i < chain.length - 1 &&
+        this.chainNamesByReference(
+          rootType,
+          baseNameUpper,
+          chain.slice(0, i + 1),
+        );
 
       switch (step.kind) {
         case "field": {
@@ -8411,9 +8519,12 @@ export class CodeGenerator {
           // A field after the subscript belongs to the element's type (an FB
           // element's output renamed for a method of its block, `ISOPEN_`).
           if (currentType !== undefined) {
-            currentType = this.ast
-              ? resolveArrayElementTypeUtil(currentType, this.ast)
-              : undefined;
+            currentType = this.elementTypeName(
+              currentType,
+              rootType,
+              baseNameUpper,
+              chain.slice(0, i + 1),
+            );
           }
           break;
         }
@@ -9126,7 +9237,12 @@ export class CodeGenerator {
           .length > 0
       ) {
         return this.renderMethodCallHeld(
-          ref ? expr.object : this.generateExpression(expr.object),
+          ref
+            ? expr.object
+            : this.referencedInstance(
+                expr.object,
+                this.generateExpression(expr.object),
+              ),
           ref ? this.accessType(expr.object) : objectType,
           resolvedName,
           expr.arguments,
@@ -9147,7 +9263,10 @@ export class CodeGenerator {
     } else {
       resolvedName = this.resolveMethodNameGlobal(expr.methodName);
     }
-    const obj = this.generateExpression(expr.object);
+    const obj = this.referencedInstance(
+      expr.object,
+      this.generateExpression(expr.object),
+    );
     const args = this.generateCallArguments(
       objectType,
       expr.methodName,
@@ -9724,6 +9843,23 @@ export class CodeGenerator {
     );
   }
 
+  /** `SIZEOF(INT)`, `SIZEOF(MyStruct)`: of a type's name instead of a variable. */
+  private sizeOfType(expr: FunctionCallExpression): string | undefined {
+    const arg = expr.arguments[0]?.value;
+    if (
+      arg?.kind !== "VariableExpression" ||
+      this.hasAccessTail(arg) ||
+      arg.isDereference ||
+      this.isVariableInScope(arg.name.toUpperCase())
+    )
+      return undefined;
+    if (isElementaryType(arg.name))
+      return `IEC_SIZEOF(${this.typeCodeGen.mapTypeToCpp(arg.name.toUpperCase())}{})`;
+    return this.isUserDefinedType(arg.name) || this.isFBType(arg.name)
+      ? `static_cast<IEC_UDINT>(sizeof(strucpp::${arg.name}))`
+      : undefined;
+  }
+
   /**
    * Generate C++ for a function call expression.
    * Handles: dotted method calls (THIS.method, SUPER.method, instance.method),
@@ -9781,7 +9917,12 @@ export class CodeGenerator {
           0
       ) {
         return this.renderMethodCallHeld(
-          ref ? instanceExpr : this.instanceBaseName(prefix),
+          ref
+            ? instanceExpr
+            : this.referencedInstance(
+                instanceExpr,
+                this.instanceBaseName(prefix),
+              ),
           varType,
           resolvedMethod,
           expr.arguments,
@@ -9815,11 +9956,18 @@ export class CodeGenerator {
         // the referenced instance (NULL is a runtime error, 6.6.6.5.2).
         const member =
           varType !== undefined && this.isInterfaceType(varType) ? "->" : ".";
-        return `${this.instanceBaseName(prefix)}${member}${resolvedMethod}(${args.join(", ")})`;
+        const instance = this.referencedInstance(
+          instanceExpr,
+          this.instanceBaseName(prefix),
+        );
+        return `${instance}${member}${resolvedMethod}(${args.join(", ")})`;
       }
     }
 
     const nameUpper = expr.functionName.toUpperCase();
+
+    const typeSize = nameUpper === "SIZEOF" && this.sizeOfType(expr);
+    if (typeSize) return typeSize;
 
     // SUPER^() — parent body call
     if (nameUpper === "SUPER" && this.currentFBExtends) {
@@ -10892,14 +11040,17 @@ export class CodeGenerator {
           ];
     const last = steps[steps.length - 1];
     if (last?.kind !== "field") return undefined;
-    for (const step of steps.slice(0, -1)) {
+    for (const [i, step] of steps.slice(0, -1).entries()) {
       if (!currentType) break;
       if (step.kind === "field") {
         currentType = this.resolveMemberType(currentType, step.name);
       } else if (step.kind === "subscript") {
-        currentType = this.ast
-          ? resolveArrayElementTypeUtil(currentType, this.ast)
-          : undefined;
+        currentType = this.elementTypeName(
+          currentType,
+          undefined,
+          nameUpper,
+          steps.slice(0, i + 1),
+        );
       }
       // (p^: the declared type of a pointer is what it points to)
     }
@@ -10944,8 +11095,10 @@ export class CodeGenerator {
         }
       }
       objectCode =
-        this.generateVariableExpression(baseExpr) +
-        this.memberSeparator(currentType);
+        this.referencedInstance(
+          baseExpr,
+          this.generateVariableExpression(baseExpr),
+        ) + this.memberSeparator(currentType);
     }
 
     return { objectCode, propertyName: propName };
@@ -11443,7 +11596,7 @@ export class CodeGenerator {
           : undefined;
       if (
         landed !== undefined &&
-        (landed.referenceKind ?? "none") === "none" &&
+        ["none", "reference_to"].includes(landed.referenceKind ?? "none") &&
         this.isFBType(landed.name)
       ) {
         return landed.name;
@@ -11578,15 +11731,7 @@ export class CodeGenerator {
     call: FunctionCallExpression,
     indent: string,
   ): void {
-    // A block instance reached through a REFERENCE TO variable is called on
-    // the instance it refers to.
-    const throughReference =
-      call.instance === undefined &&
-      this.currentScopeVarRefKinds.get(call.functionName.toUpperCase()) ===
-        "reference_to";
-    const rawName = throughReference
-      ? `${this.resolveVariableBaseName(call.functionName)}.target()`
-      : this.resolveVariableBaseName(call.functionName);
+    const rawName = this.resolveVariableBaseName(call.functionName);
 
     // An instance held in a shared global (the global or an element of it) is
     // called in place under that global's lock.
@@ -11601,6 +11746,20 @@ export class CodeGenerator {
             fieldAccess: [],
             isDereference: false,
           };
+    // A block instance reached through a REFERENCE TO is called on the
+    // instance it refers to.
+    const instanceCode = (): string =>
+      call.instance !== undefined
+        ? this.referencedInstance(
+            call.instance,
+            this.generateExpression(call.instance),
+          )
+        : rawName.includes(".")
+          ? this.dottedInstanceName(rawName, call.sourceSpan)
+          : this.referencedInstance(
+              instanceExpr,
+              this.instanceBaseName(rawName),
+            );
 
     // EN FALSE: the block is not called and no input or output is passed
     // (IEC 61131-3 6.6.1.5: IF EN THEN call; ENO := TRUE; ELSE ENO := FALSE)
@@ -11621,19 +11780,16 @@ export class CodeGenerator {
       if (this.isGlobalAccess(instanceExpr)) {
         const lockUpper = instanceExpr.name.toUpperCase();
         const target = this.renderUnderLock(lockUpper, inner, () =>
-          this.renderAccessTail("(*__glk)", instanceExpr, lockUpper),
+          this.referencedInstance(
+            instanceExpr,
+            this.renderAccessTail("(*__glk)", instanceExpr, lockUpper),
+          ),
         );
         this.emit(
           `${inner}${this.globalRefOf(instanceExpr.name)!.acc}with_lock([&](auto* __glk){ ${target}.ENO = false; });`,
         );
       } else {
-        const instance =
-          call.instance !== undefined
-            ? this.generateExpression(call.instance)
-            : rawName.includes(".")
-              ? this.dottedInstanceName(rawName, call.sourceSpan)
-              : this.instanceBaseName(rawName);
-        this.emit(`${inner}${instance}.ENO = false;`);
+        this.emit(`${inner}${instanceCode()}.ENO = false;`);
       }
       if (enoArg !== undefined) {
         this.emitCaptureToLvalue(
@@ -11688,12 +11844,7 @@ export class CodeGenerator {
         ),
         indent,
         (inner) => {
-          let target =
-            call.instance !== undefined
-              ? this.generateExpression(call.instance)
-              : rawName.includes(".")
-                ? this.dottedInstanceName(rawName, call.sourceSpan)
-                : this.instanceBaseName(rawName);
+          let target = instanceCode();
           if (call.instance !== undefined && this.mayTakeLock(call.instance)) {
             const ptr = `__gfi${this.tempVarCounter++}`;
             this.emit(`${inner}auto* ${ptr} = &(${target});`);
@@ -11719,12 +11870,7 @@ export class CodeGenerator {
     // A shared global's mutex is bypassed here for the same reason binding one
     // to an inout bypasses it: the caller holds the instance across the call,
     // so a lock spanning it would not be the thing protecting it.
-    const instanceName =
-      call.instance !== undefined
-        ? this.generateExpression(call.instance)
-        : rawName.includes(".")
-          ? this.dottedInstanceName(rawName, call.sourceSpan)
-          : this.instanceBaseName(rawName);
+    const instanceName = instanceCode();
 
     // Extract implicit EN/ENO parameters
     const { enExpr, enoVar, enoNegated, filteredArgs } = this.extractEnEno(
@@ -12472,7 +12618,10 @@ export class CodeGenerator {
       target = instance;
     } else {
       target = this.renderUnderLock(lockUpper, indent, () =>
-        this.renderAccessTail("(*__glk)", instance, lockUpper),
+        this.referencedInstance(
+          instance,
+          this.renderAccessTail("(*__glk)", instance, lockUpper),
+        ),
       );
     }
     const inner = indent + this.options.indent;
@@ -12806,10 +12955,13 @@ export class CodeGenerator {
       fieldAccess: parts.slice(1),
       isDereference: false,
     };
-    return this.renderAccessTail(
-      this.instanceBaseName(head),
+    return this.referencedInstance(
       expr,
-      head.toUpperCase(),
+      this.renderAccessTail(
+        this.instanceBaseName(head),
+        expr,
+        head.toUpperCase(),
+      ),
     );
   }
 

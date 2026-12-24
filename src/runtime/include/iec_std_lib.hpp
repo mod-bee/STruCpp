@@ -2294,6 +2294,12 @@ inline IEC_UDINT IEC_SIZEOF(const T&) noexcept {
     return static_cast<IEC_UDINT>(sizeof(T));
 }
 
+/** A pointer: its address, not the element distance kept beside it. */
+template<typename T>
+inline IEC_UDINT IEC_SIZEOF(const IEC_Ptr<T>&) noexcept {
+    return static_cast<IEC_UDINT>(sizeof(void*));
+}
+
 /**
  * STRING / WSTRING: the character buffer, not the forcing wrapper.
  *

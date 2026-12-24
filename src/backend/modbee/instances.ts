@@ -31,6 +31,7 @@ import type {
   VarDeclaration,
   VariableExpression,
 } from "../../frontend/ast.js";
+import { FB_INIT, ownMethod } from "../../semantic/fb-lifecycle.js";
 import type { T } from "./writer.js";
 
 /** What the writer knows of the program. */
@@ -58,6 +59,8 @@ const ANY: Source = "*";
 interface Variable {
   t: T;
   key: string;
+  /** A VAR_IN_OUT: its instance is the caller's, of a derived block too. */
+  inout?: boolean;
 }
 interface Body {
   fb?: string;
@@ -137,6 +140,7 @@ export class Instances {
             vars.set(n, {
               t,
               key: b.blockType === "VAR_EXTERNAL" ? `@.${n}` : key(n, b),
+              inout: b.blockType === "VAR_IN_OUT",
             });
         }
     return vars;
@@ -219,7 +223,13 @@ export class Instances {
         inst: this.p.candidates(b.fb).map((n) => `=${n}`),
       };
       if (steps[0]?.kind === "dereference") steps = steps.slice(1);
-    } else at = b.vars.get(name) ?? this.outside(name, b);
+    } else {
+      const v = b.vars.get(name) ?? this.outside(name, b);
+      at =
+        v && "inout" in v && v.inout && v.t.k === "fb"
+          ? { t: v.t, inst: [v.key] }
+          : v;
+    }
     for (const s of steps) {
       if (!at) return undefined;
       if (s.kind === "dereference") {
@@ -228,7 +238,11 @@ export class Instances {
       } else if (s.kind === "field")
         at = this.member(this.follow(at).t, s.name.toUpperCase());
       else if (at.t.k === "ref" && !at.t.auto)
-        at = { t: at.t.to }; // p[i]: the instances after the one it names, of the type it is declared to
+        // p[i]: the instance it names, or one after it, of the type it is declared to
+        at =
+          at.t.to.k === "fb"
+            ? { t: at.t.to, inst: [at.key ?? ANY, `=${at.t.to.name}`] }
+            : { t: at.t.to };
       else {
         at = this.follow(at);
         if (at.t.k === "open") at = { ...at, t: at.t.of };
@@ -423,6 +437,8 @@ export class Instances {
         continue;
       }
       if (p.dir !== "out") this.store(p.t, p.key, a.value, b);
+      if (p.dir === "inout" && p.t.k === "fb")
+        this.give(p.key, this.sources(a.value, b));
       if (p.dir === "in") continue;
       const at = this.place(a.value, b);
       if (at?.key && tracked(at.t)) this.give(at.key, [p.key]);
@@ -493,6 +509,17 @@ export class Instances {
         const v = at(n.toUpperCase());
         if (!v) continue;
         if (d.address && tracked(v.t)) this.give(v.key, [ANY]);
+        // the arguments of FB_Init, each block's of the chain
+        if (d.initArguments?.length && v.t.k === "fb")
+          for (const q of this.p.chain(v.t.name)) {
+            const m = ownMethod(q, FB_INIT);
+            if (!m) continue;
+            const params = this.params(m.varBlocks, (x) => `?${FB_INIT}.${x}`);
+            const mine = d.initArguments.filter((a) =>
+              params.some((x) => x.name === a.name?.toUpperCase()),
+            );
+            this.pass(mine, params, b);
+          }
         if (d.initialValue) this.store(v.t, v.key, d.initialValue, b);
       }
   }
@@ -568,6 +595,7 @@ export class Instances {
               x.name.toUpperCase(),
             );
             if (v) this.exposeAll(v.t, v.key);
+            if (v?.inout) this.give(v.key, [ANY]);
             this.expose(x.value, { vars: new Map() });
           });
         }

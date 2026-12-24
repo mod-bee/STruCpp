@@ -1351,7 +1351,31 @@ export class TypeChecker {
           : rootDeclaration
             ? resolveArrayShape(rootDeclaration, this.ast)
             : undefined;
-      for (const step of steps) {
+      const root =
+        path !== undefined
+          ? path.rootType
+          : (rootDeclaration as AccessType | undefined);
+      for (const [i, step] of steps.entries()) {
+        // p[i] is what the pointer names, i of them on (CODESYS "Index access to pointers"): the type stays
+        if (
+          step.kind === "subscript" &&
+          root &&
+          resolveAccessType(
+            root,
+            { ...expr, accessChain: steps.slice(0, i) },
+            this.accessLookup,
+          )?.referenceKind === "pointer_to"
+        ) {
+          for (const idx of step.indices) this.resolveExprType(idx, scope);
+          if (step.indices.length > 1)
+            this.addError(
+              `A POINTER TO takes one index, p[i]; '${expr.name}' has ${step.indices.length} here`,
+              expr.sourceSpan.startLine,
+              expr.sourceSpan.startCol,
+              expr.sourceSpan.file,
+            );
+          continue;
+        }
         if (step.kind === "subscript" && shape) {
           for (const idx of step.indices) this.resolveExprType(idx, scope);
           if (step.indices.length < shape.dims.length) {
@@ -1967,7 +1991,9 @@ export class TypeChecker {
     if (type === undefined || isGenericGroupType(type)) return true;
     const bool = ELEMENTARY_TYPES["BOOL"];
     if (type.typeKind === "elementary") {
-      if ((type as ElementaryType).name.toUpperCase() === "BOOL") return true;
+      // (BIT, which CODESYS takes here too, is refused where it is declared)
+      const name = (type as ElementaryType).name.toUpperCase();
+      if (name === "BOOL" || name === "BIT") return true;
       if (bool && untypedIntegerFits(operand, bool)) return true;
     }
     const plain = expr.operator === "AND_THEN" ? "AND" : "OR";
@@ -4366,7 +4392,8 @@ export class TypeChecker {
       !this.isExactlyKnownType(declared.name) ||
       canonicalElementaryName(declared.name.toUpperCase()) ===
         canonicalElementaryName(base.toUpperCase()) ||
-      this.structExtends(declared.name, base);
+      this.structExtends(declared.name, base) ||
+      this.blockExtends(declared.name, base);
     if (
       isVariable &&
       sameType &&

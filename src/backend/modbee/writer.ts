@@ -4,6 +4,7 @@ import { Instances } from "./instances.js";
 import { Rules, type RuleError } from "./rules.js";
 import type {
   AccessPathStep,
+  Argument,
   ArrayLiteralExpression,
   CaseStatement,
   CompilationUnit,
@@ -37,6 +38,12 @@ import type {
 import type { ModbeeCppLibrary, SourceSpan } from "../../types.js";
 import { translateIECString } from "../codegen-utils.js";
 import { characterCount } from "../../semantic/type-checker.js";
+import {
+  FB_EXIT,
+  FB_INIT,
+  FB_INIT_SYSTEM_INPUTS,
+  ownMethod,
+} from "../../semantic/fb-lifecycle.js";
 
 // ---------------------------------------------------------------------------------------------------------- types
 
@@ -777,12 +784,14 @@ const SELECT_FNS = ["ABS", "NEG", "MOVE", "MIN", "MAX", "LIMIT", "SEL", "MUX"];
 
 /** A place a value is read from or written to: a C++ lvalue, a bit of the image, or bytes of the image. */
 type Place =
-  /** `set`: a property of a STRING, structure or array type; `cpp` is the copy its GET gives. */
+  /** `set`: a property of a STRING, structure or array type; `cpp` is the copy its GET gives. `dyn`: an instance that
+   *  may be of a type derived from its own (THIS, a VAR_IN_OUT, what a reference names). */
   | {
       k: "lv";
       cpp: string;
       t: T;
       set?: (v: string) => string;
+      dyn?: boolean;
     }
   | { k: "bit"; at: string; bit: number; t: T }
   | { k: "mem"; at: string; t: T }
@@ -2499,7 +2508,14 @@ class Writer {
         throw new Refused(
           `VAR_CONFIG: ${key} AT ${d.address}: VAR_CONFIG gives a location only to a variable declared AT %I*, %Q* or %M* (IEC 61131-3 6.5.5.4)`,
         );
-      if (d.initialValue)
+      // (an instance is not built twice: FB_Init has run)
+      if (
+        t.k === "fb" &&
+        d.initialValue?.kind === "StructInitializerExpression" &&
+        this.chain(t.name).some((q) => ownMethod(q, FB_INIT))
+      )
+        this.initMembers("    ", { k: "lv", cpp, t }, d.initialValue);
+      else if (d.initialValue)
         this.assignInit("    ", { k: "lv", cpp, t }, d.initialValue);
     }
     // every variable AT %I*, %Q*, %M* of the instances has its address
@@ -4056,15 +4072,6 @@ class Writer {
     } as unknown as Expression;
   }
 
-  /** Whether the instance an expression names may be of a type derived from its own (THIS, a VAR_IN_OUT, r^). */
-  private dynamicObject(e: Expression): boolean {
-    if (e.kind !== "VariableExpression") return false;
-    const last = e.accessChain?.[e.accessChain.length - 1];
-    if (last?.kind === "dereference") return true;
-    if (e.fieldAccess.length || e.subscripts.length) return false;
-    return this.scope.vars.get(e.name.toUpperCase())?.dyn === true;
-  }
-
   /**
    * `obj.M(...)`, `M(...)` in a block, `SUPER.M(...)`: the method's C++ call, or undefined when the call is no
    * method's. Exact where the instance is named as such, else through the dispatcher (the bytecode's genMethod).
@@ -4131,7 +4138,7 @@ class Writer {
       found.decl.isAbstract ||
       (!isSuper &&
         this.typeIds.has(type) &&
-        (ptr !== undefined || this.dynamicObject(obj)));
+        (ptr !== undefined || (pl.k === "lv" && pl.dyn === true)));
     if (ptr === undefined && !dyn)
       return {
         text: `${this.fn(`${found.owner}__${m}`)}(ctx, static_cast<::${found.owner}*>(&(${self}))${args.map((x) => `, ${x}`).join("")})`,
@@ -4263,6 +4270,14 @@ class Writer {
       ],
     );
     if (cb) this.enter(cb);
+    const exit = ownMethod(fb, FB_EXIT);
+    if (exit)
+      this.warnings.push({
+        message: `FB_Exit of '${fb.name}' is not called: an instance stays until its program is replaced`,
+        line: exit.sourceSpan.startLine,
+        column: exit.sourceSpan.startCol,
+        ...(exit.sourceSpan.file ? { file: exit.sourceSpan.file } : {}),
+      });
     for (const m of fb.methods) if (!m.isAbstract) this.writeMethod(name, m);
     for (const pr of fb.properties) this.writeProperty(name, pr);
   }
@@ -4433,7 +4448,10 @@ class Writer {
     first: string[] = [],
   ): void {
     this.scope = {
-      ...this.bodyScope(name, "init", blocks, "self."),
+      // a block's: an initial value or an argument of FB_Init may name a variable of its base, or THIS
+      ...(this.fbs.has(name)
+        ? this.fbScope(name, name, "init")
+        : this.bodyScope(name, "init", blocks, "self.")),
       kind: "init",
     };
     this.beginBody(`${name}__init`, name, []);
@@ -4523,6 +4541,12 @@ class Writer {
   /** A variable's initial value, or its type's (a block's own init, a structure's members' defaults). */
   private initVar(ind: string, p: Place, d: VarDeclaration): void {
     const t = p.t;
+    if (t.k === "fb" && p.k === "lv" && d.initArguments?.length) {
+      this.newInstance(ind, p.cpp, t.name, d.initArguments);
+      if (d.initialValue?.kind === "StructInitializerExpression")
+        this.initMembers(ind, p, d.initialValue);
+      return;
+    }
     if (d.initialValue) {
       this.assignInit(ind, p, d.initialValue);
       return;
@@ -4532,16 +4556,44 @@ class Writer {
       return;
     }
     if (p.k !== "lv") return;
-    if (t.k === "fb") {
-      this.c.push(`${ind}${this.fn(`${t.name}__init`)}(ctx, &(${p.cpp}));`);
-      return;
-    }
     this.typeDefaults(ind, p.cpp, t);
+  }
+
+  /**
+   * A block's instance as it starts: its variables at their initial values, then each FB_Init of the block and of those
+   * it extends, the base's first, with the declaration's arguments (CODESYS "Method: FB_Init, FB_Reinit"); bInitRetains
+   * TRUE, bInCopyCode FALSE, as the C++ backend.
+   */
+  private newInstance(
+    ind: string,
+    cpp: string,
+    type: string,
+    args: Argument[] = [],
+  ): void {
+    this.c.push(`${ind}${this.fn(`${type}__init`)}(ctx, &(${cpp}));`);
+    // a derived block's FB_Init repeats its base's inputs: the base is given their values too
+    const own = this.chain(type).flatMap((q) => {
+      const m = ownMethod(q, FB_INIT);
+      return m ? [{ owner: q.name.toUpperCase(), m }] : [];
+    });
+    if (!own.length) return;
+    const values = this.callArgs(
+      this.paramsOf(own[0]!.m.varBlocks),
+      args,
+      `${type}.FB_Init`,
+    );
+    values.splice(0, FB_INIT_SYSTEM_INPUTS, "1", "0");
+    for (const { owner, m } of own.reverse()) {
+      const given = values.slice(0, this.paramsOf(m.varBlocks).length);
+      this.c.push(
+        `${ind}${this.fn(`${owner}__${FB_INIT}`)}(ctx, static_cast<::${owner}*>(&(${cpp})), ${given.join(", ")});`,
+      );
+    }
   }
 
   private typeDefaults(ind: string, cpp: string, t: T): void {
     if (t.k === "fb") {
-      this.c.push(`${ind}${this.fn(`${t.name}__init`)}(ctx, &(${cpp}));`);
+      this.newInstance(ind, cpp, t.name);
       return;
     }
     if (t.k === "elem" || t.k === "string") {
@@ -4719,14 +4771,21 @@ class Writer {
   ): void {
     if (p.k !== "lv") throw new Unsupported("structure initial value");
     const t = p.t;
-    if (t.k === "fb")
-      this.c.push(`${ind}${this.fn(`${t.name}__init`)}(ctx, &(${p.cpp}));`);
+    if (t.k === "fb") this.newInstance(ind, p.cpp, t.name);
     else {
       // the members it does not name at their type's values (a VAR_CONFIG initializer replaces a value already set)
       if (this.scope.kind === "init")
         this.c.push(`${ind}plc::zero(&${p.cpp}, sizeof ${p.cpp});`);
       this.typeDefaults(ind, p.cpp, t);
     }
+    this.initMembers(ind, p, e);
+  }
+  private initMembers(
+    ind: string,
+    p: Place & { k: "lv" },
+    e: StructInitializerExpression,
+  ): void {
+    const t = p.t;
     for (const el of e.elements) {
       // a member AT %I*, %Q*, %M*: at the address VAR_CONFIG gives it, which also takes this value (writeVarConfig)
       if (this.partlyMember(t, el.name.toUpperCase())) continue;
@@ -6697,8 +6756,21 @@ class Writer {
 
   // ------------------------------------------------------------------------------------------------- places
 
+  /** What a reference, pointer or interface given by a call is as a place: a REFERENCE TO what it names. */
+  private namedBy(call: string, t: T, keepRef: boolean): Place {
+    return t.k === "ref" && t.auto && !keepRef
+      ? {
+          k: "lv",
+          cpp: `(*plc::deref(ctx, ${call}, ${this.site()}))`,
+          t: t.to,
+          dyn: true,
+        }
+      : { k: "lv", cpp: call, t };
+  }
   private place(e: Expression): Place {
     if (e.kind === "ParenthesizedExpression") return this.place(e.expression);
+    const keepRef = this.keepRef;
+    if (e.kind !== "VariableExpression") this.keepRef = false; // not for the arguments of a call
     if (e.kind === "FunctionCallExpression" && !e.operation) {
       // a function's STRING, structure or array result: the caller's temporary
       const f = this.functions.get(e.functionName.toUpperCase());
@@ -6708,6 +6780,8 @@ class Writer {
           : undefined;
       if (f && ret && this.aggregate(ret))
         return { k: "lv", cpp: this.userCall(f, e), t: ret };
+      if (f && ret && (ret.k === "ref" || ret.k === "iface"))
+        return this.namedBy(this.userCall(f, e), ret, keepRef);
     }
     if (
       e.kind === "MethodCallExpression" ||
@@ -6718,6 +6792,9 @@ class Writer {
       const mc = this.methodCall(e);
       if (mc?.ret && this.aggregate(mc.ret))
         return { k: "lv", cpp: mc.text, t: mc.ret };
+      // what the call gives names an instance: a.Next().M()
+      if (mc?.ret && (mc.ret.k === "ref" || mc.ret.k === "iface"))
+        return this.namedBy(mc.text, mc.ret, keepRef);
     }
     if (e.kind !== "VariableExpression")
       throw new Unsupported(`a place of ${e.kind}`);
@@ -6832,7 +6909,8 @@ class Writer {
       return pl;
     }
     let cpp = base.cpp,
-      t = base.t;
+      t = base.t,
+      dyn = base.dyn === true;
     const chain = e.accessChain ?? [
       ...(e.subscripts.length
         ? [{ kind: "subscript" as const, indices: e.subscripts }]
@@ -6845,11 +6923,14 @@ class Writer {
       if (t.k === "ref" && t.auto && !(last && keepRef)) {
         cpp = `(*plc::deref(ctx, ${cpp}, ${this.site()}))`;
         t = t.to;
+        dyn = true;
       }
     };
     follow(!chain.length);
     for (const [si, step] of chain.entries()) {
       if (si) follow(false);
+      const derived = dyn;
+      dyn = step.kind === "dereference";
       if (part) {
         // a part of a part (d.%W1.%B1)
         const p2 =
@@ -6925,9 +7006,7 @@ class Writer {
             t.k === "iface" ? `plc::deref(ctx, ${cpp}, ${this.site()})` : obj,
             owner,
             f,
-            t.k === "ref" ||
-              chain[si - 1]?.kind === "dereference" ||
-              (chain.length === 1 && base.dyn === true),
+            t.k === "ref" || derived,
             name === "__LV__"
               ? undefined
               : {
@@ -6993,6 +7072,16 @@ class Writer {
         t = this.memberT(t, f);
         cpp = `${cpp}.${this.id(f)}`;
       } else if (step.kind === "subscript") {
+        if (t.k === "ref" && t.ptr) {
+          // p[i]: what lies i of its type after what p names, (p + i * SIZEOF(type))^ (CODESYS "Index access to pointers")
+          if (step.indices.length !== 1)
+            throw new Refused("a POINTER takes one index");
+          const ix = this.expr(step.indices[0]!, elemT("LINT"));
+          cpp = `plc::deref(ctx, ${cpp}, ${this.site()})[(ptrdiff_t)(${ix})]`;
+          t = t.to;
+          dyn = true;
+          continue;
+        }
         if (t.k === "string") {
           // a STRING as an ARRAY[0..n] OF BYTE, a WSTRING of WORD (the bytecode's asBytes)
           if (step.indices.length !== 1)
@@ -7048,7 +7137,7 @@ class Writer {
       }
     }
     if (chain.length && !part) follow(true);
-    return part ?? { k: "lv", cpp, t };
+    return part ?? { k: "lv", cpp, t, dyn };
   }
 
   /**
@@ -7095,7 +7184,7 @@ class Writer {
   /** The block instance a call runs: by name, a member (C.COOLING) or an array element (units[i]); a program by its name. */
   private fbInstance(
     call: FunctionCallExpression,
-  ): { cpp: string; t: { k: "fb"; name: string } } | undefined {
+  ): { cpp: string; t: { k: "fb"; name: string }; dyn?: boolean } | undefined {
     let pl: Place;
     try {
       if (call.instance) pl = this.place(call.instance);
@@ -7116,11 +7205,11 @@ class Writer {
     }
     if (pl.t.k !== "fb") return undefined;
     if (pl.k !== "lv") throw new Unsupported("located block");
-    return { cpp: pl.cpp, t: pl.t };
+    return { cpp: pl.cpp, t: pl.t, dyn: pl.dyn === true };
   }
 
   private fbCall(call: FunctionCallExpression, ind: string): void {
-    const { cpp: instCpp, t } = this.fbInstance(call)!;
+    const { cpp: instCpp, t, dyn } = this.fbInstance(call)!;
     const inst = { cpp: instCpp };
     // the address of a computed instance (t[i]) is worked out once, as the bytecode's genBlockCall
     const once = instCpp.includes("[");
@@ -7301,7 +7390,7 @@ class Writer {
     }
     const named = call.instance ?? this.nameExpr(call.functionName);
     const body =
-      this.typeIds.has(t.name) && this.dynamicObject(named)
+      this.typeIds.has(t.name) && dyn
         ? this.dispatchCall(t.name, "", `&(${inst.cpp})`, [], named)
         : `${this.fn(`${t.name}__body`)}(ctx, &(${inst.cpp}))`;
     // an instance a task of its own runs: the program's call passes its inputs only (6.8.2 e)

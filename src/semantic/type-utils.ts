@@ -1027,6 +1027,12 @@ export function resolveAccessType(
       const outer = referenceLevels(current)[0];
       if (outer !== "pointer_to" && outer !== "ref_to") return undefined;
       current = dereferenced(current);
+    } else if (
+      step.kind === "subscript" &&
+      referenceLevels(current)[0] === "pointer_to"
+    ) {
+      // p[i]: (p + i * SIZEOF(type))^ (CODESYS "Index access to pointers")
+      current = step.indices.length === 1 ? dereferenced(current) : undefined;
     } else if (current.referenceKind !== "none") {
       return undefined;
     } else if (step.kind === "subscript") {
