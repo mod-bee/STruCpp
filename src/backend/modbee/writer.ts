@@ -915,6 +915,9 @@ export interface ModbeeOutput {
 class Unsupported extends Error {}
 /** A program ModBee refuses, as its bytecode compiler does. */
 class Refused extends Error {}
+/** IEC 61131-3 Primary_Expr has no Array_Init: an array literal is an initial value (Array_Spec_Init) only. */
+const ARRAY_LITERAL =
+  "An array literal stands only in a declaration, as an initial value (IEC 61131-3): declare a variable with it, for example under VAR CONSTANT, and name that here";
 
 /** The bytes __NEW has when the controller's settings say nothing. */
 const DYNAMIC_BYTES = 8192;
@@ -5761,11 +5764,8 @@ class Writer {
   }
 
   private assign(target: Expression, value: Expression, ind: string): void {
-    // IEC 61131-3 Primary_Expr has no Array_Init: an array literal is an initial value (Array_Spec_Init) only
     if (value.kind === "ArrayLiteralExpression")
-      throw new Refused(
-        "An array literal in a statement (only in an initial value) cannot be built for a ModBee controller",
-      );
+      throw new Refused(ARRAY_LITERAL);
     const p = this.place(target);
     if (p.k === "lv" && p.set) {
       // a property of a STRING, structure or array type: the value made in a place of its own, then given to SET
@@ -6645,6 +6645,7 @@ class Writer {
         throw new Unsupported("REF of a bit");
       }
     }
+    if (e.kind === "ArrayLiteralExpression") throw new Refused(ARRAY_LITERAL);
     throw new Unsupported(`expression ${e.kind}`);
   }
 
@@ -7397,6 +7398,7 @@ class Writer {
       if (mc?.ret && (mc.ret.k === "ref" || mc.ret.k === "iface"))
         return this.namedBy(mc.text, mc.ret, keepRef);
     }
+    if (e.kind === "ArrayLiteralExpression") throw new Refused(ARRAY_LITERAL);
     if (e.kind !== "VariableExpression")
       throw new Unsupported(`a place of ${e.kind}`);
     return this.varPlace(e);

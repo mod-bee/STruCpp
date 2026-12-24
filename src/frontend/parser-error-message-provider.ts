@@ -103,6 +103,7 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   structInitializer: "parsing a structure initializer",
   structElementInitializer: "parsing a structure initializer element",
   dataType: "parsing a data type",
+  typeOrArray: "parsing a data type",
   singleTypeDeclaration: "parsing a type declaration",
   structType: "parsing a STRUCT type",
   simpleEnumType: "parsing an enum type",

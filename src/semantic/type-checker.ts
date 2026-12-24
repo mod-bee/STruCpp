@@ -1386,6 +1386,11 @@ export class TypeChecker {
       }
 
       if (symbol.kind !== "variable" && symbol.kind !== "constant") {
+        // a function's result (`F[i] := v`): its type is judged where it is
+        // assigned, its indexes here
+        for (const step of steps ?? [])
+          if (step.kind === "subscript")
+            for (const idx of step.indices) this.checkIndex(idx, scope);
         return undefined;
       }
 

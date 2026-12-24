@@ -293,9 +293,21 @@ PROGRAM Main VAR s : S; b : B; n : DINT; END_VAR n := F(s); b(); END_PROGRAM`);
   });
 
   it("refuses an array literal in a statement: an initial value only (IEC 61131-3 Primary_Expr has no Array_Init)", () => {
-    expect(errors(`PROGRAM Main VAR a : ARRAY[0..1] OF INT; END_VAR a := [1, 2]; END_PROGRAM`)).toEqual([
-      "An array literal in a statement (only in an initial value) cannot be built for a ModBee controller",
-    ]);
+    const literal =
+      "An array literal stands only in a declaration, as an initial value (IEC 61131-3): declare a variable with it, for example under VAR CONSTANT, and name that here";
+    expect(errors(`PROGRAM Main VAR a : ARRAY[0..1] OF INT; END_VAR a := [1, 2]; END_PROGRAM`)).toEqual([literal]);
+    // as an argument too: of a block, a function, a method, and of a parameter that is no array
+    const pous = `FUNCTION_BLOCK B VAR_INPUT a : ARRAY[0..1] OF INT; END_VAR
+METHOD M : INT VAR_INPUT a : ARRAY[0..1] OF INT; END_VAR M := a[1]; END_METHOD END_FUNCTION_BLOCK
+FUNCTION F : INT VAR_INPUT a : ARRAY[0..1] OF INT; END_VAR F := a[1]; END_FUNCTION
+FUNCTION G : INT VAR_INPUT a : INT; END_VAR G := a; END_FUNCTION\n`;
+    for (const call of ["b1(a := [1, 2]);", "n := F([1, 2]);", "n := b1.M(a := [1, 2]);", "n := G([1, 2]);"]) {
+      const r = build(`${pous}PROGRAM Main VAR b1 : B; n : INT; END_VAR\n${call}\nEND_PROGRAM`);
+      expect(r.errors.map((e) => [e.message, e.line]), call).toEqual([[literal, 6]]);
+    }
+    // what the error advises
+    expect(errors(`${pous}PROGRAM Main VAR CONSTANT t : ARRAY[0..1] OF INT := [1, 2]; END_VAR VAR b1 : B; n : INT; END_VAR
+b1(a := t); n := F(t) + b1.M(a := t); END_PROGRAM`)).toEqual([]);
     expect(errors(`PROGRAM Main VAR a : ARRAY[0..1] OF INT := [1, 2]; END_VAR a[0] := a[1]; END_PROGRAM`)).toEqual([]);
   });
 

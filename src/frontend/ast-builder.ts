@@ -472,6 +472,9 @@ function parseIECNumeric(raw: string): number {
  * Builds an AST from a Chevrotain CST.
  */
 export class ASTBuilder {
+  /** `enumsAreInts`: see {@link collectGlobalConstants}. */
+  constructor(private readonly enumsAreInts = false) {}
+
   /**
    * Map of constant names to their integer values, populated per POU.
    * Used by extractIntegerFromExpression to resolve array dimension bounds
@@ -598,7 +601,7 @@ export class ASTBuilder {
   /**
    * The values of the data types with named values (IEC 61131-3 6.4.4.3: `T : INT (A := 1, B)`), as `T.A`: they
    * are constants of their base type, so an array bound may be one. An enumeration without a base type has no
-   * numeric value (6.4.4.2) and gives none.
+   * numeric value (6.4.4.2) and gives none, but with `enumsAreInts` (CODESYS: its base is INT) it does.
    */
   private namedValueConstants(typeNodes: CstNode[]): Map<string, number> {
     const found = new Map<string, number>();
@@ -611,7 +614,10 @@ export class ASTBuilder {
       }
       for (const decl of decls) {
         const def = decl.definition;
-        if (def.kind !== "EnumDefinition" || def.baseType === undefined)
+        if (
+          def.kind !== "EnumDefinition" ||
+          (def.baseType === undefined && !this.enumsAreInts)
+        )
           continue;
         let next = 0;
         for (const member of def.members) {
@@ -1025,21 +1031,14 @@ export class ASTBuilder {
       ? getIdentifierOrKeywordDeclared(idOrKwNodes[0])
       : "";
 
-    // Get return type from the dataType subrule
-    const dataTypeNode = getFirstNode(children.dataType);
-    let returnType: TypeReference;
-    if (dataTypeNode) {
-      returnType = this.buildTypeReference(dataTypeNode);
-    } else {
-      // Fallback to VOID if no return type specified
-      returnType = {
-        kind: "TypeReference",
-        sourceSpan: nodeToSourceSpan(node),
-        name: "VOID",
-        isReference: false,
-        referenceKind: "none",
-      };
-    }
+    // VOID if no return type specified
+    const returnType: TypeReference = this.writtenType(children) ?? {
+      kind: "TypeReference",
+      sourceSpan: nodeToSourceSpan(node),
+      name: "VOID",
+      isReference: false,
+      referenceKind: "none",
+    };
 
     // Scan for constants before building var blocks (for array dimension resolution)
     this.scanVarBlocksForConstants(getAllNodes(children.varBlock));
@@ -1232,11 +1231,7 @@ export class ASTBuilder {
     const declaredName = nameToken ? declaredImageOf(nameToken) : "";
 
     // Optional return type
-    let returnType: TypeReference | undefined;
-    const dataTypeNode = getFirstNode(children.dataType);
-    if (dataTypeNode) {
-      returnType = this.buildTypeReference(dataTypeNode);
-    }
+    const returnType = this.writtenType(children);
 
     // VAR blocks (VAR_INPUT)
     const varBlocks: VarBlock[] = [];
@@ -1299,11 +1294,7 @@ export class ASTBuilder {
     const isOverride = !!children.OVERRIDE;
 
     // Optional return type
-    let returnType: TypeReference | undefined;
-    const dataTypeNode = getFirstNode(children.dataType);
-    if (dataTypeNode) {
-      returnType = this.buildTypeReference(dataTypeNode);
-    }
+    const returnType = this.writtenType(children);
 
     // VAR blocks (uses methodVarBlock which supports VAR_INST)
     const varBlocks: VarBlock[] = [];
@@ -1397,16 +1388,13 @@ export class ASTBuilder {
     else if (children.INTERNAL) visibility = "INTERNAL";
 
     // Property type
-    const dataTypeNode = getFirstNode(children.dataType);
-    const type: TypeReference = dataTypeNode
-      ? this.buildTypeReference(dataTypeNode)
-      : {
-          kind: "TypeReference",
-          sourceSpan: nodeToSourceSpan(node),
-          name: "INT",
-          isReference: false,
-          referenceKind: "none",
-        };
+    const type: TypeReference = this.writtenType(children) ?? {
+      kind: "TypeReference",
+      sourceSpan: nodeToSourceSpan(node),
+      name: "INT",
+      isReference: false,
+      referenceKind: "none",
+    };
 
     // GET block
     let getter: Statement[] | undefined;
@@ -1663,7 +1651,7 @@ export class ASTBuilder {
       dimensions.push(this.buildArrayDimension(dimNode));
     }
 
-    const elementType = this.arrayElementType(children) ?? {
+    const elementType = this.writtenType(children) ?? {
       kind: "TypeReference",
       sourceSpan: nodeToSourceSpan(node),
       name: "INT",
@@ -1679,8 +1667,11 @@ export class ASTBuilder {
     };
   }
 
-  /** The element type of an arrayType: a data type, or an array written there, named after its bounds and elements. */
-  private arrayElementType(children: CstChildren): TypeReference | undefined {
+  /** The type of a typeOrArray: a data type, or an array written there, named after its bounds and elements. */
+  private writtenType(parent: CstChildren): TypeReference | undefined {
+    const node = getFirstNode(parent.typeOrArray);
+    if (!node) return undefined;
+    const children = node.children as CstChildren;
     const dataTypeNode = getFirstNode(children.dataType);
     if (dataTypeNode) return this.buildTypeReference(dataTypeNode);
     const arrayNode = getFirstNode(children.arrayType);
@@ -1745,7 +1736,7 @@ export class ASTBuilder {
 
     // The element's type, with its own declared length — `STRING(23)` in
     // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
-    const element = this.arrayElementType(arrayChildren);
+    const element = this.writtenType(arrayChildren);
     const elementTypeName = element?.name ?? "INT";
     const elementMaxLength = element?.maxLength;
 
@@ -2594,7 +2585,7 @@ export class ASTBuilder {
 
     // The element's type, with its own declared length — `STRING(23)` in
     // `ARRAY [0..3] OF STRING(23)`. The array's bounds are a different node.
-    const element = this.arrayElementType(arrayChildren);
+    const element = this.writtenType(arrayChildren);
     const elementTypeName = element?.name ?? "INT";
     const elementMaxLength = element?.maxLength;
 
@@ -5359,17 +5350,19 @@ export function buildAST(
 
 /**
  * Integer VAR_GLOBAL CONSTANTs of all sources, upper-case name to value, for array bounds and string lengths. A
- * constant may use one of another source, whatever their order.
+ * constant may use one of another source, whatever their order. `enumsAreInts`: the values of enumerations without a
+ * base type too (CODESYS).
  */
 export function collectGlobalConstants(
   csts: CstNode[],
   seed: Record<string, number> = {},
+  enumsAreInts = false,
 ): Map<string, number> {
   const found = new Map<string, number>();
   for (let before = -1; before !== found.size; ) {
     before = found.size;
     for (const cst of csts) {
-      const builder = new ASTBuilder();
+      const builder = new ASTBuilder(enumsAreInts);
       for (const [name, value] of [...Object.entries(seed), ...found]) {
         builder.setGlobalConstant(name, value);
       }

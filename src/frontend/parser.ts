@@ -256,7 +256,7 @@ export class STParser extends CstParser {
     // IEC 61131-3 Table 20 3: a function without function result
     this.OPTION2(() => {
       this.CONSUME(tokens.Colon);
-      this.SUBRULE(this.dataType);
+      this.SUBRULE(this.typeOrArray);
     });
     this.MANY2(() => this.SUBRULE(this.usingDirective));
     this.MANY(() => {
@@ -471,7 +471,7 @@ export class STParser extends CstParser {
       // Optional return type
       this.OPTION(() => {
         this.CONSUME(tokens.Colon);
-        this.SUBRULE(this.dataType);
+        this.SUBRULE(this.typeOrArray);
       });
       // Optional VAR_INPUT blocks
       this.MANY(() => {
@@ -541,7 +541,7 @@ export class STParser extends CstParser {
     // Optional return type
     this.OPTION3(() => {
       this.CONSUME(tokens.Colon);
-      this.SUBRULE(this.dataType);
+      this.SUBRULE(this.typeOrArray);
     });
     this.MANY3(() => this.SUBRULE(this.usingDirective));
     // VAR blocks inside method
@@ -631,7 +631,7 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.Identifier);
     this.CONSUME(tokens.Colon);
-    this.SUBRULE(this.dataType);
+    this.SUBRULE(this.typeOrArray);
     // GET and/or SET blocks
     this.MANY(() => {
       this.OR2({
@@ -1264,7 +1264,14 @@ export class STParser extends CstParser {
     });
     this.CONSUME(tokens.RBracket);
     this.CONSUME(tokens.OF);
-    // ARRAY[..] OF ARRAY[..] OF T (CODESYS "Data Type: ARRAY", "Array of arrays"), OF POINTER TO ARRAY[..] OF T
+    this.SUBRULE(this.typeOrArray);
+  });
+
+  /**
+   * A data type, or an array written there: the elements of an array (ARRAY[..] OF ARRAY[..] OF T, CODESYS "Data Type:
+   * ARRAY", "Array of arrays"; OF POINTER TO ARRAY[..] OF T), the result of a function or a method, a property.
+   */
+  public typeOrArray = this.RULE("typeOrArray", () => {
     this.OR({
       DEF: [
         {

@@ -895,6 +895,7 @@ function runPipeline(
     const sourceConstants = collectGlobalConstants(
       constantCsts,
       globalConstants,
+      mergedOptions.codesys === true,
     );
     const primaryAst = buildAST(
       parseResult.cst,

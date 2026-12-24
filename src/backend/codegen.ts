@@ -8446,6 +8446,16 @@ export class CodeGenerator {
     );
   }
 
+  /** An index; an enumeration's value as its integer (CODESYS). */
+  private indexText(
+    e: Expression,
+    indexCode: (e: Expression) => string,
+  ): string {
+    return e.resolvedType?.typeKind === "enum"
+      ? `strucpp::iec_enum_int(${indexCode(e)})`
+      : indexCode(e);
+  }
+
   /**
    * Render an expression's access chain (subscripts / field access / bit access /
    * dereference) onto a given base string. Factored out of
@@ -8485,11 +8495,11 @@ export class CodeGenerator {
     // iec_runtime_fault(ArrayBounds) on -fno-exceptions MCU targets — instead of
     // the unchecked operator[]/operator() that silently corrupts memory.
     if (expr.subscripts.length > 1) {
-      const args = expr.subscripts.map(indexCode);
+      const args = expr.subscripts.map((e) => this.indexText(e, indexCode));
       result += `.at(${args.join(", ")})`;
     } else {
       for (const sub of expr.subscripts) {
-        result += `.at(${indexCode(sub)})`;
+        result += `.at(${this.indexText(sub, indexCode)})`;
       }
     }
 
@@ -8626,10 +8636,10 @@ export class CodeGenerator {
           // MCU targets. operator[] stays unchecked+constexpr for the debug-table
           // generator's &arr[i] address-of expressions; POU bodies use .at().
           if (step.indices.length > 1) {
-            const args = step.indices.map(indexCode);
+            const args = step.indices.map((e) => this.indexText(e, indexCode));
             result += `.at(${args.join(", ")})`;
           } else if (step.indices.length === 1) {
-            result += `.at(${indexCode(step.indices[0]!)})`;
+            result += `.at(${this.indexText(step.indices[0]!, indexCode)})`;
           }
           // A field after the subscript belongs to the element's type (an FB
           // element's output renamed for a method of its block, `ISOPEN_`).
