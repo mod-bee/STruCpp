@@ -507,18 +507,21 @@ function unify(a: Typed, b: Typed): Typed {
   if (b.lit === "default") return a;
   if (a.lit && b.lit)
     return a.lit === "real" || b.lit === "real"
-      ? { t: elemT("REAL"), lit: "real" }
+      ? { t: elemT("LREAL"), lit: "real" }
       : { t: wider(a.t, b.t), lit: "int" };
   const big = (x: Typed) => x.lit === "int" && canon(x.t) !== "DINT";
   const fitsOther = (lit: Typed, other: T) =>
     other.k === "elem" || other.k === "enum"
       ? !(big(lit) && isIntT(other) && !isTemporalT(other) && sizeT(other) < 8)
       : false;
+  // an integer variable has no say in REAL or LREAL: `way - d * 0.1` is an LREAL's, `r - d * 0.1` a REAL's
+  if (a.lit === "real" || b.lit === "real") {
+    const t = a.lit === "real" ? b.t : a.t;
+    return isFloatT(t) ? { t } : { t: elemT("LREAL"), lit: "real" };
+  }
   if (a.lit === "int" && fitsOther(a, b.t)) return { t: b.t };
   if (b.lit === "int" && fitsOther(b, a.t)) return { t: a.t };
   if (a.lit === "int" || b.lit === "int") return { t: wider(a.t, b.t) };
-  if (a.lit === "real") return { t: isFloatT(b.t) ? b.t : elemT("REAL") };
-  if (b.lit === "real") return { t: isFloatT(a.t) ? a.t : elemT("REAL") };
   const x = a.t,
     y = b.t;
   if (canon(x) === canon(y) && x.k === y.k) return { t: x };
@@ -6095,7 +6098,7 @@ class Writer {
         if (e.literalType === "REAL")
           return pre && ELEM[pre]
             ? { t: elemT(pre) }
-            : { t: elemT("REAL"), lit: "real" };
+            : { t: elemT("LREAL"), lit: "real" };
         if (e.literalType === "BOOL") return { t: elemT("BOOL") };
         if (e.literalType === "NULL")
           return { t: { k: "ref", to: elemT("BYTE") } };
@@ -6189,7 +6192,7 @@ class Writer {
       return (want.k === "elem" || want.k === "enum") && !isBoolT(want)
         ? want
         : ty.t;
-    if (ty.lit === "real") return isFloatT(want) ? want : elemT("REAL");
+    if (ty.lit === "real") return isFloatT(want) ? want : elemT("LREAL");
     return ty.t;
   }
 

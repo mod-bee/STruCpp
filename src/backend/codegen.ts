@@ -8584,6 +8584,7 @@ export class CodeGenerator {
     "-",
     "*",
     "/",
+    "**",
   ]);
 
   /** REAL while REAL arithmetic is written (generateRealOperand). */
@@ -8761,7 +8762,9 @@ export class CodeGenerator {
     left: string,
     right: string,
   ): string {
-    const result = this.inferExprType(expr)?.toUpperCase();
+    const result = this.isOpenReal(expr)
+      ? (this.realArithmetic ?? "LREAL")
+      : this.inferExprType(expr)?.toUpperCase();
     if (result === "REAL" || result === "LREAL") {
       const t = result === "REAL" ? "REAL_t" : "LREAL_t";
       return `EXPT(static_cast<${t}>(${left}), static_cast<${t}>(${right}))`;
@@ -8848,7 +8851,29 @@ export class CodeGenerator {
     ) {
       return undefined;
     }
-    return this.inferExprType(expr);
+    // an integer variable has no say in REAL or LREAL: `way - d * 0.1` is an LREAL's, `r - d * 0.1` a REAL's
+    const type = this.inferExprType(expr);
+    return this.isOpenReal(expr) || isIntegerName(type) ? undefined : type;
+  }
+
+  /** Arithmetic of untyped real literals and integers: a REAL where one is wanted, else an LREAL as its literals. */
+  private isOpenReal(expr: Expression): boolean {
+    if (expr.kind === "ParenthesizedExpression")
+      return this.isOpenReal(expr.expression);
+    if (expr.kind === "UnaryExpression")
+      return expr.operator === "-" && this.isOpenReal(expr.operand);
+    if (
+      expr.kind !== "BinaryExpression" ||
+      !CodeGenerator.ARITHMETIC_OPS.has(expr.operator)
+    )
+      return this.isUntypedRealLiteral(expr);
+    const l = this.isOpenReal(expr.left),
+      r = this.isOpenReal(expr.right);
+    return (
+      (l || r) &&
+      (l || isIntegerName(this.inferExprType(expr.left))) &&
+      (r || isIntegerName(this.inferExprType(expr.right)))
+    );
   }
 
   /**
@@ -9297,6 +9322,8 @@ export class CodeGenerator {
    * variable type map. Returns the IEC type name (upper case) or undefined.
    */
   private inferExprType(expr: Expression): string | undefined {
+    if (expr.kind !== "LiteralExpression" && this.isOpenReal(expr))
+      return "LREAL";
     // Use pre-computed type from semantic analysis when available
     if (expr.resolvedType) {
       const name = typeNameUtil(expr.resolvedType);
@@ -14468,4 +14495,8 @@ export function generateCode(
 ): CodeGenResult {
   const generator = new CodeGenerator(symbolTables, options);
   return generator.generate(ast);
+}
+
+function isIntegerName(type: string | undefined): boolean {
+  return /^U?[SDL]?INT$/i.test(type ?? "");
 }

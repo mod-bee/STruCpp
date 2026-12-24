@@ -10,7 +10,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | BYTE, WORD, DWORD, LWORD | Supported | |
 | SINT, INT, DINT, LINT | Supported | |
 | USINT, UINT, UDINT, ULINT | Supported | |
-| REAL, LREAL | Supported | REAL arithmetic and REAL functions (SQRT, SIN, COS, ...) compute in single precision; an untyped real literal (`1.5`) takes the type of its context, so it is a float next to a REAL and a double next to an LREAL |
+| REAL, LREAL | Supported | REAL arithmetic and REAL functions (SQRT, SIN, COS, ...) compute in single precision; an untyped real literal (`1.5`) takes the type the whole expression needs, so it is a float next to a REAL and a double next to an LREAL; an integer variable beside it decides nothing (`way - i * 0.1` is all double when `way` is an LREAL), and where nothing decides, it is an LREAL (CODESYS) |
 | TIME | Supported | Nanosecond precision, int64_t storage |
 | DATE | Supported | |
 | TIME_OF_DAY | Supported | `TOD - TOD`, `DT - DT` and `DATE - DATE` give a TIME |
