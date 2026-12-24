@@ -1417,7 +1417,10 @@ class Writer {
         arrayDimensions: undefined,
         name: r.elementTypeName ?? "INT",
         maxLength: r.elementMaxLength,
-        referenceKind: "none",
+        // ARRAY OF POINTER TO x: the element's levels are kept beside the array (ast.ts elementReferenceChain)
+        referenceKind: r.elementReferenceChain?.[0] ?? "none",
+        referenceChain: r.elementReferenceChain,
+        elementReferenceChain: undefined,
       } as unknown as TypeReference);
       return {
         k: "array",

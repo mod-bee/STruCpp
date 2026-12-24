@@ -3568,6 +3568,18 @@ export class TypeChecker {
       return;
     }
     if (!targetType || !valueType) return;
+    // An element or member that is a pointer (`p[1]` of an ARRAY OF POINTER TO S, `s.next`) is typed here by the name
+    // of what it points to: its declaration says that it is a pointer, whose values are checked as references are.
+    if (
+      scope &&
+      target.kind === "VariableExpression" &&
+      this.hasMemberAccess(target) &&
+      /^(pointer_to|ref_to)$/.test(
+        this.declaredReferenceShape(target, scope)?.chain[0] ?? "",
+      )
+    ) {
+      return;
+    }
     if (this.constantOutOfRange(targetType, value, scope)) return;
 
     // A data type with named values is checked as its base type (IEC 61131-3
