@@ -684,6 +684,8 @@ public:
 
     V& var() noexcept { return *ref; }
     const V& var() const noexcept { return *ref; }
+    /** In a method or property, which may be called before the block is. */
+    V& bound() const { require(); return *ref; }
     operator V&() noexcept { return *ref; }
     operator const V&() const noexcept { return *ref; }
 
@@ -817,6 +819,7 @@ public:
     }
 
     const V& var() const noexcept { return *ref; }
+    const V& bound() const { require(); return *ref; }
     operator const V&() const noexcept { return *ref; }
     const V* operator&() const noexcept { return ref; }
     template<typename I>
@@ -824,6 +827,14 @@ public:
 
     const V* ref;   ///< What the block reads; null while unbound
 };
+
+/** `bound()` of an in-out that is a block instance: a pointer to the caller's. */
+template<typename FB>
+inline FB& iec_inout_bound(FB* instance) {
+    InOut<FB> io;
+    io.ref = instance;
+    return io.bound();
+}
 
 /** The declared type of an in-out member (`decltype(fb.IO)`). */
 template<typename IO>

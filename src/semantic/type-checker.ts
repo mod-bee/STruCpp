@@ -3848,9 +3848,20 @@ export class TypeChecker {
     }
     const first = this.accessedTypeOf(args[0]!.value, scope);
     if (nameUpper === "__ISVALIDREF") {
-      if (first?.referenceKind !== "reference_to") {
+      // TwinCAT: an in-out read in a method, which may run before a call of
+      // the block has given it its variable
+      const arg = args[0]!.value;
+      const sym =
+        arg.kind === "VariableExpression" && !arg.accessChain?.length
+          ? scope.lookup(arg.name)
+          : undefined;
+      const inOut =
+        sym?.kind === "variable" &&
+        sym.isInOut &&
+        !/^__VLA_/i.test(sym.declaration.type.name);
+      if (!inOut && first?.referenceKind !== "reference_to") {
         fail(
-          `${shown} takes a variable declared REFERENCE TO; compare a REF_TO or POINTER with NULL or 0 instead`,
+          `${shown} takes a variable declared REFERENCE TO, or a VAR_IN_OUT of the block; compare a REF_TO or POINTER with NULL or 0 instead`,
         );
       }
       return;

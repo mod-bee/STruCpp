@@ -152,6 +152,14 @@ const REFUSED: [string, string, RegExp][] = [
   ],
 ];
 
+it("a program with methods: AT %I* without an address is reported at its declaration", () => {
+  const r = build(
+    `PROGRAM Main\nVAR a : INT;\n i AT %I* : INT; END_VAR\nMETHOD M a := i; END_METHOD\nM();\nEND_PROGRAM`,
+    "modbee",
+  );
+  expect(r.errors.map((e) => [e.file, e.line])).toEqual([["main.st", 3]]);
+});
+
 describe("variables in a property, members of a program, modifiers in any order", () => {
   for (const writer of WRITERS) {
     for (const [name, source, want] of RUNS)

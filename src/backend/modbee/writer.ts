@@ -977,7 +977,14 @@ type Tasked = {
   inputs: string[];
 };
 
-type ScopeVar = { cpp: string; t: T; located?: Place; dyn?: boolean };
+type ScopeVar = {
+  cpp: string;
+  t: T;
+  located?: Place;
+  dyn?: boolean;
+  /** An in-out of a block or program: the pointer the call of it binds. */
+  bound?: string;
+};
 
 export function writeModbee(
   ast: CompilationUnit,
@@ -1103,7 +1110,7 @@ class Writer {
   }
   /** The variable sections of a block, its bases' first (their VAR_TEMP are their bodies' own). */
   private allBlocks(n: string): VarBlock[] {
-    const fb = this.fbs.get(n) ?? this.programs.get(n);
+    const fb = this.programs.get(n) ?? this.fbs.get(n);
     if (!fb) return [];
     const base = this.baseOf(n);
     return [
@@ -4113,6 +4120,7 @@ class Writer {
           cpp: `(*plc::deref(ctx, ${self}${this.id(v.name)}, ${this.site()}))`,
           t: v.t,
           dyn: true,
+          bound: `${self}${this.id(v.name)}`,
         });
         continue;
       }
@@ -7722,6 +7730,24 @@ class Writer {
               )
             : dm;
         }
+        // the block's own VAR_IN_OUT, which a variable of the method hides (THIS^.io)
+        if (
+          name === "THIS" &&
+          si === 0 &&
+          t.k === "fb" &&
+          this.varsOf(this.allBlocks(t.name), ["VAR_IN_OUT"]).some(
+            (v) => v.name === f,
+          )
+        ) {
+          const to = this.memberT(t, f);
+          cpp =
+            to.k === "open"
+              ? `${cpp}.${this.id(f)}`
+              : `(*plc::deref(ctx, ${cpp}.${this.id(f)}, ${this.site()}))`;
+          t = to;
+          dyn = true;
+          continue;
+        }
         const pd = this.partlyMember(t, f);
         if (pd) {
           if (chain.indexOf(step) !== chain.length - 1)
@@ -8908,6 +8934,12 @@ class Writer {
         return `(uint8_t)plc::bcd_ok((uint64_t)(${this.expr(a[0]!, t)}), ${sizeT(t)})`;
       }
       case "__ISVALIDREF": {
+        const v = a[0]!;
+        const inOut =
+          v.kind === "VariableExpression" && !v.accessChain?.length
+            ? this.scope.vars.get(v.name.toUpperCase())?.bound
+            : undefined;
+        if (inOut) return `(uint8_t)(${inOut} != nullptr)`;
         const pl = this.refPlace(a[0]!);
         if (pl.k !== "lv" || pl.t.k !== "ref")
           throw new Unsupported("__ISVALIDREF of a non-reference");

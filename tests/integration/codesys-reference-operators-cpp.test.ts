@@ -112,8 +112,8 @@ FUNCTION F : BOOL
 END_FUNCTION
 `).errors.map((e) => e.message);
     expect(errors).toEqual([
-      "__ISVALIDREF takes a variable declared REFERENCE TO; compare a REF_TO or POINTER with NULL or 0 instead",
-      "__ISVALIDREF takes a variable declared REFERENCE TO; compare a REF_TO or POINTER with NULL or 0 instead",
+      "__ISVALIDREF takes a variable declared REFERENCE TO, or a VAR_IN_OUT of the block; compare a REF_TO or POINTER with NULL or 0 instead",
+      "__ISVALIDREF takes a variable declared REFERENCE TO, or a VAR_IN_OUT of the block; compare a REF_TO or POINTER with NULL or 0 instead",
       "__QUERYINTERFACE: the first argument is an interface variable or an instance of a block implementing an interface",
       "__QUERYINTERFACE: the second argument is an interface variable",
       "__QUERYPOINTER: the second argument is a POINTER variable",

@@ -3251,8 +3251,27 @@ export class SemanticAnalyzer {
         const scope = this.symbolTables.getMethodScope(fb.name, method.name);
         if (!scope) continue;
         this.checkInOutsIn(method.body, scope);
-        if (fbScope) this.checkMethodInOutAccess(method, scope, fbScope);
+        if (fbScope)
+          this.checkMethodInOutAccess(
+            fb,
+            method.accessorOf
+              ? `the ${method.accessorOf}`
+              : `METHOD '${method.name}'`,
+            method.body,
+            (name) => scope.lookupLocal(name) !== undefined,
+            fbScope,
+          );
       }
+      for (const prop of fb.properties)
+        for (const which of ["GET", "SET"] as const)
+          if (fbScope)
+            this.checkMethodInOutAccess(
+              fb,
+              `the ${which} of PROPERTY '${prop.name}'`,
+              (which === "GET" ? prop.getter : prop.setter) ?? [],
+              (name) => name.toUpperCase() === prop.name.toUpperCase(),
+              fbScope,
+            );
     }
   }
 
@@ -4264,26 +4283,67 @@ export class SemanticAnalyzer {
     );
   }
 
-  /** A method cannot reach the in-outs of the block that owns it. */
+  /**
+   * "A method has no access to the temporary FB variables VAR_TEMP and the
+   * VAR_IN_OUT variables" (IEC 61131-3 6.6.7.2.3 rule 4). CODESYS compiles it
+   * with warning C0371: the in-out is then the variable the last call of the
+   * block gave it, and none before the first. No warning where the code looks
+   * first (`IF __ISVALIDREF(io)`, as TwinCAT advises).
+   */
   private checkMethodInOutAccess(
-    method: MethodDeclaration,
-    methodScope: Scope,
+    fb: FunctionBlockDeclaration,
+    where: string,
+    body: Statement[],
+    isOwn: (name: string) => boolean,
     fbScope: Scope,
   ): void {
-    for (const stmt of method.body) {
+    const used = new Map<string, SourceSpan>();
+    const tested = new Set<string>();
+    const use = (path: string, span: SourceSpan, ofThis = false): void => {
+      const name = path.split(".")[0]!;
+      if (!ofThis && isOwn(name)) return;
+      const outer = fbScope.lookup(name);
+      if (outer?.kind !== "variable" || !outer.isInOut) return;
+      const key = name.toUpperCase();
+      if (!used.has(key)) used.set(key, span);
+    };
+    for (const stmt of body)
       walkAST(stmt, (node) => {
-        if (node.kind !== "VariableExpression") return;
-        const expr = node as VariableExpression;
-        if (methodScope.lookupLocal(expr.name)) return;
-        const outer = fbScope.lookupLocal(expr.name);
-        if (outer?.kind !== "variable" || !outer.isInOut) return;
-        this.addError(
-          `'${expr.name}' is an in-out of the function block and is not available in a method`,
-          expr.sourceSpan.startLine,
-          expr.sourceSpan.startCol,
-          expr.sourceSpan.file,
-        );
+        if (node.kind === "VariableExpression") {
+          const v = node as VariableExpression;
+          if (v.name.toUpperCase() !== "THIS") use(v.name, v.sourceSpan);
+          else if (v.fieldAccess[0] !== undefined)
+            use(v.fieldAccess[0], v.sourceSpan, true);
+        } else if (node.kind === "FunctionCallExpression") {
+          const call = node as FunctionCallExpression;
+          const arg = call.arguments[0]?.value;
+          if (
+            call.functionName.toUpperCase() === "__ISVALIDREF" &&
+            arg?.kind === "VariableExpression"
+          )
+            tested.add(arg.name.toUpperCase());
+          else
+            use(
+              call.functionName.replace(/^THIS\./i, ""),
+              node.sourceSpan,
+              /^THIS\./i.test(call.functionName),
+            );
+        }
       });
+    for (const [name, span] of used) {
+      const at = [span.startLine, span.startCol, span.file] as const;
+      const what = `'${name}' is a VAR_IN_OUT of ${blockKeyword(fb)} '${fb.name}', which ${where}`;
+      if (this.rules.codesys !== true)
+        this.addError(
+          `${what} cannot use (IEC 61131-3 6.6.7.2.3 rule 4)`,
+          ...at,
+        );
+      else if (!tested.has(name))
+        this.addWarning(
+          `${what} uses: it is the variable the last call of '${fb.name}' was given, and before the first call there is none, ` +
+            `which stops the program. Test it with __ISVALIDREF(${name})${where.startsWith("METHOD") ? ", or give the method an in-out of its own" : ""}`,
+          ...at,
+        );
     }
   }
 

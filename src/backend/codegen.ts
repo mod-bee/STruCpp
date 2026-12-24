@@ -1026,6 +1026,10 @@ export class CodeGenerator {
   /** The value (not FB-typed, not `ARRAY [*]`) in-outs of the FB being
    *  generated: `strucpp::InOut<V>` members, reached through `.var()`. */
   private currentValueInouts: Set<string> = new Set();
+  /** In a method or property: it may be called before the block, whose call binds the in-outs. */
+  private inOutsMayBeUnbound = false;
+  /** The in-outs a variable of the method hides, for THIS^.name. */
+  private hiddenInOuts = new Map<string, { code: string; type?: string }>();
 
   /** UPPER(FB type) of library blocks from an archive built before in-outs
    *  were bound by reference: their in-outs are plain members, so a call copies
@@ -5006,15 +5010,71 @@ export class CodeGenerator {
     if (!members) return;
     this.currentFBVarBlocks = members.varBlocks;
     this.globalRefs = this.externalRefs(this.collectFBExternals(members));
+    // bound at the call of a program called by name, else its own (as in run())
+    const called = this.byNameProgram(name) !== undefined;
+    if (called) {
+      this.currentRefInouts =
+        this.fbRefInoutParams.get(name.toUpperCase()) ?? new Set();
+      this.currentValueInouts = this.valueInoutsOf(name);
+    }
     for (const method of members.methods)
-      this.generateMethodImplementation(method, `Program_${name}`);
+      this.withInOuts(method, () =>
+        this.generateMethodImplementation(method, `Program_${name}`),
+      );
     for (const prop of members.properties) {
       this.enterScope(members.varBlocks);
-      this.generatePropertyImplementation(prop, `Program_${name}`);
+      this.withInOuts(undefined, () =>
+        this.generatePropertyImplementation(prop, `Program_${name}`),
+      );
       this.exitScope();
     }
     this.currentFBVarBlocks = [];
+    this.currentRefInouts = new Set();
+    this.currentValueInouts = new Set();
     this.globalRefs = new Map();
+  }
+
+  /**
+   * The in-outs of the block in a method or property of it: those no variable
+   * of the method hides, and perhaps not bound yet.
+   */
+  private withInOuts(
+    method: MethodDeclaration | undefined,
+    generate: () => void,
+  ): void {
+    const saved = [this.currentRefInouts, this.currentValueInouts] as const;
+    const own = new Set(
+      (method?.varBlocks ?? []).flatMap((b) =>
+        b.declarations.flatMap((d) => d.names.map((n) => n.toUpperCase())),
+      ),
+    );
+    const seen = (names: Set<string>): Set<string> =>
+      new Set([...names].filter((n) => !own.has(n)));
+    this.currentRefInouts = seen(saved[0]);
+    this.currentValueInouts = seen(saved[1]);
+    this.inOutsMayBeUnbound = true;
+    for (const [names, instance] of [
+      [saved[0], true],
+      [saved[1], false],
+    ] as const)
+      for (const upper of names) {
+        const decl = this.currentFBVarBlocks
+          .flatMap((b) => b.declarations)
+          .find((d) => d.names.some((n) => n.toUpperCase() === upper));
+        if (!decl || !own.has(upper)) continue;
+        const name = decl.names.find((n) => n.toUpperCase() === upper)!;
+        const member = `this->${this.mangleMemberIfNeeded(name, decl.type.name)}`;
+        this.hiddenInOuts.set(upper, {
+          code: instance
+            ? `strucpp::iec_inout_bound(${member})`
+            : `${member}.bound()`,
+          type: decl.type.name,
+        });
+      }
+    generate();
+    this.inOutsMayBeUnbound = false;
+    this.hiddenInOuts.clear();
+    [this.currentRefInouts, this.currentValueInouts] = saved;
   }
 
   /**
@@ -5126,14 +5186,18 @@ export class CodeGenerator {
     // Method implementations
     for (const method of fb.methods) {
       if (!method.isAbstract) {
-        this.generateMethodImplementation(method, fb.name);
+        this.withInOuts(method, () =>
+          this.generateMethodImplementation(method, fb.name),
+        );
       }
     }
 
     // Property implementations (enter FB scope so FB member types are visible)
     for (const prop of fb.properties) {
       this.enterScope(scopeBlocks);
-      this.generatePropertyImplementation(prop, fb.name);
+      this.withInOuts(undefined, () =>
+        this.generatePropertyImplementation(prop, fb.name),
+      );
       this.exitScope();
     }
 
@@ -8153,6 +8217,26 @@ export class CodeGenerator {
       }
       // A longer path from the own instance (`THIS.s.n`, `THIS.a[i]`).
       const chain = expr.accessChain ?? [];
+      // an in-out that a variable of the method hides (the others are written
+      // without THIS: lowerThisInOuts)
+      const hidden = this.hiddenInOuts.get(
+        expr.fieldAccess[0]?.toUpperCase() ?? "",
+      );
+      if (hidden !== undefined) {
+        const rest =
+          expr.accessChain !== undefined
+            ? chain.slice(chain.findIndex((s) => s.kind === "field") + 1)
+            : expr.fieldAccess
+                .slice(1)
+                .map((name) => ({ kind: "field" as const, name }));
+        return this.generateAccessChain(
+          hidden.code,
+          rest,
+          nameUpper,
+          undefined,
+          hidden.type,
+        );
+      }
       if (chain.length > 1 || chain.some((s) => s.kind !== "field")) {
         return this.generateAccessChain(
           "(*this)",
@@ -8238,10 +8322,13 @@ export class CodeGenerator {
       if (this.currentRefInouts.has(nameUpper)) {
         // An FB-typed inout is a pointer to the caller's own instance, so a
         // read, a write or a call through it reaches the caller's block.
-        result = `(*${this.memberMangledNames.get(nameUpper) ?? expr.name})`;
+        const instance = this.memberMangledNames.get(nameUpper) ?? expr.name;
+        result = this.inOutsMayBeUnbound
+          ? `strucpp::iec_inout_bound(${instance})`
+          : `(*${instance})`;
       } else if (this.currentValueInouts.has(nameUpper)) {
         // A value in-out is the caller's variable (strucpp::InOut).
-        result = `${this.memberMangledNames.get(nameUpper) ?? expr.name}.var()`;
+        result = `${this.memberMangledNames.get(nameUpper) ?? expr.name}.${this.inOutsMayBeUnbound ? "bound" : "var"}()`;
       } else {
         // Check for member name collision mangling (SENSOR SENSOR → SENSOR SENSOR_)
         const memberMangled = this.memberMangledNames.get(nameUpper);
@@ -10133,6 +10220,14 @@ export class CodeGenerator {
     // 0. CODESYS reference operators (iec_pointer.hpp, iec_interface.hpp).
     if (nameUpper === "__ISVALIDREF") {
       const arg = expr.arguments[0]?.value;
+      // an in-out of the block: bound by a call of it
+      if (arg?.kind === "VariableExpression" && !arg.accessChain?.length) {
+        const upper = arg.name.toUpperCase();
+        const member = this.memberMangledNames.get(upper) ?? arg.name;
+        if (this.currentRefInouts.has(upper)) return `(${member} != nullptr)`;
+        if (this.currentValueInouts.has(upper))
+          return `(${member}.ref != nullptr)`;
+      }
       return arg === undefined
         ? "false"
         : `(${this.generateExpression(arg)}).is_valid()`;

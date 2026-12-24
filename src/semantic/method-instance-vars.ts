@@ -17,6 +17,7 @@ import type {
   FunctionBlockDeclaration,
   FunctionCallExpression,
   MethodDeclaration,
+  Statement,
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
@@ -121,6 +122,60 @@ export function lowerMethodInstanceVars(
           for (const n of d.names) vars?.push(toProjectVarDeclaration(n, d, b));
     }
 }
+
+/**
+ * `THIS^.io` in a method or body, `io` a VAR_IN_OUT of the block: `io` itself,
+ * which both outputs read through the pointer the call bound, unless a
+ * variable of the method hides it.
+ */
+export function lowerThisInOuts(ast: CompilationUnit): void {
+  for (const fb of ast.functionBlocks) {
+    const inOuts = namesIn(
+      fbLineage(ast, fb.name).flatMap((b) => b.varBlocks),
+      "VAR_IN_OUT",
+    );
+    if (inOuts.size === 0) continue;
+    const lower = (body: readonly Statement[], own: Set<string>): void => {
+      for (const s of body)
+        walkAST(s, (n) => {
+          const v = n as VariableExpression;
+          if (n.kind === "FunctionCallExpression") {
+            const c = n as FunctionCallExpression;
+            const [root, name] = c.functionName.toUpperCase().split(".");
+            if (root === "THIS" && inOuts.has(name!) && !own.has(name!))
+              c.functionName = c.functionName.slice("THIS.".length);
+          }
+          if (v.kind !== "VariableExpression") return;
+          const name = v.fieldAccess[0];
+          if (v.name.toUpperCase() !== "THIS" || name === undefined) return;
+          if (!inOuts.has(name.toUpperCase()) || own.has(name.toUpperCase()))
+            return;
+          const field = v.accessChain?.findIndex((x) => x.kind === "field");
+          v.name = name;
+          v.fieldAccess = v.fieldAccess.slice(1);
+          v.isDereference = false;
+          if (v.accessChain) v.accessChain = v.accessChain.slice(field! + 1);
+        });
+    };
+    lower(fb.body, new Set());
+    for (const m of fb.methods) lower(m.body, namesIn(m.varBlocks));
+    for (const p of fb.properties) {
+      lower(p.getter ?? [], new Set([p.name.toUpperCase()]));
+      lower(p.setter ?? [], new Set([p.name.toUpperCase()]));
+    }
+  }
+}
+
+const namesIn = (
+  blocks: readonly VarBlock[],
+  section?: VarBlock["blockType"],
+): Set<string> =>
+  new Set(
+    blocks
+      .filter((b) => section === undefined || b.blockType === section)
+      .flatMap((b) => b.declarations.flatMap((d) => d.names))
+      .map((n) => n.toUpperCase()),
+  );
 
 function hoist(
   fb: FunctionBlockDeclaration,
