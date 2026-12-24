@@ -137,7 +137,9 @@ export interface CompileOptions {
    * The C++ blocks of libraries (target `modbee`): a library's FUNCTION_BLOCKs whose bodies and methods are C++ (an
    * OpenPLC library's .cpp blocks), with their code (after the declaration, `codeLine` its first line in `file`). Their
    * bodies and methods go to a unit `CB_<LIBRARY>` of empty ones (the simulator's), and the writer gives each library's
-   * C++ binding (ModbeeOutput.cppBlocks), which a controller's build compiles in their place.
+   * C++ binding (ModbeeOutput.cppBlocks), which a controller's build compiles in their place. A PROGRAM can be given
+   * so too (a project's own C++ POU): its task calls its loop(). A program, or a block without methods, reaches the
+   * global variables it names in VAR_EXTERNAL.
    */
   modbeeCppBlocks?: ModbeeCppLibrary[];
 

@@ -8,7 +8,8 @@
 #include <cstdint>
 #include <cstring>
 #include <map>
-#if !defined(__GLIBCXX__) || defined(_GLIBCXX_HAS_GTHREADS)
+// (<cstddef> says which C++ library this is; one without threads has no std::mutex)
+#if defined(__GLIBCXX__) ? defined(_GLIBCXX_HAS_GTHREADS) : !(defined(_LIBCPP_HAS_THREADS) && !_LIBCPP_HAS_THREADS) && !defined(_LIBCPP_HAS_NO_THREADS)
 #include <mutex>
 #define MODBEE_BLOCKS_LOCK std::mutex
 #endif

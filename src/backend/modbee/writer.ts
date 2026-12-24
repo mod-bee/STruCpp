@@ -1164,7 +1164,10 @@ class Writer {
     for (const fb of this.ast.functionBlocks) {
       const n = fb.name.toUpperCase(),
         cb = this.cbUnit(n) ?? n;
-      add(`${n}__body`, cb);
+      if (this.cppExternals(n).length) {
+        add(`${n}__body`, n);
+        add(`${n}__cpp`, cb);
+      } else add(`${n}__body`, cb);
       add(`${n}__init`, n);
       for (const m of fb.methods)
         if (!m.isAbstract) add(`${n}__${m.name.toUpperCase()}`, cb);
@@ -1176,6 +1179,8 @@ class Writer {
     for (const p of this.ast.programs) {
       const n = p.name.toUpperCase();
       add(`${n}__body`, n);
+      const cb = this.cbUnit(n);
+      if (cb) add(`${n}__cpp`, cb);
       add(`${n}__init`, n);
     }
     add("image_init", "CONFIG");
@@ -1668,6 +1673,83 @@ class Writer {
     const b = this.cppBlocks.get(fb);
     return b ? `CB_${b.library.toUpperCase().replace(/\W/g, "_")}` : undefined;
   }
+  /** The entry of a C++ POU's code: a block's body itself, where nothing has to be handed to it first. */
+  private cppEntry(name: string): string {
+    return this.programs.has(name) || this.cppExternals(name).length
+      ? `${name}__cpp`
+      : `${name}__body`;
+  }
+  /**
+   * The global variables a C++ POU names in VAR_EXTERNAL. Its code is compiled apart from the program and does not know
+   * where they are, so it reaches each through a pointer in its instance (`NAME__EXT`), which its body, in the
+   * program's own unit, sets at every call.
+   */
+  private cppExternals(
+    name: string,
+  ): { d: VarDeclaration; name: string; t: T; block: VarBlock }[] {
+    if (!this.cppBlocks.has(name)) return [];
+    const p = this.fbs.get(name) ?? this.programs.get(name);
+    return p ? this.varsOf(p.varBlocks, ["VAR_EXTERNAL"]) : [];
+  }
+  private cppMembers(name: string): string[] {
+    if (!this.cppBlocks.has(name)) return [];
+    return [
+      ...this.cppExternals(name).map(
+        (v) => `    ${this.decl(v.t, `(*${this.id(v.name)}__EXT)`)};`,
+      ),
+      // its setup() has run (the first call of its body or a method runs it)
+      "    uint8_t SETUP__;",
+    ];
+  }
+  /**
+   * The body of a C++ POU in the program's own unit: the addresses of its global variables, then its code. One at a
+   * direct address (an input, an output) has no address of its own type: the code gets a copy, written back when it
+   * was changed. Nothing else runs on the program's data meanwhile: a C++ body has no point where a task gives it up.
+   */
+  private cppCall(name: string): void {
+    const back: string[] = [];
+    for (const [k, v] of this.cppExternals(name).entries()) {
+      const at = this.place({
+        kind: "VariableExpression",
+        name: v.name,
+        subscripts: [],
+        fieldAccess: [],
+        isDereference: false,
+        sourceSpan: v.d.sourceSpan,
+      } as VariableExpression);
+      const ptr = `self.${this.id(v.name)}__EXT`;
+      if (at.k === "lv") {
+        this.c.push(`    ${ptr} = &(${at.cpp});`);
+        continue;
+      }
+      if (this.aggregate(v.t))
+        throw new Unsupported(
+          `C++ code: ${v.name} in VAR_EXTERNAL is ${v.t.k === "string" ? "a STRING" : "an array or structure"} at a direct address`,
+        );
+      const t = this.cppOf(v.t);
+      this.c.push(
+        `    ${t} ext_${k} = ${this.load(at)};`,
+        `    const ${t} was_${k} = ext_${k};`,
+        `    ${ptr} = &ext_${k};`,
+      );
+      if (!v.block.isConstant)
+        back.push(
+          `    if (ext_${k} != was_${k}) { ${this.store(at, `ext_${k}`)}; }`,
+        );
+    }
+    this.c.push(`    ${this.fn(`${name}__cpp`)}(ctx, self_);`, ...back);
+  }
+  /** The empty body of a C++ POU's code, in its library's unit: the simulator's, where it cannot run the code. */
+  private cppEmpty(name: string): void {
+    const unit = this.unit;
+    this.enter(this.cbUnit(name)!);
+    this.beginBody(`${name}__cpp`, name, []);
+    this.c.push(
+      `void ${name}__cpp(plc::Ctx& ctx, void* self_) { (void)ctx; (void)self_; }`,
+      "",
+    );
+    this.enter(unit);
+  }
   private each(what: string, f: () => void): void {
     if (!this.survey) {
       f();
@@ -2072,8 +2154,7 @@ class Writer {
         ...this.inOutMembers(fb.varBlocks),
         ...this.edgeMembers(fb.varBlocks),
         ...tasked,
-        // a C++ block: its setup() has run (the first call of its body or a method runs it)
-        ...(this.cppBlocks.has(name) ? ["    uint8_t SETUP__;"] : []),
+        ...this.cppMembers(name),
         "};",
         "",
       );
@@ -2098,6 +2179,7 @@ class Writer {
           ...this.partlyMembers(all),
           ...this.inOutMembers(p.varBlocks),
           ...this.edgeMembers(p.varBlocks),
+          ...this.cppMembers(name),
           "};",
           "",
         );
@@ -3645,6 +3727,8 @@ class Writer {
         `void ${n}__body(plc::Ctx& ctx, void* self_);`,
         `void ${n}__init(plc::Ctx& ctx, void* self_);`,
       );
+      if (this.cppExternals(n).length)
+        this.h.push(`void ${n}__cpp(plc::Ctx& ctx, void* self_);`);
       for (const m of f.methods) {
         const mr = this.methodRet(m);
         if (mr && this.aggregate(mr))
@@ -3667,6 +3751,9 @@ class Writer {
     }
     for (const p of this.ast.programs)
       this.h.push(
+        ...(this.cppBlocks.has(p.name.toUpperCase())
+          ? [`void ${p.name.toUpperCase()}__cpp(plc::Ctx& ctx, void* self_);`]
+          : []),
         `void ${p.name.toUpperCase()}__body(plc::Ctx& ctx, void* self_);`,
         `void ${p.name.toUpperCase()}__init(plc::Ctx& ctx, void* self_);`,
       );
@@ -4076,7 +4163,13 @@ class Writer {
       throw new Unsupported(
         `C++ block ${fb.name}: a C++ block has no properties and extends no block`,
       );
-    if (cb) this.enter(cb);
+    const externals = this.cppExternals(name).length > 0;
+    if (externals && fb.methods.length)
+      throw new Unsupported(
+        `C++ block ${fb.name}: a C++ block with methods has no VAR_EXTERNAL: hand it the variable as VAR_IN_OUT`,
+      );
+    if (externals) this.cppEmpty(name);
+    if (cb && !externals) this.enter(cb);
     this.scope = this.fbScope(name, name, "fb");
     this.c.push(
       `void ${name}__body(plc::Ctx& ctx, void* self_) {`,
@@ -4101,6 +4194,7 @@ class Writer {
       this.c.push(`    ${this.decl(v.t, this.id(v.name))} = {};`);
       this.initVar("    ", { k: "lv", cpp: this.id(v.name), t: v.t }, v.d);
     }
+    if (externals) this.cppCall(name);
     this.stmts(fb.body, "    ");
     this.c.push("fn_end:;", "}", "");
     if (cb) this.enter(name);
@@ -4234,7 +4328,9 @@ class Writer {
   }
 
   private writeProgram(p: ProgramDeclaration): void {
-    const name = p.name.toUpperCase();
+    const name = p.name.toUpperCase(),
+      cpp = this.cppBlocks.has(name);
+    if (cpp) this.cppEmpty(name);
     this.scope = this.bodyScope(name, "program", p.varBlocks, "self.");
     this.beginBody(`${name}__body`, name, []);
     this.c.push(
@@ -4248,6 +4344,7 @@ class Writer {
         { k: "lv", cpp: `self.${this.id(v.name)}`, t: v.t },
         v.d,
       );
+    if (cpp) this.cppCall(name);
     this.stmts(p.body, "    ");
     this.c.push("fn_end:;", "}", "");
     this.writeInit(name, p.varBlocks, [
@@ -8584,7 +8681,7 @@ class Writer {
    */
   private writeCppBindings(): ModbeeOutput["cppBlocks"] {
     const libs = new Map<string, string[]>();
-    for (const f of this.ast.functionBlocks) {
+    for (const f of [...this.ast.functionBlocks, ...this.ast.programs]) {
       const n = f.name.toUpperCase(),
         b = this.cppBlocks.get(n);
       if (!b) continue;
@@ -8603,10 +8700,9 @@ class Writer {
         unit: this.cbUnit(names[0]!)!,
         ...this.cppBinding(names),
         entries: names.flatMap((n) => [
-          `${n}__body`,
-          ...this.fbs
-            .get(n)!
-            .methods.filter((m) => !m.isAbstract)
+          this.cppEntry(n),
+          ...this.methodsOf(n)
+            .filter((m) => !m.isAbstract)
             .map((m) => `${n}__${m.name.toUpperCase()}`),
         ]),
       });
@@ -8614,6 +8710,9 @@ class Writer {
     return out;
   }
 
+  private methodsOf(n: string): MethodDeclaration[] {
+    return this.fbs.get(n)?.methods ?? [];
+  }
   /** A name of a C++ block's declaration as written there (the parser keeps it upper case; C++ is not). */
   private writtenName(fb: string, upper: string): string {
     const d = this.cppBlocks
@@ -8745,7 +8844,12 @@ class Writer {
     const useFb = (name: string): void => {
       if (viewed.has(name)) return;
       viewed.add(name);
-      const fb = this.fbs.get(name)!;
+      const fb = (this.fbs.get(name) ?? this.programs.get(name))!;
+      if (
+        this.programs.has(name) &&
+        fb.varBlocks.some((b) => b.blockType === "VAR_TEMP")
+      )
+        fail(`${name}: VAR_TEMP (a variable of the C++ code does that)`);
       const lines: string[] = [],
         members: string[] = [],
         names: { declared: string; m: string; t: T; dir: string }[] = [];
@@ -8760,7 +8864,10 @@ class Writer {
         for (const d of b.declarations) {
           const t = this.resolve(d.type);
           for (const n of d.names) {
-            if (d.address) fail(`${name}.${n}: a variable at an address`);
+            if (d.address)
+              fail(
+                `${name}.${n}: a variable at an address (declare a global variable there, and name it in VAR_EXTERNAL)`,
+              );
             const m = this.id(n);
             lines.push(
               t.k === "any" || t.k === "open"
@@ -8793,6 +8900,18 @@ class Writer {
       if (this.edges(fb.varBlocks).length)
         fail(`${name}: R_EDGE or F_EDGE inputs`);
       if (this.taskedTypes.has(name)) lines.push("    uint8_t TASKED__;");
+      for (const v of this.cppExternals(name)) {
+        const m = `${this.id(v.name)}__EXT`;
+        lines.push(`    ${view(v.t, `${name}.${v.name}`)}* ${m};`);
+        members.push(m);
+        undefs.add(this.id(v.name));
+        names.push({
+          declared: this.writtenName(name, v.name),
+          m,
+          t: v.t,
+          dir: "VAR_EXTERNAL",
+        });
+      }
       lines.push("    uint8_t SETUP__;");
       members.push("SETUP__");
       types.push(`struct ${name} {`, ...lines, "};");
@@ -8804,7 +8923,7 @@ class Writer {
 
     const code: string[] = [];
     for (const name of blocks) {
-      const fb = this.fbs.get(name)!,
+      const fb = (this.fbs.get(name) ?? this.programs.get(name))!,
         src = this.cppBlocks.get(name)!,
         id = name.toLowerCase(),
         vars = own.get(name)!.names;
@@ -8836,7 +8955,7 @@ class Writer {
         );
       const wrappers: string[] = [];
       const enter = `    auto* s = static_cast<strucpp::${name}*>(self_);\n    ${id}_views v{${views.map((v) => viewOf(v, `s->${v.m}`)).join(", ")}};\n    if (!s->SETUP__) { ${id}_setup(s, &v); s->SETUP__ = 1; }`;
-      for (const m of fb.methods) {
+      for (const m of this.methodsOf(name)) {
         if (m.isAbstract) continue;
         const M = m.name.toUpperCase(),
           fn = `${id}__${M.toLowerCase()}`,
@@ -8912,7 +9031,7 @@ class Writer {
           ? `#define ${v.declared} (v_->${v.m})`
           : v.t.k === "open"
             ? `#define ${v.declared} (&v_->${v.m})`
-            : v.dir === "VAR_IN_OUT"
+            : v.dir === "VAR_IN_OUT" || v.dir === "VAR_EXTERNAL"
               ? `#define ${v.declared} (*self_->${v.m})`
               : `#define ${v.declared} (self_->${v.m})`,
       );
@@ -8922,7 +9041,7 @@ class Writer {
         text,
         `#line 1 "${fb.name} (binding)"`,
         ...vars.map((v) => `#undef ${v.declared}`),
-        `void ${name}__body(plc::Ctx& ctx, void* self_) {\n    (void)ctx;\n${enter}\n    ${id}_loop(s, &v);\n}`,
+        `void ${this.cppEntry(name)}(plc::Ctx& ctx, void* self_) {\n    (void)ctx;\n${enter}\n    ${id}_loop(s, &v);\n}`,
         ...wrappers,
         "",
       );
@@ -8930,7 +9049,7 @@ class Writer {
     // a method's STRING, structure or array result: its type as the program's (methodSignature)
     const results: string[] = [];
     for (const name of blocks)
-      for (const m of this.fbs.get(name)!.methods) {
+      for (const m of this.methodsOf(name)) {
         const r = this.methodRet(m);
         if (r && this.aggregate(r))
           results.push(
