@@ -3283,6 +3283,39 @@ export class SemanticAnalyzer {
           this.checkCallParameterNames(call, scope);
           this.checkCallInOuts(call, scope);
           this.checkPassedInstanceCall(call, scope);
+        } else if (node.kind === "MethodCallExpression") {
+          // a method on a longer path, `units[i].M(...)`: its parameters by name
+          const call = node as MethodCallExpression;
+          if (call.object.kind !== "VariableExpression") return;
+          const { object } = call;
+          this.checkCallParameterNames(
+            {
+              ...call,
+              kind: "FunctionCallExpression",
+              functionName: call.methodName,
+              instance: {
+                ...object,
+                accessChain: [
+                  ...(object.accessChain ?? [
+                    ...(object.subscripts.length > 0
+                      ? [
+                          {
+                            kind: "subscript" as const,
+                            indices: object.subscripts,
+                          },
+                        ]
+                      : []),
+                    ...object.fieldAccess.map((name) => ({
+                      kind: "field" as const,
+                      name,
+                    })),
+                  ]),
+                  { kind: "field", name: call.methodName },
+                ],
+              },
+            },
+            scope,
+          );
         } else if (node.kind === "VariableExpression") {
           this.checkRemoteInOutAccess(node as VariableExpression, scope);
         } else if (node.kind === "AssignmentStatement") {
@@ -3761,7 +3794,7 @@ export class SemanticAnalyzer {
     // argument is named, every later one is too.
     let named = false;
     const seen = new Set<string>();
-    for (const arg of expr.arguments) {
+    for (const arg of [...expr.arguments, ...(expr.omitted ?? [])]) {
       if (arg.name === undefined) {
         if (named && !isEnEnoArgument(arg)) {
           const span = arg.sourceSpan ?? expr.sourceSpan;

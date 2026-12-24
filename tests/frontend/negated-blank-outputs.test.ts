@@ -23,19 +23,32 @@ describe("negated and blank outputs", () => {
   });
   it("NOT in an input is still the operator", () => {
     expect(
-      errors("PROGRAM Main VAR c : C; r : BOOL; END_VAR c(CU := NOT r); END_PROGRAM"),
+      errors(
+        "PROGRAM Main VAR c : C; r : BOOL; END_VAR c(CU := NOT r); END_PROGRAM",
+      ),
     ).toEqual([]);
   });
-  it("a blank output, and refuses a blank input or a blank unknown output", () => {
+  it("a blank output and a blank input, and refuses a blank unknown one", () => {
     expect(
-      errors("PROGRAM Main VAR c : C; END_VAR c(CU := TRUE, Q =>, CV => ); END_PROGRAM"),
+      errors(
+        "PROGRAM Main VAR c : C; END_VAR c(CU := TRUE, Q =>, CV => ); END_PROGRAM",
+      ),
     ).toEqual([]);
-    expect(errors("PROGRAM Main VAR c : C; END_VAR c(CU := ); END_PROGRAM").length).toBeGreaterThan(0);
-    expect(errors("PROGRAM Main VAR c : C; END_VAR c(XX => ); END_PROGRAM").length).toBeGreaterThan(0);
+    expect(
+      errors("PROGRAM Main VAR c : C; END_VAR c(CU := ); END_PROGRAM"),
+    ).toEqual([]);
+    expect(
+      errors("PROGRAM Main VAR c : C; END_VAR c(XX := ); END_PROGRAM").length,
+    ).toBeGreaterThan(0);
+    expect(
+      errors("PROGRAM Main VAR c : C; END_VAR c(XX => ); END_PROGRAM").length,
+    ).toBeGreaterThan(0);
   });
   it("refuses NOT on an output that is not BOOL", () => {
     expect(
-      errors("PROGRAM Main VAR c : C; v : INT; END_VAR c(CU := TRUE, NOT CV => v); END_PROGRAM").join(),
+      errors(
+        "PROGRAM Main VAR c : C; v : INT; END_VAR c(CU := TRUE, NOT CV => v); END_PROGRAM",
+      ).join(),
     ).toMatch(/only a BOOL output is negated/);
   });
   it("generates C++ that negates the output and drops the blank one", () => {

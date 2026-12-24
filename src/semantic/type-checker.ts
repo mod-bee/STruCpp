@@ -20,6 +20,7 @@ import type {
   LiteralExpression,
   VariableExpression,
   FunctionCallExpression,
+  IfStatement,
   MethodCallExpression,
   IECType,
   ElementaryType,
@@ -4047,7 +4048,8 @@ export class TypeChecker {
 
       case "IfStatement": {
         const condType = this.resolveExprType(stmt.condition, scope);
-        this.validateCondition(condType, stmt.condition);
+        if (stmt.setReset) this.checkSetReset(stmt, condType, scope);
+        else this.validateCondition(condType, stmt.condition);
         this.checkStatements(stmt.thenStatements, scope);
         for (const clause of stmt.elsifClauses) {
           const clauseCondType = this.resolveExprType(clause.condition, scope);
@@ -4823,6 +4825,16 @@ export class TypeChecker {
       return fn ? referenceShapeOf(fn.returnType) : undefined;
     }
     if (expr.kind !== "VariableExpression") return undefined;
+    const own = this.ownInstance();
+    if (own && /^(this|super)$/i.test(expr.name)) {
+      const [first, ...rest] = expr.accessChain ?? [];
+      const type = resolveAccessType(
+        own,
+        first?.kind === "dereference" ? { ...expr, accessChain: rest } : expr,
+        this.accessLookup,
+      );
+      return type ? referenceShapeOf(type) : undefined;
+    }
     const sym = scope.lookup(expr.name);
     if (!sym || (sym.kind !== "variable" && sym.kind !== "constant")) {
       return undefined;
@@ -5319,6 +5331,27 @@ export class TypeChecker {
       return true;
     }
     return false;
+  }
+
+  /** "The variables and the operand have the data type BOOL" (CODESYS "ExST Assignment: S=", "R="). */
+  private checkSetReset(
+    stmt: IfStatement,
+    operand: IECType | undefined,
+    scope: Scope,
+  ): void {
+    const check = (type: IECType | undefined, e: Expression): void => {
+      if (!type || typeNameUtil(type).toUpperCase() === "BOOL") return;
+      this.addError(
+        `S= and R= take BOOL variables and a BOOL operand, got ${typeNameUtil(type)}`,
+        e.sourceSpan.startLine,
+        e.sourceSpan.startCol,
+        e.sourceSpan.file,
+      );
+    };
+    check(operand, stmt.condition);
+    for (const s of stmt.thenStatements)
+      if (s.kind === "AssignmentStatement")
+        check(this.resolveExprType(s.target, scope), s.target);
   }
 
   private validateCondition(

@@ -8281,6 +8281,16 @@ export class CodeGenerator {
     // Handle SUPER reference → BaseClass::member
     // Check if last field is a property → BaseClass::get_Prop()
     if (nameUpper === "SUPER" && this.currentFBExtends) {
+      const chain = expr.accessChain ?? [];
+      if (chain.some((s) => s.kind !== "field")) {
+        return this.generateAccessChain(
+          `static_cast<${this.currentFBExtends}&>(*this)`,
+          chain,
+          nameUpper,
+          undefined,
+          this.currentFBExtends,
+        );
+      }
       let result = `${this.currentFBExtends}::`;
       if (expr.fieldAccess.length > 0) {
         let currentType: string | undefined = this.currentFBExtends;

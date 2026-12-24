@@ -5,21 +5,21 @@
  * methods, interfaces, inheritance, properties, THIS/SUPER keywords.
  */
 
-import { describe, it, expect } from 'vitest';
-import { parse } from '../../src/frontend/parser.js';
+import { describe, it, expect } from "vitest";
+import { parse } from "../../src/frontend/parser.js";
 
 function parseSource(source: string) {
   const result = parse(source);
   return result;
 }
 
-describe('OOP Parser', () => {
+describe("OOP Parser", () => {
   // ==========================================================================
   // Methods
   // ==========================================================================
 
-  describe('methods', () => {
-    it('should parse a simple method with no return type and no params', () => {
+  describe("methods", () => {
+    it("should parse a simple method with no return type and no params", () => {
       const source = `
         FUNCTION_BLOCK Motor
           METHOD PUBLIC Start
@@ -32,7 +32,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with return type', () => {
+    it("should parse a method with return type", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -48,7 +48,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with VAR_INPUT params', () => {
+    it("should parse a method with VAR_INPUT params", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -67,7 +67,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with return type and multiple VAR_INPUT params', () => {
+    it("should parse a method with return type and multiple VAR_INPUT params", () => {
       const source = `
         FUNCTION_BLOCK Calculator
           METHOD PUBLIC Add : INT
@@ -84,7 +84,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with PUBLIC visibility', () => {
+    it("should parse a method with PUBLIC visibility", () => {
       const source = `
         FUNCTION_BLOCK MyFB
           METHOD PUBLIC DoWork
@@ -97,7 +97,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with PRIVATE visibility', () => {
+    it("should parse a method with PRIVATE visibility", () => {
       const source = `
         FUNCTION_BLOCK MyFB
           METHOD PRIVATE InternalHelper
@@ -110,7 +110,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with PROTECTED visibility', () => {
+    it("should parse a method with PROTECTED visibility", () => {
       const source = `
         FUNCTION_BLOCK MyFB
           METHOD PROTECTED OnUpdate
@@ -123,7 +123,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with no visibility modifier', () => {
+    it("should parse a method with no visibility modifier", () => {
       const source = `
         FUNCTION_BLOCK MyFB
           METHOD DoSomething
@@ -136,7 +136,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an ABSTRACT method', () => {
+    it("should parse an ABSTRACT method", () => {
       const source = `
         FUNCTION_BLOCK ABSTRACT BaseController
           METHOD PUBLIC ABSTRACT Calculate : REAL
@@ -151,7 +151,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a FINAL method', () => {
+    it("should parse a FINAL method", () => {
       const source = `
         FUNCTION_BLOCK Motor
           METHOD PUBLIC FINAL Seal
@@ -163,7 +163,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an OVERRIDE method', () => {
+    it("should parse an OVERRIDE method", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           METHOD PUBLIC OVERRIDE Start
@@ -176,7 +176,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse multiple methods in a function block', () => {
+    it("should parse multiple methods in a function block", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -206,7 +206,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with VAR_OUTPUT', () => {
+    it("should parse a method with VAR_OUTPUT", () => {
       const source = `
         FUNCTION_BLOCK Sensor
           METHOD PUBLIC ReadValues
@@ -224,7 +224,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with VAR_IN_OUT', () => {
+    it("should parse a method with VAR_IN_OUT", () => {
       const source = `
         FUNCTION_BLOCK Processor
           METHOD PUBLIC Transform
@@ -240,7 +240,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with local VAR block', () => {
+    it("should parse a method with local VAR block", () => {
       const source = `
         FUNCTION_BLOCK Calculator
           METHOD PUBLIC Compute : INT
@@ -260,7 +260,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a method with VAR_INST block', () => {
+    it("should parse a method with VAR_INST block", () => {
       const source = `
         FUNCTION_BLOCK StatefulFB
           METHOD PUBLIC Process
@@ -276,7 +276,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse methods interleaved with var blocks', () => {
+    it("should parse methods interleaved with var blocks", () => {
       const source = `
         FUNCTION_BLOCK MixedFB
           VAR_INPUT
@@ -306,8 +306,8 @@ describe('OOP Parser', () => {
   // Interfaces
   // ==========================================================================
 
-  describe('interfaces', () => {
-    it('should parse a simple interface with one method', () => {
+  describe("interfaces", () => {
+    it("should parse a simple interface with one method", () => {
       const source = `
         INTERFACE IMovable
           METHOD Start
@@ -319,7 +319,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an interface with multiple methods', () => {
+    it("should parse an interface with multiple methods", () => {
       const source = `
         INTERFACE IMovable
           METHOD Start
@@ -335,7 +335,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an interface with method that has return type', () => {
+    it("should parse an interface with method that has return type", () => {
       const source = `
         INTERFACE ISensor
           METHOD ReadValue : REAL
@@ -347,7 +347,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an interface with method that has VAR_INPUT', () => {
+    it("should parse an interface with method that has VAR_INPUT", () => {
       const source = `
         INTERFACE IConfigurable
           METHOD Configure
@@ -363,7 +363,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an interface extending another interface', () => {
+    it("should parse an interface extending another interface", () => {
       const source = `
         INTERFACE IAdvanced EXTENDS IMovable
           METHOD GetDiagnostics : INT
@@ -375,7 +375,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an interface extending multiple interfaces', () => {
+    it("should parse an interface extending multiple interfaces", () => {
       const source = `
         INTERFACE ISmartDevice EXTENDS IMovable, ISensor, IConfigurable
           METHOD SelfTest : BOOL
@@ -387,7 +387,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an empty interface', () => {
+    it("should parse an empty interface", () => {
       const source = `
         INTERFACE IMarker
         END_INTERFACE
@@ -397,7 +397,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse an interface alongside a function block', () => {
+    it("should parse an interface alongside a function block", () => {
       const source = `
         INTERFACE IMovable
           METHOD Start
@@ -425,8 +425,8 @@ describe('OOP Parser', () => {
   // Inheritance (EXTENDS / IMPLEMENTS)
   // ==========================================================================
 
-  describe('inheritance', () => {
-    it('should parse FUNCTION_BLOCK with EXTENDS', () => {
+  describe("inheritance", () => {
+    it("should parse FUNCTION_BLOCK with EXTENDS", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           VAR
@@ -439,7 +439,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse FUNCTION_BLOCK with IMPLEMENTS single interface', () => {
+    it("should parse FUNCTION_BLOCK with IMPLEMENTS single interface", () => {
       const source = `
         FUNCTION_BLOCK Robot IMPLEMENTS IMovable
           METHOD PUBLIC Start
@@ -452,7 +452,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse FUNCTION_BLOCK with IMPLEMENTS multiple interfaces', () => {
+    it("should parse FUNCTION_BLOCK with IMPLEMENTS multiple interfaces", () => {
       const source = `
         FUNCTION_BLOCK SmartRobot IMPLEMENTS IMovable, ISensor, IConfigurable
           METHOD PUBLIC Start
@@ -473,7 +473,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse FUNCTION_BLOCK with EXTENDS and IMPLEMENTS', () => {
+    it("should parse FUNCTION_BLOCK with EXTENDS and IMPLEMENTS", () => {
       const source = `
         FUNCTION_BLOCK SmartMotor EXTENDS Motor IMPLEMENTS IMovable, ISensor
           VAR
@@ -489,7 +489,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse ABSTRACT FUNCTION_BLOCK', () => {
+    it("should parse ABSTRACT FUNCTION_BLOCK", () => {
       const source = `
         FUNCTION_BLOCK ABSTRACT BaseController
           METHOD PUBLIC ABSTRACT Calculate : REAL
@@ -507,7 +507,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse FINAL FUNCTION_BLOCK', () => {
+    it("should parse FINAL FUNCTION_BLOCK", () => {
       const source = `
         FUNCTION_BLOCK FINAL SealedMotor EXTENDS Motor
           METHOD PUBLIC OVERRIDE Start
@@ -520,7 +520,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse ABSTRACT FB extended by concrete FB', () => {
+    it("should parse ABSTRACT FB extended by concrete FB", () => {
       const source = `
         FUNCTION_BLOCK ABSTRACT BaseController
           METHOD PUBLIC ABSTRACT Calculate : REAL
@@ -544,7 +544,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse plain FUNCTION_BLOCK without inheritance (backward compatibility)', () => {
+    it("should parse plain FUNCTION_BLOCK without inheritance (backward compatibility)", () => {
       const source = `
         FUNCTION_BLOCK Counter
           VAR_INPUT enable : BOOL; END_VAR
@@ -566,8 +566,8 @@ describe('OOP Parser', () => {
   // Properties (GET / SET)
   // ==========================================================================
 
-  describe('properties', () => {
-    it('should parse a property with getter and setter', () => {
+  describe("properties", () => {
+    it("should parse a property with getter and setter", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -588,7 +588,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a read-only property (getter only)', () => {
+    it("should parse a read-only property (getter only)", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -606,7 +606,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a write-only property (setter only)', () => {
+    it("should parse a write-only property (setter only)", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -624,7 +624,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a property with PRIVATE visibility', () => {
+    it("should parse a property with PRIVATE visibility", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -642,7 +642,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a property with PROTECTED visibility', () => {
+    it("should parse a property with PROTECTED visibility", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -663,7 +663,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a property with no visibility modifier', () => {
+    it("should parse a property with no visibility modifier", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -681,7 +681,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse multiple properties in a function block', () => {
+    it("should parse multiple properties in a function block", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -708,7 +708,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse properties alongside methods', () => {
+    it("should parse properties alongside methods", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -735,7 +735,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a property with REAL type', () => {
+    it("should parse a property with REAL type", () => {
       const source = `
         FUNCTION_BLOCK Sensor
           VAR
@@ -758,8 +758,8 @@ describe('OOP Parser', () => {
   // THIS and SUPER keywords
   // ==========================================================================
 
-  describe('THIS keyword', () => {
-    it('should parse THIS member assignment', () => {
+  describe("THIS keyword", () => {
+    it("should parse THIS member assignment", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -778,7 +778,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse THIS member assignment with literal value', () => {
+    it("should parse THIS member assignment with literal value", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -794,7 +794,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse THIS method call with arguments', () => {
+    it("should parse THIS method call with arguments", () => {
       const source = `
         FUNCTION_BLOCK Motor
           METHOD PUBLIC Init
@@ -812,7 +812,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse THIS method call without arguments', () => {
+    it("should parse THIS method call without arguments", () => {
       const source = `
         FUNCTION_BLOCK Motor
           METHOD PUBLIC Init
@@ -827,7 +827,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse THIS method call as simple statement (no parens)', () => {
+    it("should refuse a THIS method call without parentheses", () => {
       const source = `
         FUNCTION_BLOCK Motor
           METHOD PUBLIC Init
@@ -838,11 +838,13 @@ describe('OOP Parser', () => {
         END_FUNCTION_BLOCK
       `;
       const result = parseSource(source);
-      expect(result.errors).toHaveLength(0);
-      expect(result.cst).toBeDefined();
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]!.message).toContain(
+        "'THIS.Start' alone is no statement",
+      );
     });
 
-    it('should parse multiple THIS statements in a method body', () => {
+    it("should parse multiple THIS statements in a method body", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -864,8 +866,8 @@ describe('OOP Parser', () => {
     });
   });
 
-  describe('SUPER keyword', () => {
-    it('should parse SUPER method call with no arguments', () => {
+  describe("SUPER keyword", () => {
+    it("should parse SUPER method call with no arguments", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           METHOD PUBLIC OVERRIDE Start
@@ -878,7 +880,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse SUPER method call with arguments', () => {
+    it("should parse SUPER method call with arguments", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           METHOD PUBLIC OVERRIDE SetSpeed
@@ -894,7 +896,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse SUPER method call without parentheses', () => {
+    it("should refuse a SUPER method call without parentheses", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           METHOD PUBLIC OVERRIDE Start
@@ -903,11 +905,13 @@ describe('OOP Parser', () => {
         END_FUNCTION_BLOCK
       `;
       const result = parseSource(source);
-      expect(result.errors).toHaveLength(0);
-      expect(result.cst).toBeDefined();
+      expect(result.errors).toHaveLength(1);
+      expect(result.errors[0]!.message).toContain(
+        "'SUPER^.Start' alone is no statement",
+      );
     });
 
-    it('should parse SUPER and THIS in same method', () => {
+    it("should parse SUPER and THIS in same method", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           VAR
@@ -929,8 +933,8 @@ describe('OOP Parser', () => {
   // Complex / Combined scenarios
   // ==========================================================================
 
-  describe('complex OOP scenarios', () => {
-    it('should parse a full OOP hierarchy: interface + abstract FB + concrete FB', () => {
+  describe("complex OOP scenarios", () => {
+    it("should parse a full OOP hierarchy: interface + abstract FB + concrete FB", () => {
       const source = `
         INTERFACE IMovable
           METHOD Start
@@ -966,7 +970,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a function block with methods, properties, and body statements', () => {
+    it("should parse a function block with methods, properties, and body statements", () => {
       const source = `
         FUNCTION_BLOCK Motor
           VAR
@@ -999,7 +1003,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse multiple interfaces and a FB implementing all of them', () => {
+    it("should parse multiple interfaces and a FB implementing all of them", () => {
       const source = `
         INTERFACE IMovable
           METHOD Move
@@ -1050,7 +1054,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse deep inheritance chain', () => {
+    it("should parse deep inheritance chain", () => {
       const source = `
         FUNCTION_BLOCK Base
           METHOD PUBLIC DoWork
@@ -1074,7 +1078,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse interface extending another interface with implementing FB', () => {
+    it("should parse interface extending another interface with implementing FB", () => {
       const source = `
         INTERFACE IBase
           METHOD GetId : INT
@@ -1100,7 +1104,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse FB with all OOP features combined', () => {
+    it("should parse FB with all OOP features combined", () => {
       const source = `
         FUNCTION_BLOCK FullFeatured EXTENDS BaseFB IMPLEMENTS IMovable, ISensor
           VAR
@@ -1148,7 +1152,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse a FINAL FB with EXTENDS that cannot be further subclassed', () => {
+    it("should parse a FINAL FB with EXTENDS that cannot be further subclassed", () => {
       const source = `
         FUNCTION_BLOCK FINAL ConcreteImpl EXTENDS BaseController IMPLEMENTS IMovable
           VAR
@@ -1169,7 +1173,7 @@ describe('OOP Parser', () => {
       expect(result.cst).toBeDefined();
     });
 
-    it('should parse OOP constructs alongside plain program', () => {
+    it("should parse OOP constructs alongside plain program", () => {
       const source = `
         INTERFACE ICounter
           METHOD Increment
@@ -1207,8 +1211,8 @@ describe('OOP Parser', () => {
   // Negative OOP Parser Tests
   // ==========================================================================
 
-  describe('Negative OOP parser tests', () => {
-    it('should error on missing END_METHOD', () => {
+  describe("Negative OOP parser tests", () => {
+    it("should error on missing END_METHOD", () => {
       const source = `
         FUNCTION_BLOCK Motor
           METHOD PUBLIC Start
@@ -1219,7 +1223,7 @@ describe('OOP Parser', () => {
       expect(result.errors.length).toBeGreaterThan(0);
     });
 
-    it('should error on missing END_INTERFACE', () => {
+    it("should error on missing END_INTERFACE", () => {
       const source = `
         INTERFACE IRunnable
           METHOD Run
@@ -1229,7 +1233,7 @@ describe('OOP Parser', () => {
       expect(result.errors.length).toBeGreaterThan(0);
     });
 
-    it('should parse method with ABSTRACT and FINAL combined (contradictory but parser allows)', () => {
+    it("should parse method with ABSTRACT and FINAL combined (contradictory but parser allows)", () => {
       const source = `
         FUNCTION_BLOCK ABSTRACT Motor
           METHOD PUBLIC ABSTRACT FINAL Calculate : REAL
@@ -1241,7 +1245,7 @@ describe('OOP Parser', () => {
       expect(result.errors).toHaveLength(0);
     });
 
-    it('should parse method with OVERRIDE and FINAL combined', () => {
+    it("should parse method with OVERRIDE and FINAL combined", () => {
       const source = `
         FUNCTION_BLOCK AdvancedMotor EXTENDS Motor
           METHOD PUBLIC OVERRIDE FINAL Start

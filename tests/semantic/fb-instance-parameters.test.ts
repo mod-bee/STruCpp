@@ -289,7 +289,7 @@ END_FUNCTION_BLOCK
         END_FUNCTION_BLOCK
         PROGRAM main VAR f : F; n : INT; END_VAR f(v := n); END_PROGRAM
       `),
-    ).toContain("not available in a method");
+    ).toContain("which METHOD 'M' cannot use (IEC 61131-3 6.6.7.2.3 rule 4)");
   });
 
   it("still allows an output to be read from outside", () => {

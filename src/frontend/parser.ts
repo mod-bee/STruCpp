@@ -13,6 +13,7 @@ import {
   CstNode,
   EMPTY_ALT,
   EOF,
+  MismatchedTokenException,
   type IToken,
   type TokenType,
 } from "chevrotain";
@@ -1652,8 +1653,16 @@ export class STParser extends CstParser {
     this.OR({
       DEF: [
         {
+          ALT: () => this.SUBRULE(this.bareReferenceStatement),
+          GATE: () => this.isBareReferenceAhead(),
+        },
+        {
           ALT: () => this.SUBRULE(this.refAssignStatement),
           GATE: () => this.isRefAssignAhead(),
+        },
+        {
+          ALT: () => this.SUBRULE(this.setResetStatement),
+          GATE: () => this.isSetResetAhead(),
         },
         {
           ALT: () => this.SUBRULE(this.assignAttemptStatement),
@@ -1661,12 +1670,15 @@ export class STParser extends CstParser {
         },
         {
           ALT: () => this.SUBRULE(this.thisStatement),
-          GATE: () => this.LA(1).tokenType === tokens.THIS,
+          GATE: () =>
+            this.LA(1).tokenType === tokens.THIS && !this.isSelfPlaceAhead(),
         },
         {
           ALT: () => this.SUBRULE(this.superCallStatement),
           GATE: () =>
-            this.LA(1).tokenType === tokens.SUPER && this.isSuperAhead(),
+            this.LA(1).tokenType === tokens.SUPER &&
+            this.isSuperAhead() &&
+            !this.isSelfPlaceAhead(),
         },
         // methodCallStatement must come before assignmentStatement/functionCallStatement
         // since all start with Identifier but methodCall needs Ident.Ident( lookahead
@@ -1744,7 +1756,7 @@ export class STParser extends CstParser {
   });
 
   /**
-   * THIS.member := expr; or THIS.method(args); statement
+   * THIS.method(args); statement (THIS.member := expr; is an assignment)
    */
   public thisStatement = this.RULE("thisStatement", () => {
     this.CONSUME(tokens.THIS);
@@ -1752,36 +1764,14 @@ export class STParser extends CstParser {
     this.OPTION2(() => this.CONSUME(tokens.Caret));
     this.CONSUME(tokens.Dot);
     this.SUBRULE(this.identifierOrKeyword);
-    // A longer path: `THIS.s.n := 5;`, `THIS.inner.M();`
+    // A longer path: `THIS.inner.M();`, `THIS.cs[0]();`
     this.thisPathSteps();
-    // Determine if this is an assignment or method call
-    this.OR([
-      {
-        // Assignment: THIS.member := expression;
-        ALT: () => {
-          this.CONSUME(tokens.Assign);
-          this.SUBRULE(this.expression);
-          this.CONSUME(tokens.Semicolon);
-        },
-      },
-      {
-        // Method call: THIS.method(args);
-        ALT: () => {
-          this.CONSUME(tokens.LParen);
-          this.OPTION(() => {
-            this.SUBRULE(this.argumentList);
-          });
-          this.CONSUME(tokens.RParen);
-          this.CONSUME2(tokens.Semicolon);
-        },
-      },
-      {
-        // Simple semicolon: THIS.method; (no-arg call)
-        ALT: () => {
-          this.CONSUME3(tokens.Semicolon);
-        },
-      },
-    ]);
+    this.CONSUME(tokens.LParen);
+    this.OPTION(() => {
+      this.SUBRULE(this.argumentList);
+    });
+    this.CONSUME(tokens.RParen);
+    this.CONSUME(tokens.Semicolon);
   });
 
   /**
@@ -2134,11 +2124,9 @@ export class STParser extends CstParser {
         ALT: () => {
           this.CONSUME(tokens.Dot);
           this.SUBRULE(this.identifierOrKeyword);
-          this.OPTION2(() => {
-            this.CONSUME2(tokens.LParen);
-            this.OPTION3(() => this.SUBRULE2(this.argumentList));
-            this.CONSUME2(tokens.RParen);
-          });
+          this.CONSUME2(tokens.LParen);
+          this.OPTION3(() => this.SUBRULE2(this.argumentList));
+          this.CONSUME2(tokens.RParen);
         },
       },
     ]);
@@ -2151,6 +2139,201 @@ export class STParser extends CstParser {
    */
   public externalCodePragma = this.RULE("externalCodePragma", () => {
     this.CONSUME(tokens.ExternalPragma);
+  });
+
+  /**
+   * A path from the own instance, `THIS^.x`, `THIS.s.n[2].0`, `SUPER^.x`
+   * (IEC 61131-3 6.6.5.7), as a variable: not a call, so no `(` follows it.
+   */
+  private isSelfPlaceAhead(): boolean {
+    const root = this.LA(1).tokenType;
+    if (root !== tokens.THIS && root !== tokens.SUPER) return false;
+    let i = this.LA(2).tokenType === tokens.Caret ? 3 : 2;
+    const first = i;
+    for (;;) {
+      const t = this.LA(i).tokenType;
+      const next = this.LA(i + 1).tokenType;
+      if (
+        t === tokens.Dot &&
+        (this.isIdentifierOrKeywordToken(next) ||
+          next === tokens.IntegerLiteral ||
+          next === tokens.PartialAccess)
+      )
+        i += 2;
+      else if (t === tokens.Caret) i++;
+      else if (t === tokens.LBracket) {
+        let depth = 0;
+        do {
+          const at = this.LA(i++).tokenType;
+          if (at === tokens.LBracket) depth++;
+          else if (at === tokens.RBracket) depth--;
+          else if (at === EOF || at === tokens.Semicolon) return false;
+        } while (depth > 0);
+      } else return i > first && t !== tokens.LParen;
+    }
+  }
+
+  public selfPlace = this.RULE("selfPlace", () => {
+    this.OR([
+      { ALT: () => this.CONSUME(tokens.THIS) },
+      { ALT: () => this.CONSUME(tokens.SUPER) },
+    ]);
+    this.OPTION(() => this.CONSUME(tokens.Caret, { LABEL: "ownCaret" }));
+    this.AT_LEAST_ONE(() => {
+      this.OR2([
+        {
+          ALT: () => {
+            this.CONSUME(tokens.LBracket);
+            this.AT_LEAST_ONE_SEP({
+              SEP: tokens.Comma,
+              DEF: () => this.SUBRULE(this.expression),
+            });
+            this.CONSUME(tokens.RBracket);
+          },
+        },
+        {
+          ALT: () => {
+            this.CONSUME(tokens.Dot);
+            this.OR3({
+              DEF: [
+                { ALT: () => this.SUBRULE(this.identifierOrKeyword) },
+                { ALT: () => this.CONSUME(tokens.IntegerLiteral) },
+                { ALT: () => this.CONSUME(tokens.PartialAccess) },
+              ],
+              IGNORE_AMBIGUITIES: true,
+            });
+          },
+        },
+        { ALT: () => this.CONSUME2(tokens.Caret) },
+      ]);
+    });
+  });
+
+  /** What an assignment is made to: a variable, or one of the own instance. */
+  private assignTarget(): void {
+    this.OR9({
+      DEF: [
+        {
+          GATE: () => this.isSelfPlaceAhead(),
+          ALT: () => this.SUBRULE9(this.selfPlace),
+        },
+        { ALT: () => this.SUBRULE9(this.variable) },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
+  }
+
+  /** A path of names and nothing after it: `f1;`, `f1.M;`. */
+  private isBareReferenceAhead(): boolean {
+    const root = this.LA(1).tokenType;
+    let i = 2;
+    if (root === tokens.THIS || root === tokens.SUPER) {
+      if (this.LA(2).tokenType === tokens.Caret) i = 3;
+      if (this.LA(i).tokenType !== tokens.Dot) return false;
+    } else if (root !== tokens.Identifier) return false;
+    while (
+      this.LA(i).tokenType === tokens.Dot &&
+      this.isIdentifierOrKeywordToken(this.LA(i + 1).tokenType)
+    )
+      i += 2;
+    return this.LA(i).tokenType === tokens.Semicolon;
+  }
+
+  /**
+   * A call without its parentheses, which CODESYS refuses (C0130: "METHOD
+   * 'METH1' referenced without parentheses '()'"): an error of its own.
+   */
+  public bareReferenceStatement = this.RULE("bareReferenceStatement", () => {
+    const first = this.LA(1);
+    let path = "";
+    this.MANY({
+      GATE: () => this.LA(1).tokenType !== tokens.Semicolon,
+      DEF: () => {
+        const token = this.LA(1);
+        this.ACTION(() => {
+          path += tokens.declaredImageOf(token);
+        });
+        this.OR({
+          DEF: [
+            { ALT: () => this.CONSUME(tokens.THIS) },
+            { ALT: () => this.CONSUME(tokens.SUPER) },
+            { ALT: () => this.CONSUME(tokens.Caret) },
+            { ALT: () => this.CONSUME(tokens.Dot) },
+            { ALT: () => this.SUBRULE(this.identifierOrKeyword) },
+          ],
+          IGNORE_AMBIGUITIES: true,
+        });
+      },
+    });
+    this.ACTION(() => {
+      this.errors = [
+        ...this.errors,
+        new MismatchedTokenException(
+          `'${path}' alone is no statement: a call has parentheses, ${path}();`,
+          first,
+          first,
+        ),
+      ];
+    });
+    this.CONSUME(tokens.Semicolon);
+  });
+
+  /** `S=` or `R=` at token `i`, after a variable (`x S= y`): two names never follow each other otherwise. */
+  private isSetResetOperator(i: number): boolean {
+    const t = this.LA(i);
+    return (
+      t.tokenType === tokens.Identifier &&
+      /^[SR]$/i.test(t.image) &&
+      this.LA(i + 1).tokenType === tokens.Equal &&
+      this.LA(i + 1).startOffset === t.startOffset + 1
+    );
+  }
+
+  /** Is `target S= operand;` or `target R= operand;` ahead, perhaps in a chain (`a S= b R= x;`)? */
+  private isSetResetAhead(): boolean {
+    const AFTER = [
+      tokens.Identifier,
+      tokens.RBracket,
+      tokens.Caret,
+      tokens.IntegerLiteral,
+      tokens.PartialAccess,
+    ];
+    for (let i = 2; ; i++) {
+      const t = this.LA(i).tokenType;
+      if (t === tokens.Semicolon || t === EOF) return false;
+      if (
+        this.isSetResetOperator(i) &&
+        AFTER.includes(this.LA(i - 1).tokenType)
+      )
+        return true;
+    }
+  }
+
+  /**
+   * Set and reset (CODESYS "ExST Assignment: S=", "R="): `x S= operand;`, and
+   * a chain of them, `:=` among them, all of the operand at the end.
+   */
+  public setResetStatement = this.RULE("setResetStatement", () => {
+    this.AT_LEAST_ONE({
+      GATE: this.BACKTRACK(this.setResetTail),
+      DEF: () => this.SUBRULE(this.setResetTail),
+    });
+    this.SUBRULE(this.expression);
+    this.CONSUME(tokens.Semicolon);
+  });
+
+  /** One `target S=`, `target R=` or `target :=`. */
+  public setResetTail = this.RULE("setResetTail", () => {
+    this.assignTarget();
+    this.OR([
+      { ALT: () => this.CONSUME(tokens.Assign) },
+      {
+        ALT: () => {
+          this.CONSUME(tokens.Identifier);
+          this.CONSUME(tokens.Equal);
+        },
+      },
+    ]);
   });
 
   /**
@@ -2193,7 +2376,7 @@ export class STParser extends CstParser {
    * targets and sources are allowed is checked by the semantic pass.
    */
   public assignAttemptStatement = this.RULE("assignAttemptStatement", () => {
-    this.SUBRULE(this.variable);
+    this.assignTarget();
     this.CONSUME(tokens.AssignAttempt);
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
@@ -2204,7 +2387,7 @@ export class STParser extends CstParser {
    * call returns a reference to; the type checker refuses any other value)
    */
   public refAssignStatement = this.RULE("refAssignStatement", () => {
-    this.SUBRULE(this.variable);
+    this.assignTarget();
     this.CONSUME(tokens.RefAssign);
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
@@ -2218,7 +2401,7 @@ export class STParser extends CstParser {
    * (both can start with an identifier).
    */
   public assignmentStatement = this.RULE("assignmentStatement", () => {
-    this.SUBRULE(this.variable);
+    this.assignTarget();
     this.CONSUME(tokens.Assign);
     this.MANY({
       GATE: this.BACKTRACK(this.assignTargetTail),
@@ -2230,7 +2413,7 @@ export class STParser extends CstParser {
 
   /** One extra `target :=` link in a chained assignment (`… := target := …`). */
   public assignTargetTail = this.RULE("assignTargetTail", () => {
-    this.SUBRULE(this.variable);
+    this.assignTarget();
     this.CONSUME(tokens.Assign);
   });
 
@@ -2586,6 +2769,10 @@ export class STParser extends CstParser {
           GATE: () => this.LA(1).tokenType === tokens.__NEW,
         },
         {
+          ALT: () => this.SUBRULE(this.selfPlace),
+          GATE: () => this.isSelfPlaceAhead(),
+        },
+        {
           ALT: () => this.SUBRULE(this.thisAccess),
           GATE: () => this.LA(1).tokenType === tokens.THIS,
         },
@@ -2727,43 +2914,39 @@ export class STParser extends CstParser {
    */
   public thisAccess = this.RULE("thisAccess", () => {
     this.CONSUME(tokens.THIS);
-    this.OR([
-      {
-        // THIS^ (dereference - return self)
-        GATE: () =>
-          this.LA(1).tokenType === tokens.Caret &&
-          this.LA(2).tokenType !== tokens.Dot,
-        ALT: () => {
-          this.CONSUME(tokens.Caret);
+    // Nothing after it: the own instance (IEC 61131-3 §6.6.5.7.2), e.g.
+    // passed to an interface input.
+    this.OPTION4(() => {
+      this.OR([
+        {
+          // THIS^ (dereference - return self)
+          GATE: () =>
+            this.LA(1).tokenType === tokens.Caret &&
+            this.LA(2).tokenType !== tokens.Dot,
+          ALT: () => {
+            this.CONSUME(tokens.Caret);
+          },
         },
-      },
-      {
-        // THIS.member or THIS.method(args); CODESYS `THIS^.member`
-        ALT: () => {
-          this.OPTION3(() => this.CONSUME2(tokens.Caret));
-          this.CONSUME(tokens.Dot);
-          this.SUBRULE(this.identifierOrKeyword);
-          // A longer path: `THIS.s.n`, `THIS^.a[i]`, `THIS.inner.M()`
-          this.thisPathSteps();
-          // Optional function call: THIS.Method(args)
-          this.OPTION(() => {
-            this.CONSUME(tokens.LParen);
-            this.OPTION2(() => {
-              this.SUBRULE(this.argumentList);
+        {
+          // THIS.member or THIS.method(args); CODESYS `THIS^.member`
+          ALT: () => {
+            this.OPTION3(() => this.CONSUME2(tokens.Caret));
+            this.CONSUME(tokens.Dot);
+            this.SUBRULE(this.identifierOrKeyword);
+            // A longer path: `THIS.s.n`, `THIS^.a[i]`, `THIS.inner.M()`
+            this.thisPathSteps();
+            // Optional function call: THIS.Method(args)
+            this.OPTION(() => {
+              this.CONSUME(tokens.LParen);
+              this.OPTION2(() => {
+                this.SUBRULE(this.argumentList);
+              });
+              this.CONSUME(tokens.RParen);
             });
-            this.CONSUME(tokens.RParen);
-          });
+          },
         },
-      },
-      {
-        // Bare THIS: the own instance (IEC 61131-3 §6.6.5.7.2), e.g. passed
-        // to an interface input.
-        GATE: () =>
-          this.LA(1).tokenType !== tokens.Caret &&
-          this.LA(1).tokenType !== tokens.Dot,
-        ALT: () => undefined,
-      },
-    ]);
+      ]);
+    });
   });
 
   /**
@@ -2948,8 +3131,9 @@ export class STParser extends CstParser {
         },
       },
     ]);
+    // (an input with nothing after it, `a := ,`, is left out)
     const blank = () =>
-      output &&
+      (output || this.LA(0).tokenType === tokens.Assign) &&
       (this.LA(1).tokenType === tokens.Comma ||
         this.LA(1).tokenType === tokens.RParen);
     this.OR3([

@@ -921,6 +921,8 @@ export interface IfStatement extends ASTNode {
   thenStatements: Statement[];
   elsifClauses: ElsifClause[];
   elseStatements: Statement[];
+  /** Written as `x S= operand` or `x R= operand`. */
+  setReset?: true;
 }
 
 /**
@@ -1141,6 +1143,8 @@ export interface FunctionCallExpression extends TypedNode {
   operation?: Expression;
   functionName: string;
   arguments: Argument[];
+  /** Inputs named with nothing after them, `a := ` (CODESYS): left out of the call; only the names are checked. */
+  omitted?: Argument[];
   /**
    * Set when the callee is a function block instance reached through an
    * expression rather than a bare name — today an array element, `units[0]()`.
@@ -1163,6 +1167,8 @@ export interface MethodCallExpression extends TypedNode {
   object: Expression; // The expression to call the method on
   methodName: string;
   arguments: Argument[];
+  /** As FunctionCallExpression.omitted. */
+  omitted?: Argument[];
   /** As FunctionCallExpression.resultPath. */
   resultPath?: string;
 }
@@ -1176,7 +1182,7 @@ export interface Argument extends ASTNode {
   isOutput: boolean;
   /** NOT Q => out: the output negated before it is stored (IEC 61131-3 Table 19 8b) */
   negated?: boolean;
-  /** Q => with nothing after it (CODESYS): the output named but not connected */
+  /** Q => with nothing after it (CODESYS): the output named but not connected (an input: see `omitted`) */
   blank?: boolean;
   /**
    * An input a formal call leaves out, put in its place by the analyzer: it

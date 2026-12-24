@@ -64,6 +64,7 @@ import type {
   MethodCallExpression,
   FunctionCallStatement,
   Argument,
+  ASTNode,
   IfStatement,
   ElsifClause,
   ForStatement,
@@ -484,6 +485,27 @@ function parseIECNumeric(raw: string): number {
 // =============================================================================
 // AST Builder Class
 // =============================================================================
+
+/** `F(a := , b := 1)`: `a` is left out of the call. */
+function omitEmptyInputs(root: ASTNode): void {
+  walkAST(root, (n) => {
+    if (
+      n.kind !== "FunctionCallExpression" &&
+      n.kind !== "MethodCallExpression"
+    )
+      return;
+    const call = n as FunctionCallExpression | MethodCallExpression;
+    const empty = (a: Argument): boolean => a.blank === true && !a.isOutput;
+    if (!call.arguments.some(empty)) return;
+    call.omitted = call.arguments.filter(empty);
+    call.arguments = call.arguments.filter((a) => !empty(a));
+  });
+}
+
+/** The target of an assignment: a variable, or a path from THIS or SUPER. */
+function targetNodeOf(children: CstChildren): CstNode | undefined {
+  return getFirstNode(children.variable) ?? getFirstNode(children.selfPlace);
+}
 
 /**
  * Builds an AST from a Chevrotain CST.
@@ -2828,6 +2850,11 @@ export class ASTBuilder {
         getFirstNode(children.refAssignStatement)!,
       );
     }
+    if (children.setResetStatement) {
+      return this.buildSetResetStatement(
+        getFirstNode(children.setResetStatement)!,
+      );
+    }
     if (children.assignAttemptStatement) {
       return this.buildAssignAttemptStatement(
         getFirstNode(children.assignAttemptStatement)!,
@@ -2914,10 +2941,54 @@ export class ASTBuilder {
     return undefined;
   }
 
+  /**
+   * `x S= operand;` as `IF operand THEN x := TRUE; END_IF`, R= with FALSE. In
+   * a chain "all assignments refer to the operands at the end of the code
+   * line" (CODESYS), so it stands there once; a `:=` in it takes its value.
+   */
+  private buildSetResetStatement(node: CstNode): IfStatement {
+    const children = node.children as CstChildren;
+    const sourceSpan = nodeToSourceSpan(node);
+    const operand = getFirstNode(children.expression);
+    const statement: IfStatement = {
+      kind: "IfStatement",
+      sourceSpan,
+      condition:
+        (operand ? this.buildExpression(operand) : undefined) ??
+        this.createDummyLiteral(node),
+      thenStatements: [],
+      elsifClauses: [],
+      elseStatements: [],
+      setReset: true,
+    };
+    for (const tail of getAllNodes(children.setResetTail).reverse()) {
+      const c = tail.children as CstChildren;
+      const target = targetNodeOf(c);
+      const operator = getFirstToken(c.Identifier)?.image.toUpperCase();
+      const assign = (value: boolean): AssignmentStatement => ({
+        kind: "AssignmentStatement",
+        sourceSpan: nodeToSourceSpan(tail),
+        target: target
+          ? this.buildVariableExpression(target)
+          : this.createDummyVariable(node),
+        value: {
+          kind: "LiteralExpression",
+          sourceSpan: nodeToSourceSpan(tail),
+          literalType: "BOOL",
+          value,
+          rawValue: value ? "TRUE" : "FALSE",
+        },
+      });
+      statement.thenStatements.push(assign(operator !== "R"));
+      if (operator === undefined) statement.elseStatements.push(assign(false));
+    }
+    return statement;
+  }
+
   /** Build an AssignmentAttemptStatement (`target ?= source;`). */
   buildAssignAttemptStatement(node: CstNode): AssignmentAttemptStatement {
     const children = node.children as CstChildren;
-    const targetNode = getFirstNode(children.variable);
+    const targetNode = targetNodeOf(children);
     const sourceNode = getFirstNode(children.expression);
     return {
       kind: "AssignmentAttemptStatement",
@@ -2936,7 +3007,7 @@ export class ASTBuilder {
    */
   buildRefAssignStatement(node: CstNode): RefAssignStatement {
     const children = node.children as CstChildren;
-    const targetNode = getFirstNode(children.variable);
+    const targetNode = targetNodeOf(children);
     const sourceNode = getFirstNode(children.expression);
     return {
       kind: "RefAssignStatement",
@@ -2962,10 +3033,10 @@ export class ASTBuilder {
 
     // Targets in source order: the leading `variable`, then each chained
     // `assignTargetTail`'s `variable` (CODESYS `a := b := expr;`).
-    const firstVar = getFirstNode(children.variable);
+    const firstVar = targetNodeOf(children);
     const targetNodes: (CstNode | undefined)[] = [firstVar];
     for (const tail of getAllNodes(children.assignTargetTail)) {
-      targetNodes.push(getFirstNode((tail.children as CstChildren).variable));
+      targetNodes.push(targetNodeOf(tail.children as CstChildren));
     }
     const buildTarget = (n: CstNode | undefined): Expression =>
       (n ? this.buildVariableExpression(n) : undefined) ??
@@ -3724,6 +3795,9 @@ export class ASTBuilder {
     }
 
     // Check for THIS access expression
+    if (children.selfPlace) {
+      return this.buildVariableExpression(getFirstNode(children.selfPlace)!);
+    }
     if (children.thisAccess) {
       return this.buildThisAccessExpression(getFirstNode(children.thisAccess)!);
     }
@@ -4226,8 +4300,10 @@ export class ASTBuilder {
     // identifierOrKeyword subrule nodes: first is the variable name, rest are field accessors
     const idOrKwNodes = getAllNodes(children.identifierOrKeyword);
     // A directly represented variable (`%QX0.0`) is the base when written;
-    // every identifier after it is then a field step.
-    const directToken = getFirstToken(children.DirectAddress);
+    // every identifier after it is then a field step. So with THIS or SUPER
+    // (a selfPlace), which stand for the instance with or without a caret.
+    const selfToken = getFirstToken(children.THIS ?? children.SUPER);
+    const directToken = getFirstToken(children.DirectAddress) ?? selfToken;
     const name = directToken
       ? directToken.image.toUpperCase()
       : idOrKwNodes[0]
@@ -4278,7 +4354,7 @@ export class ASTBuilder {
       fieldAccess,
       isDereference,
     };
-    if (accessChain.length > 0) {
+    if (accessChain.length > (selfToken ? 1 : 0)) {
       varExpr.accessChain = accessChain;
     }
     return varExpr;
@@ -4304,7 +4380,11 @@ export class ASTBuilder {
 
     // Build a list of field targets sorted by offset: identifier and integer literal tokens after dots
     const fieldTargets: Array<{ offset: number; name: string }> = [];
-    const first = getFirstToken(children.DirectAddress) ? 0 : 1;
+    const first = getFirstToken(
+      children.DirectAddress ?? children.THIS ?? children.SUPER,
+    )
+      ? 0
+      : 1;
     for (let i = first; i < idOrKwNodes.length; i++) {
       const n = idOrKwNodes[i]!;
       fieldTargets.push({
@@ -4779,7 +4859,7 @@ export class ASTBuilder {
       value,
       ...(name !== undefined ? { name } : {}),
       ...(children.NOT ? { negated: true } : {}),
-      ...(isOutput && !exprNode ? { blank: true } : {}),
+      ...(!exprNode ? { blank: true } : {}),
     };
   }
 
@@ -4897,8 +4977,7 @@ export class ASTBuilder {
   }
 
   /**
-   * Build a THIS statement: THIS.member := expr; or THIS.method(args);
-   * Assignment maps to AssignmentStatement; method call maps to FunctionCallStatement.
+   * Build a THIS statement, a call: THIS.method(args);, THIS.inst(args);
    */
   buildThisStatement(node: CstNode): Statement {
     const children = node.children as CstChildren;
@@ -4908,21 +4987,9 @@ export class ASTBuilder {
         ? getIdentifierOrKeywordImage(idOrKwNodes[0]!)
         : "";
 
-    // A longer path from THIS: `THIS.s.n := 5;`, `THIS.inner.M();`.
+    // A longer path from THIS: `THIS.inner.M();`, `THIS.cs[0]();`.
     const path = this.buildThisPath(children, node);
     if (path !== undefined) {
-      if (children.Assign) {
-        const exprNode = getFirstNode(children.expression);
-        const value = exprNode
-          ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(node))
-          : this.createDummyLiteral(node);
-        return {
-          kind: "AssignmentStatement",
-          sourceSpan: nodeToSourceSpan(node),
-          target: path.target,
-          value,
-        } as AssignmentStatement;
-      }
       // `THIS^.cs[0](inc := 5)`: a call of the block instance at the path,
       // as `cs[0](inc := 5)` is (the path is the block's own member).
       const steps = path.target.accessChain ?? [];
@@ -4966,31 +5033,6 @@ export class ASTBuilder {
       } as FunctionCallStatement;
     }
 
-    // Check if it's an assignment (has Assign token)
-    if (children.Assign) {
-      const exprNode = getFirstNode(children.expression);
-      const value = exprNode
-        ? (this.buildExpression(exprNode) ?? this.createDummyLiteral(node))
-        : this.createDummyLiteral(node);
-
-      const target: VariableExpression = {
-        kind: "VariableExpression",
-        sourceSpan: nodeToSourceSpan(node),
-        name: "THIS",
-        subscripts: [],
-        fieldAccess: [memberName],
-        isDereference: false,
-      };
-
-      return {
-        kind: "AssignmentStatement",
-        sourceSpan: nodeToSourceSpan(node),
-        target,
-        value,
-      } as AssignmentStatement;
-    }
-
-    // Otherwise it's a method call: THIS.method(args);
     const args: Argument[] = [];
     const argListNode = getFirstNode(children.argumentList);
     if (argListNode) {
@@ -5503,6 +5545,7 @@ export function buildAST(
     }
   }
   const ast = builder.buildCompilationUnit(cst);
+  omitEmptyInputs(ast);
   if (fileName) {
     setFileOnSpans(ast, fileName);
   }
@@ -5563,6 +5606,7 @@ export function buildTestAST(
 ): import("./ast.js").TestFile {
   const builder = new ASTBuilder();
   const testFile = builder.buildTestFile(cst);
+  omitEmptyInputs(testFile as unknown as ASTNode);
   testFile.fileName = fileName;
   // Set file on all sourceSpan objects
   setFileOnSpans(testFile, fileName);
