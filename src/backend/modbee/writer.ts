@@ -1927,7 +1927,11 @@ class Writer {
       for (const p of this.ast.programs) {
         const name = p.name.toUpperCase();
         if (!instances.some((i) => i.type === name))
-          instances.push({ inst: name, type: name, cpp: this.id(name) });
+          instances.push({
+            inst: name,
+            type: name,
+            cpp: this.instanceId(name),
+          });
       }
       this.instances = instances;
       this.findDynamic();
@@ -2644,6 +2648,13 @@ class Writer {
     );
   }
 
+  /** A program instance's member of the image; a global variable may have its name. */
+  private instanceId(inst: string): string {
+    const global = this.allGlobalBlocks().some((b) =>
+      b.declarations.some((d) => d.names.some((n) => n.toUpperCase() === inst)),
+    );
+    return this.id(inst).replace(/\./g, "__") + (global ? "__INSTANCE" : "");
+  }
   private programInstances(): Inst[] {
     const all = (this.model?.configurations ?? []).flatMap((c) =>
       c.resources.flatMap((r) =>
@@ -2664,7 +2675,7 @@ class Writer {
         inst,
         type: p.programType.toUpperCase(),
         task: t.name.toUpperCase(),
-        cpp: this.id(inst).replace(/\./g, "__"),
+        cpp: this.instanceId(inst),
         res: r.name.toUpperCase(),
         ...(p.connections?.length ? { conns: p.connections } : {}),
         ...(p.retain ? { retain: true } : {}),

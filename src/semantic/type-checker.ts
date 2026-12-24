@@ -4144,8 +4144,18 @@ export class TypeChecker {
         }
         break;
 
-      case "ReturnStatement":
       case "ExitStatement":
+        if (this.loopDepth === 0) {
+          this.addError(
+            "EXIT outside a loop",
+            stmt.sourceSpan.startLine,
+            stmt.sourceSpan.startCol,
+            stmt.sourceSpan.file,
+          );
+        }
+        break;
+
+      case "ReturnStatement":
       case "ExternalCodePragma":
         // No expressions to validate
         break;

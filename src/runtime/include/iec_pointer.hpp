@@ -94,6 +94,7 @@ constexpr std::nullptr_t IEC_NULL = nullptr;
 template<typename T> class IEC_REF_TO;
 template<typename T> class IEC_REFERENCE_TO;
 template<typename T> class IEC_Ptr;
+template<typename EnumType> class IEC_ENUM_Var;
 template<size_t MaxLen> class IECString;
 template<size_t MaxLen> class IECStringVar;
 template<size_t MaxLen> class IECWString;
@@ -107,8 +108,10 @@ namespace detail {
  */
 template<typename T> struct ref_target {
     // A structure, array or block instance is its own variable; a value of
-    // an elementary type lives in an IECVar<T>.
-    using type = typename std::conditional<std::is_class<T>::value, T, IECVar<T>>::type;
+    // an elementary type lives in an IECVar<T>, one of an enumeration in an
+    // IEC_ENUM_Var<T>.
+    using type = typename std::conditional<std::is_class<T>::value, T,
+        typename std::conditional<std::is_enum<T>::value, IEC_ENUM_Var<T>, IECVar<T>>::type>::type;
 };
 template<size_t N> struct ref_target<IECString<N>> { using type = IECStringVar<N>; };
 template<size_t N> struct ref_target<IECWString<N>> { using type = IECWStringVar<N>; };
@@ -504,6 +507,12 @@ inline IEC_REF_TO<IEC_REF_TO<T>> REF(IEC_REF_TO<T>& ref) noexcept {
 template<typename T>
 inline IEC_REF_TO<IEC_Ptr<T>> REF(IEC_Ptr<T>& ptr) noexcept {
     return IEC_REF_TO<IEC_Ptr<T>>(&ptr);
+}
+
+/** REF() of a variable of an enumeration. */
+template<typename E>
+inline IEC_REF_TO<E> REF(IEC_ENUM_Var<E>& var) noexcept {
+    return IEC_REF_TO<E>(&var);
 }
 
 /** REF() of a STRING / WSTRING variable: a REF_TO STRING(n). */

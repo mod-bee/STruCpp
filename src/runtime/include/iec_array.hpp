@@ -263,6 +263,22 @@ public:
         }
     }
 
+    // The same for elements that are arrays or structures themselves
+    // (`ARRAY[1..2, 0..1] OF ARRAY[0..2] OF INT`): see IEC_ARRAY_1D.
+    constexpr IEC_ARRAY_2D(std::initializer_list<std::initializer_list<T>> init) noexcept : data_{} {
+        size_t row = 0;
+        for (const auto& rowInit : init) {
+            if (row >= rows) break;
+            size_t col = 0;
+            for (const auto& val : rowInit) {
+                if (col >= cols) break;
+                data_[row * cols + col] = val;
+                ++col;
+            }
+            ++row;
+        }
+    }
+
     // Element access (1-based IEC indexing) - no bounds checking.
     // constexpr so &arr(i, j) is a constant expression — see the
     // matching note on IEC_ARRAY_1D::operator[] above.

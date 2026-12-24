@@ -595,6 +595,13 @@ iec_enum_int(const T& v) noexcept {
     return IECVar<U>(static_cast<U>(iec_enum_value(v)));
 }
 
+/** The same of what a REFERENCE TO an enumeration names. */
+template<typename E, std::enable_if_t<std::is_enum<E>::value, int> = 0>
+inline auto iec_enum_int(const IEC_REFERENCE_TO<E>& r) noexcept
+    -> decltype(iec_enum_int(IEC_ENUM_Value<E>(r.get()))) {
+    return iec_enum_int(IEC_ENUM_Value<E>(r.get()));
+}
+
 /** The member of enumeration E whose integer value is `v`: `TO_<E>(x)`, `<T>_TO_<E>(x)` (CODESYS). */
 template<typename E, typename T>
 inline IEC_ENUM_Value<E> iec_to_enum(const T& v) noexcept {

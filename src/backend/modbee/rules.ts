@@ -192,8 +192,8 @@ export class Rules {
     return out;
   }
 
-  /** EXIT leaves the loop it is in; outside one it has no meaning (IEC 61131-3 7.3.3.4). An SFC action's body is
-   *  lowered into a REPEAT ... UNTIL _SFC_ACTION_END, which is not a loop the program wrote. */
+  /** EXIT leaves the loop it is in; outside one it has no meaning (IEC 61131-3 7.3.3.4: the type checker). An SFC
+   *  action's body is lowered into a REPEAT ... UNTIL _SFC_ACTION_END, which is not a loop the program wrote. */
   private exits(): void {
     const walk = (stmts: Statement[], inLoop: boolean): void => {
       for (const s of stmts) {
@@ -231,7 +231,7 @@ export class Rules {
         }
       }
     };
-    for (const b of this.bodies()) walk(b.body, false);
+    for (const b of this.bodies()) walk(b.body, true);
   }
 
   /** A DATE or DT literal names a day of the calendar (D#2026-02-30 does not). */
