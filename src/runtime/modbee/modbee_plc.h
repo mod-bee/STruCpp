@@ -24,6 +24,8 @@ struct Services {
     // minor 1: a call of the runtime's own blocks (namespace MBSYS of modbee-system): id the CRC-32 of the function's
     // name, a its arguments, one 64-bit word each (what points: its address); its result as a word
     uint64_t (*native)(Ctx& c, uint32_t id, uint64_t* a);
+    // minor 2: runs body(arg); a fault in it (but WATCHDOG) ends it and is the result, its site; 0: none (__TRY)
+    uint32_t (*guard)(Ctx& c, void (*body)(void* arg), void* arg);
 };
 
 // What every function gets (design 4.3).
@@ -60,6 +62,22 @@ inline bool step(Steps& s) {
 enum FaultKind : uint32_t { DIV0 = 1, BOUNDS = 2, STACK_OVERFLOW = 3, CALL_DEPTH = 8, NULL_REF = 10 };
 inline constexpr uint32_t site(FaultKind k, uint32_t at) { return (static_cast<uint32_t>(k) << 24) | (at & 0xFFFFFFu); }
 [[noreturn]] inline void fault(Ctx& c, FaultKind k, uint32_t at) { c.svc->fault(c, site(k, at)); }
+
+// __TRY: f, its statements, run by the runtime's guard; left: how they were left (0: at their end). The fault's site.
+template <class F> inline uint32_t guard(Ctx& c, F& f, uint8_t& left) {
+    struct Call { F& f; uint8_t& left; } call{f, left};
+    return c.svc->guard(c, [](void* p) { Call& x = *static_cast<Call*>(p); x.left = x.f(); }, &call);
+}
+// The __SYSTEM.ExceptionCode of a fault (RTSEXCPT_...).
+inline uint32_t exception_code(uint32_t site) {
+    switch (site >> 24) {
+        case DIV0: return 0x102;                          // DIVIDEBYZERO
+        case BOUNDS: return 0x101;                        // ARRAYBOUNDS
+        case NULL_REF: case 6: return 0x51;               // ACCESS_VIOLATION
+        case STACK_OVERFLOW: case CALL_DEPTH: return 0x54;
+        default: return 0x2000 + (site >> 24);            // VENDOR_EXCEPTION_BASE and the fault's own number
+    }
+}
 
 // Where the stack is now: below the frame of the function this is in, which its first instruction has made.
 __attribute__((always_inline)) inline uintptr_t stack_now() {

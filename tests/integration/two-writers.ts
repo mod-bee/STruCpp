@@ -98,10 +98,19 @@ int main() {
 #include <setjmp.h>
 static jmp_buf caught;
 static bool catching = false;
-[[noreturn]] static void svc_fault(plc::Ctx&, uint32_t site) { if (catching) longjmp(caught, 1); printf("fault %u\\n", site >> 24); exit(1); }
+static jmp_buf* guarded = nullptr;
+static uint32_t faulted;
+[[noreturn]] static void svc_fault(plc::Ctx&, uint32_t site) { if (guarded) { faulted = site; longjmp(*guarded, 1); } if (catching) longjmp(caught, 1); printf("fault %u\\n", site >> 24); exit(1); }
+static uint32_t svc_guard(plc::Ctx&, void (*body)(void*), void* arg) {
+  jmp_buf here; jmp_buf* const outer = guarded; guarded = &here;
+  const bool fault = setjmp(here) != 0;
+  if (!fault) body(arg);
+  guarded = outer;
+  return fault ? faulted : 0;
+}
 static void svc_loop_point(plc::Ctx& c) { c.budget = 1000000; }
 static int64_t svc_mono_ns() { return 0; }
-static const plc::Services svc = { 1, 0, sizeof(plc::Services), svc_fault, svc_loop_point, svc_mono_ns };
+static const plc::Services svc = { 1, 0, sizeof(plc::Services), svc_fault, svc_loop_point, svc_mono_ns, nullptr, nullptr, nullptr, nullptr, nullptr, svc_guard };
 alignas(16) static uint8_t ram[sizeof(Image)];
 static const volatile uint32_t waiting = 0;
 int main() {

@@ -218,6 +218,10 @@ export class Rules {
             for (const e of s.elsifClauses) walk(e.statements, inLoop);
             walk(s.elseStatements, inLoop);
             break;
+          case "TryStatement":
+            for (const list of [s.body, s.handler, s.finalizer])
+              walk(list, inLoop);
+            break;
           case "CaseStatement":
             for (const c of s.cases) walk(c.statements, inLoop);
             walk(s.elseStatements, inLoop);

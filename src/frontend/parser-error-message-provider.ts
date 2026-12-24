@@ -64,6 +64,7 @@ const RULE_DESCRIPTIONS: Record<string, string> = {
   forStatement: "parsing a FOR loop",
   whileStatement: "parsing a WHILE loop",
   repeatStatement: "parsing a REPEAT loop",
+  tryStatement: "parsing a __TRY block",
   exitStatement: "parsing an EXIT statement",
   continueStatement: "parsing a CONTINUE statement",
   returnStatement: "parsing a RETURN statement",
@@ -261,6 +262,9 @@ export function suggestionForParseError(
       "IF blocks need `IF <cond> THEN <stmt>; <stmt>; END_IF;`.  " +
       "ELSIF / ELSE branches are optional."
     );
+  }
+  if (ruleName === "tryStatement") {
+    return "Exception handling is `__TRY … __CATCH(exc) … __FINALLY … __ENDTRY`; __FINALLY is optional.";
   }
   if (ruleName === "argumentList" && tokenName === "Semicolon") {
     return "Function-call arguments are separated by `,` and end with `)`, not `;`.";

@@ -40,6 +40,7 @@ import type {
   ForStatement,
   WhileStatement,
   RepeatStatement,
+  TryStatement,
   FunctionCallStatement,
   DeleteStatement,
   BinaryExpression,
@@ -665,6 +666,14 @@ function getChildren(node: ASTNode): ASTNode[] {
     case "RepeatStatement": {
       const rs = node as RepeatStatement;
       children.push(rs.condition, ...rs.body);
+      break;
+    }
+
+    case "TryStatement": {
+      const ts = node as TryStatement;
+      children.push(...ts.body);
+      if (ts.exception) children.push(ts.exception);
+      children.push(...ts.handler, ...ts.finalizer);
       break;
     }
 

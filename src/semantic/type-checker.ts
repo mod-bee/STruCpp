@@ -3851,6 +3851,29 @@ export class TypeChecker {
         break;
       }
 
+      case "TryStatement": {
+        this.checkStatements(stmt.body, scope);
+        if (stmt.exception) {
+          const t = this.resolveExprType(stmt.exception, scope);
+          const name = (
+            t as { name?: string } | undefined
+          )?.name?.toUpperCase();
+          if (
+            stmt.exception.kind !== "VariableExpression" ||
+            (name && name !== "EXCEPTIONCODE")
+          )
+            this.addError(
+              "__CATCH needs a variable of the type __SYSTEM.ExceptionCode",
+              stmt.exception.sourceSpan.startLine,
+              stmt.exception.sourceSpan.startCol,
+              stmt.exception.sourceSpan.file,
+            );
+        }
+        this.checkStatements(stmt.handler, scope);
+        this.checkStatements(stmt.finalizer, scope);
+        break;
+      }
+
       case "CaseStatement": {
         const selectorType = this.resolveExprType(stmt.selector, scope);
         if (selectorType) {

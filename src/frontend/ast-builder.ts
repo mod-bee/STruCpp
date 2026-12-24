@@ -68,6 +68,7 @@ import type {
   ForStatement,
   WhileStatement,
   RepeatStatement,
+  TryStatement,
   CaseStatement,
   CaseElement,
   CaseLabel,
@@ -2657,6 +2658,9 @@ export class ASTBuilder {
     if (children.repeatStatement) {
       return this.buildRepeatStatement(getFirstNode(children.repeatStatement)!);
     }
+    if (children.tryStatement) {
+      return this.buildTryStatement(getFirstNode(children.tryStatement)!);
+    }
     if (children.caseStatement) {
       return this.buildCaseStatement(getFirstNode(children.caseStatement)!);
     }
@@ -2907,6 +2911,23 @@ export class ASTBuilder {
       sourceSpan: nodeToSourceSpan(node),
       condition: condition!,
       body,
+    };
+  }
+
+  /**
+   * Build a TryStatement from a CST node.
+   */
+  buildTryStatement(node: CstNode): TryStatement {
+    const children = node.children as CstChildren;
+    const lists = getAllNodes(children.statementList);
+    const exception = getFirstNode(children.expression);
+    return {
+      kind: "TryStatement",
+      sourceSpan: nodeToSourceSpan(node),
+      body: this.extractStatementsFromList(lists[0]),
+      ...(exception && { exception: this.buildExpression(exception)! }),
+      handler: this.extractStatementsFromList(lists[1]),
+      finalizer: this.extractStatementsFromList(lists[2]),
     };
   }
 

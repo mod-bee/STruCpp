@@ -20,6 +20,7 @@ import type {
   ForStatement,
   WhileStatement,
   RepeatStatement,
+  TryStatement,
   FunctionCallExpression,
   Argument,
   MethodCallExpression,
@@ -791,6 +792,13 @@ export class CodeGenerator {
    * `EXIT` records `used=true` so the closing emitter only writes the label
    * when something jumps to it.
    */
+  /** The __TRY blocks with a __FINALLY around a statement: what leaves one runs it first (generateTryStatement). */
+  private tryStack: Array<{
+    id: number;
+    loops: number;
+    taken: Set<"return" | "exit" | "continue">;
+  }> = [];
+  private tryNo = 0;
   private loopExitLabelStack: Array<{ name: string; used: boolean }> = [];
   private loopExitLabelCounter = 0;
 
@@ -6747,7 +6755,12 @@ export class CodeGenerator {
         this.generateRepeatStatement(stmt, indent);
         isCompound = true;
         break;
+      case "TryStatement":
+        this.generateTryStatement(stmt, indent);
+        isCompound = true;
+        break;
       case "ContinueStatement": {
+        if (this.leaveTry("continue", indent)) break;
         // `continue` is correct where EXIT needs a goto: a switch captures
         // `break` but never `continue`, so it always reaches the innermost
         // loop — ST's rule. A FOR still runs its increment, a WHILE or REPEAT
@@ -6763,6 +6776,7 @@ export class CodeGenerator {
         break;
       }
       case "ExitStatement": {
+        if (this.leaveTry("exit", indent)) break;
         const top = this.loopExitLabelStack[this.loopExitLabelStack.length - 1];
         if (top) {
           top.used = true;
@@ -6775,6 +6789,7 @@ export class CodeGenerator {
         break;
       }
       case "ReturnStatement":
+        if (this.leaveTry("return", indent)) break;
         this.generateReturnStatement(indent);
         break;
       case "ExternalCodePragma":
@@ -7511,6 +7526,71 @@ export class CodeGenerator {
    * In functions: return functionName_result;
    * In programs/FBs: return;
    */
+  /** RETURN, EXIT or CONTINUE out of a __TRY with __FINALLY: noted, and done after it. */
+  private leaveTry(
+    way: "return" | "exit" | "continue",
+    indent: string,
+  ): boolean {
+    const top = this.tryStack[this.tryStack.length - 1];
+    if (
+      !top ||
+      (way !== "return" && this.loopExitLabelStack.length > top.loops)
+    )
+      return false;
+    top.taken.add(way);
+    const no = { return: 1, exit: 2, continue: 3 }[way];
+    this.emit(`${indent}{ left__${top.id} = ${no}; goto finally__${top.id}; }`);
+    return true;
+  }
+
+  /**
+   * `__TRY … __CATCH(exc) … __FINALLY … __ENDTRY` (CODESYS). __CATCH's
+   * statements stand after the C++ catch, so a fault in them is the next
+   * __TRY's around, and __FINALLY is then not run.
+   */
+  private generateTryStatement(stmt: TryStatement, indent: string): void {
+    const id = this.tryNo++,
+      inner = indent + this.options.indent,
+      body = inner + this.options.indent;
+    const frame = {
+      id,
+      loops: this.loopExitLabelStack.length,
+      taken: new Set<"return" | "exit" | "continue">(),
+    };
+    this.emit(`${indent}{`);
+    this.emit(`${inner}uint32_t fault__${id} = 0;`);
+    if (stmt.finalizer.length > 0) {
+      this.emit(`${inner}int left__${id} = 0;`);
+      this.tryStack.push(frame);
+    }
+    this.emit(`${inner}STRUCPP_TRY {`);
+    this.generateStatements(stmt.body, body);
+    this.emit(`${inner}} STRUCPP_CATCH(fault__${id})`);
+    this.emit(`${inner}if (fault__${id}) {`);
+    if (stmt.exception)
+      this.emit(
+        `${body}${this.generateExpression(stmt.exception)} = static_cast<EXCEPTIONCODE>(fault__${id});`,
+      );
+    this.generateStatements(stmt.handler, body);
+    this.emit(`${inner}}`);
+    if (stmt.finalizer.length > 0) {
+      this.tryStack.pop();
+      if (frame.taken.size > 0) this.emit(`${indent}finally__${id}:;`);
+      this.generateStatements(stmt.finalizer, inner);
+      for (const [way, no, kind] of [
+        ["return", 1, "ReturnStatement"],
+        ["exit", 2, "ExitStatement"],
+        ["continue", 3, "ContinueStatement"],
+      ] as const) {
+        if (!frame.taken.has(way)) continue;
+        this.emit(`${inner}if (left__${id} == ${no}) {`);
+        this.generateStatements([{ kind, sourceSpan: stmt.sourceSpan }], body);
+        this.emit(`${inner}}`);
+      }
+    }
+    this.emit(`${indent}}`);
+  }
+
   private generateReturnStatement(indent: string): void {
     if (this.currentFunctionName && this.currentFunctionHasResult) {
       this.emit(`${indent}return ${this.currentFunctionName}_result;`);

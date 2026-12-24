@@ -2759,6 +2759,9 @@ export class SemanticAnalyzer {
         const whileStmt = stmt as { body: Statement[] };
         this.validateStatementsForConstantAssignment(whileStmt.body, scope);
       }
+      if (stmt.kind === "TryStatement")
+        for (const list of [stmt.body, stmt.handler, stmt.finalizer])
+          this.validateStatementsForConstantAssignment(list, scope);
       if (stmt.kind === "RepeatStatement") {
         const repeatStmt = stmt as { body: Statement[] };
         this.validateStatementsForConstantAssignment(repeatStmt.body, scope);
@@ -5442,6 +5445,9 @@ export class SemanticAnalyzer {
     } else if (stmt.kind === "WhileStatement") {
       const s = stmt as unknown as { body: Statement[] };
       this.walkStatementsForPropertyWrites(s.body, varTypeMap, propertyInfo);
+    } else if (stmt.kind === "TryStatement") {
+      for (const list of [stmt.body, stmt.handler, stmt.finalizer])
+        this.walkStatementsForPropertyWrites(list, varTypeMap, propertyInfo);
     } else if (stmt.kind === "RepeatStatement") {
       const s = stmt as unknown as { body: Statement[] };
       this.walkStatementsForPropertyWrites(s.body, varTypeMap, propertyInfo);
@@ -5597,6 +5603,9 @@ export class SemanticAnalyzer {
     } else if (stmt.kind === "WhileStatement") {
       this.validateExpression(stmt.condition, varTypeMap, ast);
       this.walkStatementsForExpressionValidation(stmt.body, varTypeMap, ast);
+    } else if (stmt.kind === "TryStatement") {
+      for (const list of [stmt.body, stmt.handler, stmt.finalizer])
+        this.walkStatementsForExpressionValidation(list, varTypeMap, ast);
     } else if (stmt.kind === "RepeatStatement") {
       this.walkStatementsForExpressionValidation(stmt.body, varTypeMap, ast);
       this.validateExpression(stmt.condition, varTypeMap, ast);
@@ -7089,6 +7098,13 @@ export class SemanticAnalyzer {
         case "WhileStatement":
           this.checkExpressionForUndeclaredVars(stmt.condition, scope, ctx);
           this.walkStatementsForUndeclaredVars(stmt.body, scope, ctx);
+          break;
+        case "TryStatement":
+          this.walkStatementsForUndeclaredVars(stmt.body, scope, ctx);
+          if (stmt.exception)
+            this.checkExpressionForUndeclaredVars(stmt.exception, scope, ctx);
+          this.walkStatementsForUndeclaredVars(stmt.handler, scope, ctx);
+          this.walkStatementsForUndeclaredVars(stmt.finalizer, scope, ctx);
           break;
         case "RepeatStatement":
           this.walkStatementsForUndeclaredVars(stmt.body, scope, ctx);

@@ -59,6 +59,7 @@ import type {
 } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
+import { lowerExceptionCode } from "./frontend/exception-code.js";
 import { lowerReferenceAliases } from "./frontend/lower-reference-aliases.js";
 import { lowerDirectAddresses } from "./frontend/lower-direct-addresses.js";
 import { lowerProgramGlobals } from "./frontend/lower-program-globals.js";
@@ -1021,6 +1022,7 @@ function runPipeline(
 
     ast = mergeCompilationUnits(units);
     const loweringErrors = [
+      ...lowerExceptionCode(ast),
       ...lowerDirectAddresses(ast, mergedOptions.externalCodegen === true),
       ...lowerProgramGlobals(ast),
       ...lowerConfigurations(ast),

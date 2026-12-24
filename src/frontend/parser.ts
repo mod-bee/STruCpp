@@ -1681,6 +1681,10 @@ export class STParser extends CstParser {
           GATE: () => this.LA(1).tokenType === tokens.REPEAT,
         },
         {
+          ALT: () => this.SUBRULE(this.tryStatement),
+          GATE: () => this.LA(1).tokenType === tokens.__TRY,
+        },
+        {
           ALT: () => this.SUBRULE(this.exitStatement),
           GATE: () => this.LA(1).tokenType === tokens.EXIT,
         },
@@ -2368,6 +2372,28 @@ export class STParser extends CstParser {
     this.SUBRULE(this.functionCall);
     this.MANY(() => this.SUBRULE(this.chainedMethodCall)); // F(x).M(args)
     this.CONSUME(tokens.Semicolon);
+  });
+
+  /**
+   * __TRY statements __CATCH(variable) statements __FINALLY statements __ENDTRY
+   */
+  public tryStatement = this.RULE("tryStatement", () => {
+    this.CONSUME(tokens.__TRY);
+    this.OPTION(() => this.CONSUME(tokens.Semicolon));
+    this.SUBRULE(this.statementList);
+    this.CONSUME(tokens.__CATCH);
+    this.OPTION1(() => {
+      this.CONSUME(tokens.LParen);
+      this.SUBRULE(this.expression);
+      this.CONSUME(tokens.RParen);
+    });
+    this.SUBRULE2(this.statementList);
+    this.OPTION2(() => {
+      this.CONSUME(tokens.__FINALLY);
+      this.SUBRULE3(this.statementList);
+    });
+    this.CONSUME(tokens.__ENDTRY);
+    this.OPTION3(() => this.CONSUME3(tokens.Semicolon));
   });
 
   /**

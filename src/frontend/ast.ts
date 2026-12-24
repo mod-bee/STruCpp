@@ -842,6 +842,7 @@ export type Statement =
   | ForStatement
   | WhileStatement
   | RepeatStatement
+  | TryStatement
   | ExitStatement
   | ContinueStatement
   | ReturnStatement
@@ -993,6 +994,19 @@ export interface ReturnStatement extends ASTNode {
 export interface FunctionCallStatement extends ASTNode {
   kind: "FunctionCallStatement";
   call: FunctionCallExpression | MethodCallExpression;
+}
+
+/**
+ * `__TRY … __CATCH(exc) … __FINALLY … __ENDTRY` (CODESYS): a fault in `body`
+ * ends it, `exception` gets its code and `handler` runs; then `finalizer`.
+ */
+export interface TryStatement extends ASTNode {
+  kind: "TryStatement";
+  body: Statement[];
+  /** The variable of __CATCH(…); absent: `__CATCH` alone. */
+  exception?: Expression;
+  handler: Statement[];
+  finalizer: Statement[];
 }
 
 /**

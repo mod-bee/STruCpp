@@ -486,6 +486,15 @@ export const POINTER = createToken({ name: "POINTER", pattern: /POINTER/i });
 export const __NEW = createToken({ name: "__NEW", pattern: /__NEW/i });
 export const __DELETE = createToken({ name: "__DELETE", pattern: /__DELETE/i });
 
+// Exception handling (CODESYS, TwinCAT)
+export const __TRY = createToken({ name: "__TRY", pattern: /__TRY/i });
+export const __CATCH = createToken({ name: "__CATCH", pattern: /__CATCH/i });
+export const __FINALLY = createToken({
+  name: "__FINALLY",
+  pattern: /__FINALLY/i,
+});
+export const __ENDTRY = createToken({ name: "__ENDTRY", pattern: /__ENDTRY/i });
+
 // Test framework keywords (only active in test file lexing)
 export const TEST = createToken({ name: "TEST", pattern: /TEST/i });
 export const END_TEST = createToken({
@@ -937,6 +946,10 @@ const keywordTokens = [
   NULL,
   __NEW,
   __DELETE,
+  __TRY,
+  __CATCH,
+  __FINALLY,
+  __ENDTRY,
   METHOD,
   END_METHOD,
   INTERFACE,
@@ -1094,6 +1107,10 @@ export const allTokens = [
   NULL,
   __NEW,
   __DELETE,
+  __TRY,
+  __CATCH,
+  __FINALLY,
+  __ENDTRY,
   END_METHOD,
   END_INTERFACE,
   END_CLASS,

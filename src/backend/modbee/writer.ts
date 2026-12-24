@@ -9,6 +9,7 @@ import type {
   CaseStatement,
   CompilationUnit,
   Expression,
+  TryStatement,
   ForStatement,
   FunctionBlockDeclaration,
   FunctionCallExpression,
@@ -975,6 +976,13 @@ export function writeModbee(
   return w.write();
 }
 
+/** The C++ of RETURN, EXIT and CONTINUE where a statement stands. */
+interface Leave {
+  ret: () => string;
+  exit: () => string;
+  next: () => string;
+}
+
 class Writer {
   private h: string[] = [];
   private c: string[] = [];
@@ -1012,7 +1020,12 @@ class Writer {
   private tmpNo = 0;
   private loopDepth = 0;
   /** Where RETURN goes: the end of the POU, or of the SFC action it is in. */
-  private retLabel = "fn_end";
+  /** What RETURN, EXIT and CONTINUE are here: inside a __TRY they first leave it (tryStmt). */
+  private leave: Leave = {
+    ret: () => "goto fn_end;",
+    exit: () => "break;",
+    next: () => "continue;",
+  };
 
   constructor(
     private ast: CompilationUnit,
@@ -5181,6 +5194,9 @@ class Writer {
       case "CaseStatement":
         this.caseStmt(s, ind);
         return;
+      case "TryStatement":
+        this.tryStmt(s, ind);
+        return;
       case "ForStatement":
         this.forStmt(s, ind);
         return;
@@ -5197,15 +5213,15 @@ class Writer {
           s.condition.name.toUpperCase() === "_SFC_ACTION_END" &&
           !s.condition.fieldAccess.length
         ) {
-          const outer = this.retLabel,
+          const outer = this.leave,
             end = `action_end${this.tmpNo++}`;
-          this.retLabel = end;
+          this.leave = { ...outer, ret: () => `goto ${end};` };
           try {
             this.c.push(`${ind}{`);
             this.stmts(s.body, ind + "    ");
             this.c.push(`${ind}}`, `${ind}${end}:;`);
           } finally {
-            this.retLabel = outer;
+            this.leave = outer;
           }
           return;
         }
@@ -5214,16 +5230,16 @@ class Writer {
         this.c.push(`${ind}} while (!(${this.cond(s.condition)}));`);
         return;
       case "ExitStatement":
-        this.c.push(`${ind}break;`);
+        this.c.push(`${ind}${this.leave.exit()}`);
         return;
       case "ContinueStatement":
-        this.c.push(`${ind}continue;`);
+        this.c.push(`${ind}${this.leave.next()}`);
         return;
       case "AssignmentAttemptStatement":
         this.c.push(`${ind}(void)${this.attempt(s.target, s.source)};`);
         return;
       case "ReturnStatement":
-        this.c.push(`${ind}goto ${this.retLabel};`);
+        this.c.push(`${ind}${this.leave.ret()}`);
         return;
       case "FunctionCallStatement": {
         const call = s.call;
@@ -5272,9 +5288,64 @@ class Writer {
 
   private loopBody(body: Statement[], ind: string): void {
     this.loopDepth++;
+    const outer = this.leave;
+    this.leave = { ...outer, exit: () => "break;", next: () => "continue;" };
     this.c.push(`${ind}    plc::loop_point(ctx);`);
     this.stmts(body, ind + "    ");
+    this.leave = outer;
     this.loopDepth--;
+  }
+
+  /**
+   * __TRY: its statements are a function of their own (a lambda), which the runtime calls and comes back from after a
+   * fault (the service `guard`). RETURN, EXIT and CONTINUE in it end that function with a number and are done after
+   * __FINALLY. __CATCH and __FINALLY are outside it: a fault there is that of the __TRY around, or the task's.
+   */
+  private tryStmt(s: TryStatement, ind: string): void {
+    const n = this.tmpNo++,
+      outer = this.leave;
+    // the ways out that are taken, and whether one is from __CATCH
+    const taken = new Set<number>();
+    let caught = false;
+    const by = (text: (k: number) => string): Leave => {
+      const way = (k: number) => () => (taken.add(k), text(k));
+      return { ret: way(1), exit: way(2), next: way(3) };
+    };
+    const inner = ind + "    ";
+    this.c.push(
+      `${ind}{`,
+      `${inner}uint8_t left${n} = 0;`,
+      `${inner}auto try${n} = [&]() -> uint8_t {`,
+    );
+    this.leave = by((k) => `return ${k};`);
+    this.stmts(s.body, inner + "    ");
+    this.c.push(
+      `${inner}    return 0;`,
+      `${inner}};`,
+      `${inner}const uint32_t fault${n} = plc::guard(ctx, try${n}, left${n});`,
+      `${inner}if (fault${n}) {`,
+    );
+    // what leaves __CATCH runs __FINALLY first
+    if (s.finalizer.length)
+      this.leave = by((k) => {
+        caught = true;
+        return `{ left${n} = ${k}; goto finally${n}; }`;
+      });
+    else this.leave = outer;
+    if (s.exception)
+      this.c.push(
+        `${inner}    ${this.store(this.place(s.exception), `plc::exception_code(fault${n})`)};`,
+      );
+    this.stmts(s.handler, inner + "    ");
+    this.leave = outer;
+    this.c.push(`${inner}}`);
+    if (caught) this.c.push(`${ind}finally${n}:;`);
+    this.stmts(s.finalizer, inner);
+    [outer.ret, outer.exit, outer.next].forEach((way, i) => {
+      if (taken.has(i + 1))
+        this.c.push(`${inner}if (left${n} == ${i + 1}) ${way()}`);
+    });
+    this.c.push(`${ind}}`);
   }
 
   /** A CASE label's value, when it is a constant (an enumerated value as its number, a character as its code). */

@@ -71,4 +71,21 @@ struct DivisionByZeroException : std::runtime_error {
 };
 #endif
 
+/** __TRY and __CATCH (codegen.ts): a fault's __SYSTEM.ExceptionCode. Without C++ exceptions nothing is caught: the
+ *  statements run and iec_runtime_fault() does not return. */
+#if STRUCPP_HAS_EXCEPTIONS
+inline uint32_t iec_exception_code(const std::exception& e) {
+    if (dynamic_cast<const DivisionByZeroException*>(&e)) return 0x102;   // RTSEXCPT_DIVIDEBYZERO
+    if (dynamic_cast<const std::out_of_range*>(&e)) return 0x101;         // RTSEXCPT_ARRAYBOUNDS
+    if (dynamic_cast<const std::runtime_error*>(&e)) return 0x51;         // RTSEXCPT_ACCESS_VIOLATION: no reference, or not bound
+    return 0xFFFFFFFFu;                                                    // RTSEXCPT_UNKNOWN
+}
+#  define STRUCPP_TRY try
+#  define STRUCPP_CATCH(code) \
+    catch (const std::exception& e__) { code = ::strucpp::iec_exception_code(e__); } catch (...) { code = 0xFFFFFFFFu; }
+#else
+#  define STRUCPP_TRY
+#  define STRUCPP_CATCH(code)
+#endif
+
 }  // namespace strucpp
