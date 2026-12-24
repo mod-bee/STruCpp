@@ -2848,6 +2848,20 @@ export class TypeChecker {
     return type;
   }
 
+  /** {@link declaredTypeRefOf}, also through array elements (`a[i]`, `m[i, j].r`) and `p^`; not an array or a row. */
+  private accessedTypeOf(
+    expr: Expression,
+    scope: Scope,
+  ): AccessType | undefined {
+    if (expr.kind !== "VariableExpression") return undefined;
+    const plain = this.declaredTypeRefOf(expr, scope);
+    if (plain) return plain;
+    const sym = scope.lookup(expr.name) ?? this.inheritedVariable(expr.name);
+    const base = sym?.kind === "variable" ? sym.declaration?.type : undefined;
+    if (!base || expr.resolvedType?.typeKind === "array") return undefined;
+    return resolveAccessType(base, expr, this.accessLookup);
+  }
+
   /**
    * `p := ADR(o)` with p a POINTER TO block or interface A and o a block that
    * is neither A, derived from it, nor implementing it: a method called
@@ -3025,7 +3039,7 @@ export class TypeChecker {
       fail(`${shown} takes ${wanted === 1 ? "one argument" : "two arguments"}`);
       return;
     }
-    const first = this.declaredTypeRefOf(args[0]!.value, scope);
+    const first = this.accessedTypeOf(args[0]!.value, scope);
     if (nameUpper === "__ISVALIDREF") {
       if (first?.referenceKind !== "reference_to") {
         fail(
@@ -3051,7 +3065,7 @@ export class TypeChecker {
         `${shown}: the first argument is an interface variable or an instance of a block implementing an interface`,
       );
     }
-    const dest = this.declaredTypeRefOf(args[1]!.value, scope);
+    const dest = this.accessedTypeOf(args[1]!.value, scope);
     if (nameUpper === "__QUERYINTERFACE") {
       const ok =
         dest !== undefined &&

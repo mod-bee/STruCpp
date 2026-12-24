@@ -1014,7 +1014,7 @@ export function resolveAccessType(
     ...(expr.isDereference ? [{ kind: "dereference" as const }] : []),
   ];
   let current: AccessType | undefined = base;
-  for (const step of steps) {
+  for (const [i, step] of steps.entries()) {
     if (current === undefined) return undefined;
     // A REFERENCE TO is used as its target.
     if (
@@ -1030,7 +1030,10 @@ export function resolveAccessType(
     } else if (current.referenceKind !== "none") {
       return undefined;
     } else if (step.kind === "subscript") {
-      current = elementOf(current, lookup);
+      const element = elementOf(current, lookup);
+      // `m[i][j]` of a two-dimensional array is `m[i, j]`
+      if (element !== undefined || steps[i - 1]?.kind !== "subscript")
+        current = element;
     } else {
       current = lookup.field(current.name, step.name)?.type;
     }

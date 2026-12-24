@@ -3364,12 +3364,15 @@ export class CodeGenerator {
         : []),
       ...expr.fieldAccess.map((name) => ({ kind: "field" as const, name })),
     ];
-    for (const step of steps) {
+    for (const [i, step] of steps.entries()) {
       if (type === undefined) return undefined;
       if (step.kind === "subscript") {
-        type = this.ast
+        const element: string | undefined = this.ast
           ? resolveArrayElementTypeUtil(type, this.ast)
           : undefined;
+        // `m[i][j]` of a two-dimensional array is `m[i, j]`
+        if (element !== undefined || steps[i - 1]?.kind !== "subscript")
+          type = element;
       } else if (step.kind === "field") {
         type = this.resolveMemberType(type, step.name);
       } else if (step.kind === "dereference") {
