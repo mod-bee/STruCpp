@@ -767,6 +767,11 @@ const OPERATORS: Record<string, string> = {
   LT: "<",
   NE: "<>",
 };
+/** CODESYS's AND and OR whose right side is evaluated only when the left does not decide. */
+const SHORT_CIRCUIT: Record<string, string> = {
+  AND_THEN: "&&",
+  OR_ELSE: "||",
+};
 const SELECT_FNS = ["ABS", "NEG", "MOVE", "MIN", "MAX", "LIMIT", "SEL", "MUX"];
 
 /** A place a value is read from or written to: a C++ lvalue, a bit of the image, or bytes of the image. */
@@ -5742,7 +5747,8 @@ class Writer {
         }
       }
       case "BinaryExpression": {
-        if (CMP.includes(e.operator)) return { t: elemT("BOOL") };
+        if (CMP.includes(e.operator) || SHORT_CIRCUIT[e.operator])
+          return { t: elemT("BOOL") };
         const a = this.typed(e.left),
           b = this.typed(e.right);
         const pa = this.pointerOp(e.operator, a.t, b.t);
@@ -6113,6 +6119,10 @@ class Writer {
   ): string {
     const op = e.operator,
       isCmp = CMP.includes(op);
+    if (SHORT_CIRCUIT[op]) {
+      const side = (x: Expression) => this.expr(x, elemT("BOOL"));
+      return `(uint8_t)(${side(e.left)} ${SHORT_CIRCUIT[op]} ${side(e.right)})`;
+    }
     const lt0 = this.typed(e.left).t,
       rt0 = this.typed(e.right).t;
     if (

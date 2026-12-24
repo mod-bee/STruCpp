@@ -1050,6 +1050,8 @@ export type BinaryOperator =
   | "**"
   | "AND"
   | "OR"
+  | "AND_THEN"
+  | "OR_ELSE"
   | "XOR"
   | "="
   | "<>"

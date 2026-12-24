@@ -342,6 +342,8 @@ const IDENTIFIER_OR_KEYWORD_TOKENS = [
   "FINAL",
   "AND",
   "OR",
+  "AND_THEN",
+  "OR_ELSE",
   "XOR",
   "NOT",
   "MOD",
@@ -3082,6 +3084,10 @@ export class ASTBuilder {
     if (!firstXorExpr) return undefined;
     let left = this.buildXorExpression(firstXorExpr);
     if (!left) return undefined;
+    const operators = this.operatorsInOrder(children, {
+      OR: "OR",
+      OR_ELSE: "OR_ELSE",
+    });
 
     for (let i = 1; i < xorExprs.length; i++) {
       const xorExpr = xorExprs[i];
@@ -3092,13 +3098,26 @@ export class ASTBuilder {
       left = {
         kind: "BinaryExpression",
         sourceSpan: nodeToSourceSpan(node),
-        operator: "OR" as BinaryOperator,
+        operator: operators[i - 1] ?? "OR",
         left,
         right,
       };
     }
 
     return left;
+  }
+
+  /** The operators of one level of precedence, in the order written. */
+  private operatorsInOrder(
+    children: CstChildren,
+    operators: Record<string, BinaryOperator>,
+  ): BinaryOperator[] {
+    return Object.entries(operators)
+      .flatMap(([token, op]) =>
+        getAllTokens(children[token]).map((t) => ({ at: t.startOffset, op })),
+      )
+      .sort((a, b) => a.at - b.at)
+      .map((t) => t.op);
   }
 
   /**
@@ -3150,6 +3169,11 @@ export class ASTBuilder {
     if (!firstCompExpr) return undefined;
     let left = this.buildComparisonExpression(firstCompExpr);
     if (!left) return undefined;
+    const operators = this.operatorsInOrder(children, {
+      AND: "AND",
+      Ampersand: "AND",
+      AND_THEN: "AND_THEN",
+    });
 
     for (let i = 1; i < compExprs.length; i++) {
       const compExpr = compExprs[i];
@@ -3160,7 +3184,7 @@ export class ASTBuilder {
       left = {
         kind: "BinaryExpression",
         sourceSpan: nodeToSourceSpan(node),
-        operator: "AND" as BinaryOperator,
+        operator: operators[i - 1] ?? "AND",
         left,
         right,
       };

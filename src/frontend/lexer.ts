@@ -458,6 +458,9 @@ export const FALSE = createToken({ name: "FALSE", pattern: /FALSE/i });
 
 // Logical operators
 export const AND = createToken({ name: "AND", pattern: /AND/i });
+// CODESYS's AND and OR that evaluate the right side only when the left does not decide (not in IEC 61131-3)
+export const AND_THEN = createToken({ name: "AND_THEN", pattern: /AND_THEN/i });
+export const OR_ELSE = createToken({ name: "OR_ELSE", pattern: /OR_ELSE/i });
 export const OR = createToken({ name: "OR", pattern: /OR/i });
 export const XOR = createToken({ name: "XOR", pattern: /XOR/i });
 export const NOT = createToken({ name: "NOT", pattern: /NOT/i });
@@ -919,6 +922,8 @@ const keywordTokens = [
   RETURN,
   TRUE,
   FALSE,
+  AND_THEN,
+  OR_ELSE,
   AND,
   OR,
   XOR,
@@ -1074,6 +1079,8 @@ export const allTokens = [
   RETURN,
   TRUE,
   FALSE,
+  AND_THEN,
+  OR_ELSE,
   AND,
   OR,
   XOR,
@@ -1515,6 +1522,8 @@ const NAMED_TOKEN_TYPES = new Set<string>([
   "FINAL",
   "AND",
   "OR",
+  "AND_THEN",
+  "OR_ELSE",
   "XOR",
   "NOT",
   "MOD",

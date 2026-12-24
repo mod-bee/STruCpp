@@ -690,6 +690,8 @@ export class STParser extends CstParser {
         // (e.g. AND(a, b, c), OR(x, y), NOT(z), MOD(a, b), XOR(a, b))
         { ALT: () => this.CONSUME(tokens.AND) },
         { ALT: () => this.CONSUME(tokens.OR) },
+        { ALT: () => this.CONSUME(tokens.AND_THEN) },
+        { ALT: () => this.CONSUME(tokens.OR_ELSE) },
         { ALT: () => this.CONSUME(tokens.XOR) },
         { ALT: () => this.CONSUME(tokens.NOT) },
         { ALT: () => this.CONSUME(tokens.MOD) },
@@ -1767,6 +1769,8 @@ export class STParser extends CstParser {
     // IEC 61131-3 operator keywords usable as function names
     tokens.AND,
     tokens.OR,
+    tokens.AND_THEN,
+    tokens.OR_ELSE,
     tokens.XOR,
     tokens.NOT,
     tokens.MOD,
@@ -2344,12 +2348,15 @@ export class STParser extends CstParser {
   });
 
   /**
-   * OR expression
+   * OR expression; OR_ELSE binds as OR (CODESYS, ST expressions)
    */
   public orExpression = this.RULE("orExpression", () => {
     this.SUBRULE(this.xorExpression);
     this.MANY(() => {
-      this.CONSUME(tokens.OR);
+      this.OR([
+        { ALT: () => this.CONSUME(tokens.OR) },
+        { ALT: () => this.CONSUME(tokens.OR_ELSE) },
+      ]);
       this.SUBRULE2(this.xorExpression);
     });
   });
@@ -2366,7 +2373,7 @@ export class STParser extends CstParser {
   });
 
   /**
-   * AND expression
+   * AND expression; AND_THEN binds as AND (CODESYS, ST expressions)
    */
   public andExpression = this.RULE("andExpression", () => {
     this.SUBRULE(this.comparisonExpression);
@@ -2374,6 +2381,7 @@ export class STParser extends CstParser {
       this.OR([
         { ALT: () => this.CONSUME(tokens.AND) },
         { ALT: () => this.CONSUME(tokens.Ampersand) },
+        { ALT: () => this.CONSUME(tokens.AND_THEN) },
       ]);
       this.SUBRULE2(this.comparisonExpression);
     });

@@ -1678,6 +1678,17 @@ export class TypeChecker {
       return bool;
     }
 
+    if (expr.operator === "AND_THEN" || expr.operator === "OR_ELSE") {
+      if (
+        !enumMisuse &&
+        this.checkShortCircuitOperand(expr, expr.left, leftType)
+      )
+        this.checkShortCircuitOperand(expr, expr.right, rightType);
+      const bool = ELEMENTARY_TYPES["BOOL"];
+      if (bool) expr.resolvedType = bool;
+      return bool;
+    }
+
     if (leftType === undefined || rightType === undefined || enumMisuse) {
       return undefined;
     }
@@ -1933,6 +1944,28 @@ export class TypeChecker {
     }
     this.addError(
       `Operator '${operator}' is defined for ANY_BIT operands only (BOOL, BYTE, WORD, DWORD, LWORD), not for ${typeNameUtil(type)}: IEC 61131-3 Table 31`,
+      operand.sourceSpan.startLine,
+      operand.sourceSpan.startCol,
+      operand.sourceSpan.file,
+    );
+    return false;
+  }
+
+  /** AND_THEN and OR_ELSE combine BOOL only (CODESYS "Operator: AND_THEN"). */
+  private checkShortCircuitOperand(
+    expr: BinaryExpression,
+    operand: Expression,
+    type: IECType | undefined,
+  ): boolean {
+    if (type === undefined || isGenericGroupType(type)) return true;
+    const bool = ELEMENTARY_TYPES["BOOL"];
+    if (type.typeKind === "elementary") {
+      if ((type as ElementaryType).name.toUpperCase() === "BOOL") return true;
+      if (bool && untypedIntegerFits(operand, bool)) return true;
+    }
+    const plain = expr.operator === "AND_THEN" ? "AND" : "OR";
+    this.addError(
+      `operator ${expr.operator} needs BOOL on both sides, not ${typeNameUtil(type)}${_isTypeInCategory(type, "ANY_BIT") ? `: ${plain} takes bit strings` : ""}`,
       operand.sourceSpan.startLine,
       operand.sourceSpan.startCol,
       operand.sourceSpan.file,

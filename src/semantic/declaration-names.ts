@@ -181,6 +181,9 @@ const KEYWORDS: ReadonlySet<string> = new Set([
   ...LANGUAGE_KEYWORDS,
 ]);
 
+/** Keywords of CODESYS that the lexer reads as operators, not in IEC 61131-3. */
+const CODESYS_KEYWORDS: ReadonlySet<string> = new Set(["AND_THEN", "OR_ELSE"]);
+
 /** Whether `name` is an IEC 61131-3 keyword (6.1.3), in any letter case. */
 export function isIecKeyword(name: string): boolean {
   return KEYWORDS.has(name.toUpperCase());
@@ -200,6 +203,13 @@ export function checkDeclarationNames(
     if (iecIdentifiers && isSystemForm(name)) {
       err(
         `'${name}' cannot be used as ${what} name: two leading underscores are not allowed (IEC 61131-3 6.1.2: "Multiple leading or multiple embedded underlines are not allowed"); CODESYS keeps such names for its own (__NEW, __SYSTEM, __XWORD)`,
+        span,
+      );
+      return;
+    }
+    if (CODESYS_KEYWORDS.has(name.toUpperCase())) {
+      err(
+        `'${name}' is a keyword (the CODESYS operator) and cannot be used as ${what} name`,
         span,
       );
       return;

@@ -918,6 +918,8 @@ export class TypeCodeGenerator {
       "**": "/* pow */",
       AND: "&&",
       OR: "||",
+      AND_THEN: "&&",
+      OR_ELSE: "||",
       XOR: "^",
       "=": "==",
       "<>": "!=",

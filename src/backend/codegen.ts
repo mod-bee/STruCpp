@@ -7451,14 +7451,21 @@ export class CodeGenerator {
    * C++ leaves the order of operands and arguments unspecified, so an
    * expression with two or more calls that may have side effects (a method,
    * a user or library function) evaluates them into temporaries in source
-   * order first. Anything else is generated as it is.
+   * order first. Anything else is generated as it is. AND_THEN and OR_ELSE
+   * are one call here: their right side may not run (shortCircuitCpp).
    */
   private generateSequencedExpression(expr: Expression): string {
     if (this.lockCtx) return this.generateExpression(expr);
     const calls: Expression[] = [];
+    if (this.isShortCircuit(expr)) return this.generateExpression(expr);
     const visit = (node: Expression): void => {
       walkAST(node, (child) => {
         if (child === node) return;
+        if (this.isShortCircuit(child)) {
+          if (this.hasSideEffectCall(child as Expression))
+            calls.push(child as Expression);
+          return false;
+        }
         if (
           child.kind === "MethodCallExpression" ||
           child.kind === "FunctionCallExpression"
@@ -7495,24 +7502,34 @@ export class CodeGenerator {
     }
   }
 
+  private isShortCircuit(node: { kind: string }): boolean {
+    return (
+      node.kind === "BinaryExpression" &&
+      CodeGenerator.SHORT_CIRCUIT[(node as BinaryExpression).operator] !==
+        undefined
+    );
+  }
+
+  /** Whether a call that may have side effects is anywhere in `e`. */
+  private hasSideEffectCall(e: Expression): boolean {
+    let found = false;
+    walkAST(e, (node) => {
+      if (found) return false;
+      if (this.mayHaveSideEffects(node as Expression)) found = true;
+      return undefined;
+    });
+    return found;
+  }
+
   /**
    * Whether two calls with side effects are operands of one operator, or
    * arguments of one call: C++ leaves their order open. A call and the calls
    * in its own arguments are ordered already.
    */
   private callsUnsequenced(expr: Expression): boolean {
-    const hasCall = (e: Expression): boolean => {
-      let found = false;
-      walkAST(e, (node) => {
-        if (found) return false;
-        if (this.mayHaveSideEffects(node as Expression)) found = true;
-        return undefined;
-      });
-      return found;
-    };
     let unsequenced = false;
     walkAST(expr, (node) => {
-      if (unsequenced) return false;
+      if (unsequenced || this.isShortCircuit(node)) return false;
       const parts: Expression[] =
         node.kind === "BinaryExpression"
           ? [(node as BinaryExpression).left, (node as BinaryExpression).right]
@@ -7522,7 +7539,8 @@ export class CodeGenerator {
                 node as FunctionCallExpression | MethodCallExpression
               ).arguments.map((a) => a.value)
             : [];
-      if (parts.filter(hasCall).length >= 2) unsequenced = true;
+      if (parts.filter((e) => this.hasSideEffectCall(e)).length >= 2)
+        unsequenced = true;
       return undefined;
     });
     return unsequenced;
@@ -8462,6 +8480,11 @@ export class CodeGenerator {
   /** REAL while REAL arithmetic is written (generateRealOperand). */
   private realArithmetic: string | undefined;
 
+  private static readonly SHORT_CIRCUIT: Record<string, string> = {
+    AND_THEN: "&&",
+    OR_ELSE: "||",
+  };
+
   private static readonly COMPARISON_OPS: ReadonlySet<string> = new Set([
     "=",
     "<>",
@@ -8477,6 +8500,8 @@ export class CodeGenerator {
    * `DATE - DATE` is emitted in nanoseconds, since DATE is stored in days and TIME in nanoseconds.
    */
   private generateBinaryExpression(expr: BinaryExpression): string {
+    if (CodeGenerator.SHORT_CIRCUIT[expr.operator])
+      return this.shortCircuitCpp(expr);
     const outer = CodeGenerator.ARITHMETIC_OPS.has(expr.operator)
       ? this.realArithmetic
       : undefined;
@@ -8530,6 +8555,35 @@ export class CodeGenerator {
     }
 
     return `${left} ${cppOp} ${right}`;
+  }
+
+  /**
+   * C++ for AND_THEN and OR_ELSE. Under a global's lock the right side may have a part evaluated before the lock
+   * (lockCtx.hoist), which would then always run: the whole expression goes before the lock instead.
+   */
+  private shortCircuitCpp(expr: BinaryExpression): string {
+    const render = (): string => {
+      const side = (e: Expression): string =>
+        `static_cast<bool>(${this.generateSequencedExpression(e)})`;
+      return `(${side(expr.left)} ${CodeGenerator.SHORT_CIRCUIT[expr.operator]} ${side(expr.right)})`;
+    };
+    const ctx = this.lockCtx;
+    if (!ctx) return render();
+    let hoisted = false;
+    this.lockCtx = {
+      rootUpper: ctx.rootUpper,
+      hoist: (): string => {
+        hoisted = true;
+        return "";
+      },
+    };
+    let code: string;
+    try {
+      code = render();
+    } finally {
+      this.lockCtx = ctx;
+    }
+    return hoisted ? this.hoistOutOfLock(render) : code;
   }
 
   /**
@@ -9167,7 +9221,11 @@ export class CodeGenerator {
       case "UnaryExpression":
         return this.inferExprType(expr.operand);
       case "BinaryExpression": {
-        if (CodeGenerator.COMPARISON_OPS.has(expr.operator)) return "BOOL";
+        if (
+          CodeGenerator.COMPARISON_OPS.has(expr.operator) ||
+          CodeGenerator.SHORT_CIRCUIT[expr.operator]
+        )
+          return "BOOL";
         // For bitwise/arithmetic ops, infer from operands
         const lt = this.inferExprType(expr.left);
         const rt = this.inferExprType(expr.right);

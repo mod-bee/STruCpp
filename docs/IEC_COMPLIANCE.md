@@ -116,7 +116,8 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | Arithmetic | `+`, `-`, `*`, `/`, `MOD`, `**` | Supported; REAL `**` computes like `EXPT`, in single precision |
 | Comparison | `=`, `<>`, `<`, `>`, `<=`, `>=` | Supported |
 | Logical | `AND`, `OR`, `XOR`, `NOT` | Supported |
-| Bitwise | `AND`, `OR`, `XOR`, `NOT` (on bit types) | Supported; on BOOL both operands are evaluated (no short-circuit). `AND_THEN` / `OR_ELSE` are not supported |
+| Bitwise | `AND`, `OR`, `XOR`, `NOT` (on bit types) | Supported; on BOOL both operands are evaluated (7.3.2 rule 4 leaves the extent to the implementer) |
+| Short-circuit | `AND_THEN`, `OR_ELSE` | Supported, as in CODESYS (not in IEC 61131-3): BOOL only, the right side is evaluated only when the left does not decide; they bind as `AND` and `OR` and are keywords |
 | Bit shift | `SHL`, `SHR`, `ROL`, `ROR` | Supported |
 | Assignment | `:=` | Supported |
 | Reference assign | `REF=` | Supported |
