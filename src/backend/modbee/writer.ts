@@ -3831,7 +3831,7 @@ class Writer {
       ? 1
       : (() => {
           try {
-            return this.sizeOf(t);
+            return this.plainData(t) ? this.dataLayout(t).size : this.sizeOf(t);
           } catch {
             return 1;
           }
@@ -5296,6 +5296,8 @@ class Writer {
 
   private assignInit(ind: string, p: Place, e: Expression): void {
     const t = p.t;
+    const bytes = p.k === "lv" ? undefined : this.rawPtr(p);
+    if (bytes !== undefined && this.bytesInit(ind, bytes, t, e)) return;
     if (t.k === "array" && e.kind === "ArrayLiteralExpression") {
       this.arrayInit(ind, p, e);
       return;
@@ -5308,7 +5310,8 @@ class Writer {
       return;
     }
     if (t.k === "array" || t.k === "struct" || t.k === "fb") {
-      this.typeDefaults(ind, (p as { cpp: string }).cpp, t);
+      if (p.k === "lv") this.typeDefaults(ind, p.cpp, t);
+      else this.rawDefaults(ind, this.rawPtr(p)!, t);
       return;
     }
     if (t.k === "string") {
@@ -5337,60 +5340,78 @@ class Writer {
     );
   }
 
-  private arrayInit(ind: string, p: Place, e: ArrayLiteralExpression): void {
-    // a multi-dimensional array given row by row ([[1, 2, 3], [4, 5, 6]]): its elements in order, a short row's rest
-    // at their defaults
+  /**
+   * The elements of an array's initial value, in order. A multi-dimensional array given row by row
+   * ([[1, 2, 3], [4, 5, 6]]): a short row's rest at their defaults.
+   */
+  private flatElements(
+    dims: { lo: number; hi: number }[],
+    e: ArrayLiteralExpression,
+  ): Expression[] {
     if (
-      p.t.k === "array" &&
-      p.t.dims.length > 1 &&
-      e.elements.length &&
-      e.elements.every((x) => x.kind === "ArrayLiteralExpression")
-    ) {
-      const dflt = { kind: "DefaultValueExpression" } as unknown as Expression;
-      const rows = (
-        xs: Expression[],
-        dims: { lo: number; hi: number }[],
-      ): Expression[] => {
-        const lists = xs.filter(
-          (x): x is ArrayLiteralExpression =>
-            x.kind === "ArrayLiteralExpression",
-        );
-        if (dims.length <= 1 || lists.length !== xs.length) return xs;
-        const inner = dims.slice(1),
-          size = inner.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
-        return lists.flatMap((r) => {
-          const f = rows(r.elements, inner).slice(0, size);
-          return [...f, ...Array<Expression>(size - f.length).fill(dflt)];
-        });
-      };
-      e = { ...e, elements: rows(e.elements, p.t.dims) };
-    }
-    if (p.k === "mem" && p.t.k === "array" && p.t.of.k === "elem") {
-      const of = p.t.of,
-        n = p.t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1),
-        size = of.e.size;
-      e.elements.slice(0, n).forEach((x, i) => {
-        if (x.kind !== "DefaultValueExpression")
-          this.assignInit(
-            ind,
-            { k: "mem", at: `${p.at} + ${i * size}`, t: of },
-            x,
-          );
+      dims.length <= 1 ||
+      !e.elements.length ||
+      !e.elements.every((x) => x.kind === "ArrayLiteralExpression")
+    )
+      return e.elements;
+    const dflt = { kind: "DefaultValueExpression" } as unknown as Expression;
+    const rows = (
+      xs: Expression[],
+      dims: { lo: number; hi: number }[],
+    ): Expression[] => {
+      const lists = xs.filter(
+        (x): x is ArrayLiteralExpression => x.kind === "ArrayLiteralExpression",
+      );
+      if (dims.length <= 1 || lists.length !== xs.length) return xs;
+      const inner = dims.slice(1),
+        size = inner.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
+      return lists.flatMap((r) => {
+        const f = rows(r.elements, inner).slice(0, size);
+        return [...f, ...Array<Expression>(size - f.length).fill(dflt)];
       });
-      return;
+    };
+    return rows(e.elements, dims);
+  }
+
+  /** The initial value of an array or a structure at `ptr`, in bytes (a direct address); false when it is another. */
+  private bytesInit(ind: string, ptr: string, t: T, e: Expression): boolean {
+    if (t.k === "array" && e.kind === "ArrayLiteralExpression") {
+      const n = t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1),
+        size = this.stride(t.of),
+        elements = this.flatElements(t.dims, e);
+      for (let i = 0; i < n; i++) {
+        const at = `(${ptr} + ${i} * ${size})`,
+          x = elements[i];
+        if (x === undefined || x.kind === "DefaultValueExpression")
+          this.rawDefaults(ind, at, t.of);
+        else this.assignInit(ind, { k: "raw", ptr: at, t: t.of }, x);
+      }
+      return true;
     }
+    if (t.k !== "struct" || e.kind !== "StructInitializerExpression")
+      return false;
+    this.rawDefaults(ind, ptr, t);
+    for (const el of e.elements) {
+      const m = this.bytesMember(ptr, t, el.name.toUpperCase());
+      if (m) this.assignInit(ind, m, el.value);
+    }
+    return true;
+  }
+
+  private arrayInit(ind: string, p: Place, e: ArrayLiteralExpression): void {
     if (p.k !== "lv" || p.t.k !== "array")
       throw new Unsupported("array initial value");
     const t = p.t,
       n = t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
     const flat = (i: number) => flatAt(p.cpp, t.dims.length, `${i}`);
-    e.elements.slice(0, n).forEach((x, i) => {
+    const elements = this.flatElements(t.dims, e);
+    elements.slice(0, n).forEach((x, i) => {
       const el: Place = { k: "lv", cpp: flat(i), t: t.of };
       if (x.kind === "DefaultValueExpression")
         this.typeDefaults(ind, el.cpp, t.of);
       else this.assignInit(ind, el, x);
     });
-    for (let i = e.elements.length; i < n; i++)
+    for (let i = elements.length; i < n; i++)
       this.typeDefaults(ind, flat(i), t.of);
   }
 
@@ -5419,6 +5440,11 @@ class Writer {
     for (const el of e.elements) {
       // a member AT %I*, %Q*, %M*: at the address VAR_CONFIG gives it, which also takes this value (writeVarConfig)
       if (this.partlyMember(t, el.name.toUpperCase())) continue;
+      if (t.k === "struct" && this.relLayout(t.name)) {
+        const m = this.rawMember(`(${p.cpp}).raw`, t, el.name.toUpperCase());
+        if (m) this.assignInit(ind, m, el.value);
+        continue;
+      }
       const ft = this.memberT(t, el.name.toUpperCase());
       this.assignInit(
         ind,
@@ -9513,20 +9539,27 @@ class Writer {
   }
 
   /** An element of an array held as bytes (at an address, or in a structure with relative locations). */
+  /** The bytes from one element to the next of an array read by bytes, as C++ lays it out. */
+  private stride(of: T): string {
+    return of.k === "struct" && !this.relLayout(of.name)
+      ? `sizeof(${this.decl(of, "").trim()})`
+      : `${this.sizeOf(of)}`;
+  }
+
   private rawElement(pl: Place, indices: Expression[]): Place {
     const at = pl.t as {
       k: "array";
       dims: { lo: number; hi: number }[];
       of: T;
     };
-    const size = this.sizeOf(at.of);
+    const size = this.stride(at.of);
     let off = "0";
     indices.forEach((ix, k) => {
       const d = at.dims[k]!,
         inner = at.dims
           .slice(k + 1)
           .reduce((acc, x) => acc * (x.hi - x.lo + 1), 1);
-      off = `${off} + ${this.indexOf(ix, d.lo, d.hi)} * ${inner * size}`;
+      off = `${off} + ${this.indexOf(ix, d.lo, d.hi)} * ${inner === 1 ? size : `${inner} * ${size}`}`;
     });
     if (pl.k === "mem") return { k: "mem", at: `${pl.at} + ${off}`, t: at.of };
     return {
@@ -9636,12 +9669,7 @@ class Writer {
               ptr: `(${ptr} + __builtin_offsetof(::${t.name}, ${this.id(n.toUpperCase())}))`,
               t: ft,
             };
-          if (f.initialValue && (ft.k === "elem" || ft.k === "enum"))
-            this.assignInit(ind, at, f.initialValue);
-          else if (f.initialValue)
-            throw new Unsupported(
-              "an initial value of a structure or array member at a direct address",
-            );
+          if (f.initialValue) this.assignInit(ind, at, f.initialValue);
           else if (this.hasDefaults(ft)) this.rawDefaults(ind, at.ptr, ft);
         }
     }

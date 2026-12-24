@@ -1850,16 +1850,11 @@ export class ASTBuilder {
     };
   }
 
-  /** The type of a typeOrArray: a data type, or an array written there, named after its bounds and elements. */
+  /** The type of a typeOrArray: a data type, or an array or a subrange written there, named after its bounds. */
   private writtenType(parent: CstChildren): TypeReference | undefined {
     const node = getFirstNode(parent.typeOrArray);
     if (!node) return undefined;
     const children = node.children as CstChildren;
-    const dataTypeNode = getFirstNode(children.dataType);
-    if (dataTypeNode) return this.buildTypeReference(dataTypeNode);
-    const arrayNode = getFirstNode(children.arrayType);
-    if (!arrayNode) return undefined;
-    const array = this.buildArrayDefinition(arrayNode);
     const bound = (e: Expression | undefined, node: CstNode | undefined) => {
       const value = node && this.extractIntegerFromExpression(node);
       if (value === undefined || !e) return { e, text: textOf(node) };
@@ -1872,6 +1867,28 @@ export class ASTBuilder {
       };
       return { e: literal, text: String(value) };
     };
+    const named = (parts: (string | number | undefined)[]): string =>
+      parts
+        .filter((x) => x !== undefined)
+        .join("_")
+        .replace(/-/g, "M")
+        .replace(/\W/g, "_")
+        .toUpperCase();
+    const dataTypeNode = getFirstNode(children.dataType);
+    if (dataTypeNode) {
+      const type = this.buildTypeReference(dataTypeNode);
+      const range = getFirstNode(children.subrangeBounds);
+      if (!range) return type;
+      const definition = this.buildSubrangeDefinition(range, { ...type });
+      const [lo, hi] = getAllNodes((range.children as CstChildren).expression);
+      const start = bound(definition.lowerBound, lo),
+        end = bound(definition.upperBound, hi);
+      const name = named(["__SUBRANGE", start.text, end.text, "OF", type.name]);
+      return { ...type, name, elementArray: { name, definition } };
+    }
+    const arrayNode = getFirstNode(children.arrayType);
+    if (!arrayNode) return undefined;
+    const array = this.buildArrayDefinition(arrayNode);
     const dims = getAllNodes(
       (arrayNode.children as CstChildren).arrayDimension,
     );
@@ -1890,12 +1907,14 @@ export class ASTBuilder {
     const chain =
       of.referenceChain ??
       (of.referenceKind === "none" ? [] : [of.referenceKind]);
-    const name = ["__ARRAY", ...parts, "OF", ...chain, of.name, of.maxLength]
-      .filter((x) => x !== undefined)
-      .join("_")
-      .replace(/-/g, "M")
-      .replace(/\W/g, "_")
-      .toUpperCase();
+    const name = named([
+      "__ARRAY",
+      ...parts,
+      "OF",
+      ...chain,
+      of.name,
+      of.maxLength,
+    ]);
     return this.withReferencePrefixes(
       {
         kind: "TypeReference",

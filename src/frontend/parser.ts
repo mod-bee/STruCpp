@@ -1263,6 +1263,7 @@ export class STParser extends CstParser {
   /**
    * A data type, or an array written there: the elements of an array (ARRAY[..] OF ARRAY[..] OF T, CODESYS "Data Type:
    * ARRAY", "Array of arrays"; OF POINTER TO ARRAY[..] OF T), the result of a function or a method, a property.
+   * A subrange may be written there too.
    */
   public typeOrArray = this.RULE("typeOrArray", () => {
     this.OR({
@@ -1286,7 +1287,22 @@ export class STParser extends CstParser {
             this.LA(1).tokenType === tokens.ARRAY ||
             this.isReferenceToArrayAhead(),
         },
-        { ALT: () => this.SUBRULE(this.dataType) },
+        {
+          ALT: () => {
+            this.SUBRULE(this.dataType);
+            // `METHOD M : INT(0..100)`
+            this.OPTION({
+              GATE: () =>
+                this.LA(1).tokenType === tokens.LParen &&
+                this.isSubrangeAhead(),
+              DEF: () => {
+                this.CONSUME(tokens.LParen);
+                this.SUBRULE(this.subrangeBounds);
+                this.CONSUME(tokens.RParen);
+              },
+            });
+          },
+        },
       ],
       IGNORE_AMBIGUITIES: true,
     });

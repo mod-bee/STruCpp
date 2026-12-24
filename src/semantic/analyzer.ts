@@ -88,6 +88,7 @@ import {
   TYPE_CATEGORIES,
   TYPE_CLASS_MEMBERS,
   systemTypeClassMember,
+  shownTypeName,
 } from "./type-utils.js";
 import {
   bareVariableNames,
@@ -1433,6 +1434,7 @@ export class SemanticAnalyzer {
       this.rules.programsByName === true,
       this.rules.seesInside,
       this.programInstances,
+      this.rules.codesys === true,
     )) {
       const { startLine, startCol, file } = e.span;
       if (e.warning) this.addWarning(e.message, startLine, startCol, file);
@@ -2490,6 +2492,7 @@ export class SemanticAnalyzer {
         this.checkOwnInputWrites(prog.body, scope);
         this.checkConstantOutputs(prog.body, scope);
         this.checkPropertyPlaces(prog.body, scope);
+        this.checkProgramLocals(prog.body, scope, prog.name);
       }
     }
     for (const func of ast.functions) {
@@ -2500,6 +2503,7 @@ export class SemanticAnalyzer {
         this.checkOwnInputWrites(func.body, scope);
         this.checkConstantOutputs(func.body, scope);
         this.checkPropertyPlaces(func.body, scope);
+        this.checkProgramLocals(func.body, scope);
       }
     }
     for (const fb of ast.functionBlocks) {
@@ -2509,6 +2513,15 @@ export class SemanticAnalyzer {
         this.checkOwnInputWrites(fb.body, scope);
         this.checkConstantOutputs(fb.body, scope);
         this.checkPropertyPlaces(fb.body, scope, fb);
+        this.checkProgramLocals(fb.body, scope, fb.name);
+        for (const { getter, setter } of fb.properties)
+          for (const body of [getter, setter])
+            if (body) {
+              this.validateStatementsForConstantAssignment(body, scope);
+              this.checkConstantOutputs(body, scope);
+              this.checkPropertyPlaces(body, scope, fb);
+              this.checkProgramLocals(body, scope, fb.name);
+            }
       }
       // A method writes its block's variables too (a CONSTANT one is refused).
       for (const method of fb.methods) {
@@ -2525,6 +2538,7 @@ export class SemanticAnalyzer {
           this.checkOwnInputWrites(method.body, methodScope);
           this.checkConstantOutputs(method.body, methodScope);
           this.checkPropertyPlaces(method.body, methodScope, fb);
+          this.checkProgramLocals(method.body, methodScope, fb.name);
         }
       }
     }
@@ -2689,6 +2703,101 @@ export class SemanticAnalyzer {
             if (p?.last && callee?.fbType === undefined)
               addressed(a.value, `given to output '${pin}'`);
           }
+        }
+      });
+  }
+
+  /**
+   * Another program's local variables, by its name: read only (CODESYS "Variable: VAR": "You have read-only access to
+   * local variables (externally via the instance path)"), and an instance among them is called by that program only
+   * ("Object: Function Block"). `own`: the POU the body is in.
+   */
+  private checkProgramLocals(
+    body: Statement[],
+    scope: ReturnType<typeof this.symbolTables.createProgramScope>,
+    own?: string,
+  ): void {
+    if (this.rules.codesys !== true) return;
+    const check = (e: Expression | undefined, how: string): void => {
+      if (
+        e?.kind !== "VariableExpression" ||
+        this.rules.seesInside?.has(e.sourceSpan.file) === true
+      )
+        return;
+      const sym = scope.lookup(e.name);
+      const name = e.fieldAccess[0]?.toUpperCase();
+      if (
+        sym?.kind !== "program" ||
+        name === undefined ||
+        sym.name.toUpperCase() === own?.toUpperCase()
+      )
+        return;
+      const block = sym.declaration.varBlocks.find((b) =>
+        b.declarations.some((d) =>
+          d.names.some((n) => n.toUpperCase() === name),
+        ),
+      );
+      if (block?.blockType !== "VAR" || block.isConstant || block.access)
+        return;
+      this.addError(
+        `Cannot ${how} '${e.name}.${e.fieldAccess[0]!}': it is a local variable of PROGRAM '${sym.name}', which other POUs only read ` +
+          `(CODESYS "Variable: VAR"); make it a VAR_INPUT, or do it in '${sym.name}'`,
+        e.sourceSpan.startLine,
+        e.sourceSpan.startCol,
+        e.sourceSpan.file,
+      );
+    };
+    for (const stmt of body)
+      walkAST(stmt, (node) => {
+        const n = node as Statement | Expression;
+        if (
+          n.kind === "AssignmentStatement" ||
+          n.kind === "AssignmentAttemptStatement"
+        )
+          check(n.target, "assign to");
+        else if (n.kind === "RefAssignStatement") {
+          check(n.target, "assign to");
+          check(n.source, "bind a reference to");
+        } else if (n.kind === "MethodCallExpression")
+          check(n.object, "call a method of");
+        else if (n.kind === "FunctionCallExpression") {
+          check(n.instance, "call");
+          // `Prg.f1(...)`, `Prg.f1.M(...)`: one name; `Prg.M(...)` is the program's method
+          const [name, ...fieldAccess] = n.functionName.split(".");
+          if (n.instance === undefined && fieldAccess.length > 0)
+            check(
+              {
+                kind: "VariableExpression",
+                sourceSpan: n.sourceSpan,
+                name: name!,
+                subscripts: [],
+                fieldAccess,
+                isDereference: false,
+              },
+              fieldAccess.length > 1 ? "call a method of" : "call",
+            );
+        }
+        if (
+          n.kind !== "FunctionCallExpression" &&
+          n.kind !== "MethodCallExpression"
+        )
+          return;
+        const slots =
+          (n.kind === "FunctionCallExpression"
+            ? this.resolveCallee(n, scope)
+            : undefined
+          )?.slots ?? [];
+        const given = slots.filter((s) => s.kind !== "output");
+        let next = 0;
+        for (const a of stripEnEno(n.arguments)) {
+          const pin = a.name?.toUpperCase();
+          const slot =
+            pin === undefined
+              ? given[next++]
+              : slots.find((x) => x.name === pin);
+          if (a.isOutput) check(a.value, "write an output into");
+          else if (slot?.kind === "inout")
+            check(a.value, `give in-out '${slot.name}'`);
         }
       });
   }
@@ -5410,8 +5519,10 @@ export class SemanticAnalyzer {
     }
 
     if (mismatch) {
-      const childRetStr = method.returnType?.name ?? "void";
-      const parentRetStr = parentMethod.returnType?.name ?? "void";
+      const childRetStr = shownTypeName(method.returnType?.name ?? "void");
+      const parentRetStr = shownTypeName(
+        parentMethod.returnType?.name ?? "void",
+      );
       this.addError(
         `Method '${method.name}' in '${fbName}' has different signature than parent method in '${parentFBName}'. ` +
           `Expected: (${parentSig}) : ${parentRetStr}, got: (${childSig}) : ${childRetStr}.`,
@@ -5433,7 +5544,7 @@ export class SemanticAnalyzer {
       if (block.blockType === "VAR_INPUT") {
         for (const decl of block.declarations) {
           for (const name of decl.names) {
-            params.push({ name, type: decl.type.name });
+            params.push({ name, type: shownTypeName(decl.type.name) });
           }
         }
       }
@@ -7235,6 +7346,17 @@ export class SemanticAnalyzer {
           def.baseType,
           `subrange type '${typeName}'`,
         );
+        if (
+          /^(L?REAL|BOOL|W?STRING|W?CHAR|L?(TIME|DATE|TOD|DT)|LTIME)$/i.test(
+            def.baseType.name,
+          )
+        )
+          this.addError(
+            `A subrange is one of an integer type, not of ${def.baseType.name.toUpperCase()} (IEC 61131-3 6.4.4.4)`,
+            def.sourceSpan.startLine,
+            def.sourceSpan.startCol,
+            def.sourceSpan.file,
+          );
         break;
       case "EnumDefinition":
         if (def.baseType) {
@@ -8259,11 +8381,12 @@ function methodSignature(method: MethodDeclaration): string {
     for (const decl of block.declarations) {
       for (const name of decl.names) {
         params.push(
-          `${block.blockType} ${name.toUpperCase()} : ${decl.type.name.toUpperCase()}`,
+          `${block.blockType} ${name.toUpperCase()} : ${shownTypeName(decl.type.name.toUpperCase())}`,
         );
       }
     }
   }
-  const result = method.returnType?.name.toUpperCase();
+  const result =
+    method.returnType && shownTypeName(method.returnType.name.toUpperCase());
   return `(${params.join(", ")})${result ? ` : ${result}` : ""}`;
 }

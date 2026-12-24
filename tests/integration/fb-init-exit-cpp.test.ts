@@ -502,7 +502,7 @@ END_FUNCTION_BLOCK
 PROGRAM P
   VAR
     b1 : B(z := 1);
-    b2 : B(1);
+    b2 : B(1, 2);
     b3 : B(a := 1, a := 2);
     n1 : N(a := 1);
     i1 : INT(a := 1);
@@ -512,7 +512,7 @@ END_PROGRAM
 `);
     expect(errors).toEqual([
       "'B1': 'Z' is not an FB_Init input of 'B' (A)",
-      "'B2': FB_Init arguments are named, as in `B2 : B(A := value)`",
+      "'B2': FB_Init of 'B' has 1 input to set (A), got 2 arguments",
       "'B3': FB_Init input 'A' is set twice",
       "'N1': 'N' has no FB_Init input to set",
       "'I1': arguments after a type set the FB_Init inputs of a function block instance; 'INT' is not a function block",

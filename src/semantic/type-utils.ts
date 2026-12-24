@@ -1424,3 +1424,10 @@ export function parseConversionName(
   const target = match[2]!;
   return match[1] === undefined ? { target } : { source: match[1], target };
 }
+
+/** `INT(0..10)` for the name such a type has when it is written in place (`__SUBRANGE_0_10_OF_INT`). */
+export function shownTypeName(name: string): string {
+  const m = /^__SUBRANGE_(M?\d+)_(M?\d+)_OF_(\w+)$/i.exec(name);
+  const n = (x: string): string => x.replace(/^M/i, "-");
+  return m ? `${m[3]!}(${n(m[1]!)}..${n(m[2]!)})` : name;
+}

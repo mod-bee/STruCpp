@@ -302,11 +302,31 @@ function checkInitArguments(
     fail(`'${name}': '${decl.type.name}' has no FB_Init input to set`);
     return;
   }
+  // Without names, in the order of the inputs. CODESYS's pages show them named
+  // only, but projects made with it have both.
+  const positional = args.filter((a) => a.name === undefined);
+  if (positional.length > 0) {
+    if (positional.length < args.length) {
+      fail(
+        `'${name}': the FB_Init arguments are either all named or all without names`,
+        positional[0]!.sourceSpan,
+      );
+      return;
+    }
+    if (args.length > inputs.length) {
+      fail(
+        `'${name}': FB_Init of '${decl.type.name}' has ${inputs.length} input${inputs.length === 1 ? "" : "s"} to set (${inputs.map((i) => i.name).join(", ")}), got ${args.length} arguments`,
+        args[inputs.length]!.sourceSpan,
+      );
+      return;
+    }
+    args.forEach((arg, i) => (arg.name = inputs[i]!.name));
+  }
   const seen = new Set<string>();
   for (const arg of args) {
     if (arg.name === undefined || arg.isOutput) {
       fail(
-        `'${name}': FB_Init arguments are named, as in \`${name} : ${decl.type.name}(${inputs[0]?.name ?? "input"} := value)\``,
+        `'${name}': '=>' takes an output; an FB_Init argument sets an input, \`${inputs[0]!.name} := value\``,
         arg.sourceSpan,
       );
       continue;

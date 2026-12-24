@@ -13,7 +13,8 @@
  * merged unit, before semantic analysis, and from then on the declaration is
  * an ordinary use of a declared type.
  *
- * An array of arrays: one TYPE for all inner arrays written alike, so that they are of one type.
+ * An array of arrays, an array or a subrange as a result (METHOD M : INT(0..100)): one TYPE for all written alike, so
+ * that they are of one type.
  *
  * The other names are derived from the owning POU (or type) and the first declared
  * variable, so C++ code can name them. Two declarations that derive the same
@@ -31,6 +32,7 @@ import type {
   CompilationUnit,
   Expression,
   FunctionCallExpression,
+  SubrangeDefinition,
   TestFile,
   TypeDeclaration,
   TypeReference,
@@ -77,6 +79,37 @@ function lowerDeclaration(
   });
   decl.type.name = name;
   delete decl.type.inlineDefinition;
+}
+
+/** `0_100` of `INT(0..100)`, when both limits are numbers. */
+function limitsText(definition: SubrangeDefinition): string | undefined {
+  const text = (e: Expression): string | undefined =>
+    e.kind === "LiteralExpression" && typeof e.value === "number"
+      ? String(e.value).replace("-", "M")
+      : e.kind === "UnaryExpression" && e.operator === "-"
+        ? text(e.operand)?.replace(/^/, "M")
+        : undefined;
+  const lo = text(definition.lowerBound),
+    hi = text(definition.upperBound);
+  return lo !== undefined && hi !== undefined ? `${lo}_${hi}` : undefined;
+}
+
+/** The subranges of a method's parameters: one TYPE for all written alike, so an override or an implementation can
+ *  repeat them. */
+function shareParameterTypes(method: { varBlocks: VarBlock[] }): void {
+  for (const block of method.varBlocks) {
+    if (!/^VAR_(INPUT|OUTPUT|IN_OUT)$/.test(block.blockType)) continue;
+    for (const { type } of block.declarations) {
+      const definition = type.inlineDefinition;
+      if (definition?.kind !== "SubrangeDefinition") continue;
+      const limits = limitsText(definition);
+      if (limits === undefined) continue;
+      const name = `__SUBRANGE_${limits}_OF_${type.name}`.toUpperCase();
+      type.name = name;
+      type.elementArray = { name, definition };
+      delete type.inlineDefinition;
+    }
+  }
 }
 
 function lowerBlocks(
@@ -428,8 +461,8 @@ function qualifyBody(
   qualifyTree(node, { local, variables, globalMembers, errors });
 }
 
-/** Declare the inner arrays of arrays of arrays, those inside them first. */
-function lowerArraysOfArrays(unit: CompilationUnit): void {
+/** Declare the arrays and subranges written where a type is used (inside an array, as a result), inner ones first. */
+function lowerWrittenTypes(unit: CompilationUnit): void {
   const known = new Set(unit.types.map((t) => t.name.toUpperCase()));
   const visit = (node: unknown): void => {
     if (node === null || typeof node !== "object") return;
@@ -463,7 +496,9 @@ function lowerArraysOfArrays(unit: CompilationUnit): void {
  * Returns the name collisions and ambiguous members it found.
  */
 export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
-  lowerArraysOfArrays(unit);
+  for (const pou of [...unit.functionBlocks, ...unit.interfaces])
+    pou.methods.forEach(shareParameterTypes);
+  lowerWrittenTypes(unit);
   const hoisted: TypeDeclaration[] = [];
 
   for (const program of unit.programs) {
@@ -473,7 +508,13 @@ export function lowerInlineTypes(unit: CompilationUnit): CompileError[] {
     lowerBlocks(fn.varBlocks, fn.name, fn.name, hoisted);
   }
   for (const fb of unit.functionBlocks) {
-    lowerBlocks(fb.varBlocks, fb.name, fb.name, hoisted);
+    // the variables of a PROGRAM with methods are copies of its own: of the same types
+    lowerBlocks(
+      fb.varBlocks,
+      fb.name,
+      fb.name,
+      fb.ofProgram === true ? [] : hoisted,
+    );
     for (const method of fb.methods) {
       lowerBlocks(
         method.varBlocks,

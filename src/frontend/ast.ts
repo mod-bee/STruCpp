@@ -683,7 +683,10 @@ export interface TypeReference extends ASTNode {
    * The elements are arrays themselves, written there: `ARRAY[1..2] OF ARRAY[0..2] OF INT`, as is the name an element's
    * type has here (`__ARRAY_0_2_OF_INT`). `lowerInlineTypes` declares it once as a TYPE, for all that are written alike.
    */
-  elementArray?: { name: string; definition: ArrayDefinition };
+  elementArray?: {
+    name: string;
+    definition: ArrayDefinition | SubrangeDefinition;
+  };
   maxLength?: number | string; // For STRING(n) / WSTRING(n) parameterized length; string for constant names
   arrayDimensions?: Array<{ start: number; end: number }>; // For __INLINE_ARRAY_* types
   elementTypeName?: string; // Element type for inline arrays (e.g. "BYTE" for ARRAY[0..7] OF BYTE)

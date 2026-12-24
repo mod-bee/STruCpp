@@ -116,7 +116,9 @@ describe("sources that see inside", () => {
     expect(refused.length).toBeGreaterThan(0);
     for (const e of refused) {
       expect(e.file).toBe("test.st");
-      expect(e.message).toMatch(/PRIVATE|PROTECTED|INTERNAL/);
+      expect(e.message).toMatch(
+        /PRIVATE|PROTECTED|INTERNAL|a local variable of PROGRAM/,
+      );
     }
     expect(runIn(w, sources(test), ["a"], 1, "", inside)).toEqual([a]);
   };
@@ -129,9 +131,9 @@ describe("sources that see inside", () => {
   it("only those named, and every other rule stays", () => {
     const errors = (body: string, more = inside) =>
       build(sources(main(body)), "modbee", more).errors.map((e) => e.message);
-    expect(errors("a := Plant.n;", { seesInside: ["other.st"] })[0]).toMatch(
-      /^'PLANT\.N' is a PROTECTED/,
-    );
+    expect(
+      errors("a := Plant.P1.secret;", { seesInside: ["other.st"] })[0],
+    ).toMatch(/^'PLANT\.P1\.SECRET' is a PRIVATE/);
     expect(errors("a := Plant.P1.tt;")[0]).toMatch(/VAR_TEMP of 'PUMP'/);
     expect(errors("a := Plant.P1.zz;")).toEqual([
       "'ZZ' is not a member of function block type PUMP",
@@ -141,7 +143,7 @@ describe("sources that see inside", () => {
       "'ZZ' is not a variable of program 'PLANT'",
     ]);
     // the tested source does not see into its own blocks
-    const own = `${PLANT} PROGRAM Main VAR a : INT; END_VAR a := Plant.n; END_PROGRAM`;
+    const own = `${PLANT} PROGRAM Main VAR a : INT; END_VAR Plant.n := 1; END_PROGRAM`;
     expect(
       build(
         [
@@ -151,7 +153,7 @@ describe("sources that see inside", () => {
         "modbee",
         inside,
       ).errors[0]?.message,
-    ).toMatch(/^'PLANT\.N' is a PROTECTED/);
+    ).toMatch(/^Cannot assign to 'PLANT\.N'/);
   });
 
   it("a program's instances by their names", () => {

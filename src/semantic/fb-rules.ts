@@ -379,6 +379,7 @@ export function checkFunctionBlockRules(
   seesInside?: ReadonlySet<string>,
   /** Instances of programs that the sources of `seesInside` reach by their names, with their programs' names. */
   programInstances: ReadonlyMap<string, string> = new Map(),
+  codesys = false,
 ): FbRuleError[] {
   const errors: FbRuleError[] = [];
   const err = (message: string, span: SourceSpan, warning?: true): void => {
@@ -401,7 +402,9 @@ export function checkFunctionBlockRules(
   checkSuper(contexts, err);
   checkProperties(ast, family, err);
   checkProgramMembers(contexts, err);
-  checkMemberAccess(contexts, family, programInstances, err);
+  // whose local variables the others read (CODESYS "Variable: VAR")
+  const programs = codesys ? ast.programs.map((p) => p.name.toUpperCase()) : [];
+  checkMemberAccess(contexts, family, programInstances, new Set(programs), err);
   return errors;
 }
 
@@ -1023,6 +1026,7 @@ function checkMemberAccess(
   contexts: readonly BodyContext[],
   family: Family,
   programInstances: ReadonlyMap<string, string>,
+  readable: ReadonlySet<string>,
   err: (message: string, span: SourceSpan) => void,
 ): void {
   const allowed = (
@@ -1090,7 +1094,12 @@ function checkMemberAccess(
         !ctx.inside &&
         !allowed(caller, hit.owner, access, ctx.namespace) &&
         // a program's own variables by its own name, in its body
-        hit.owner.name.toUpperCase() !== ctx.program
+        hit.owner.name.toUpperCase() !== ctx.program &&
+        // another's: checkProgramLocals (analyzer.ts) reports what is not a read
+        !(
+          hit.block.access === undefined &&
+          readable.has(hit.owner.name.toUpperCase())
+        )
       ) {
         err(
           `'${name}' is ${access === "INTERNAL" ? "an" : "a"} ${access}${hit.block.access === undefined ? " (the default)" : ""} variable of '${shown(hit.owner)}' and cannot be accessed from ${caller ? `'${caller.name}'` : "here"} (IEC 61131-3 6.6.5.10)`,

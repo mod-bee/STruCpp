@@ -84,6 +84,7 @@ import {
   type AccessLookup,
   type AccessType,
   parseConversionName,
+  shownTypeName,
 } from "./type-utils.js";
 import { stripEnEno, walkAST } from "../ast-utils.js";
 import {
@@ -1082,18 +1083,29 @@ export class TypeChecker {
    * The IEC type a method returns, or undefined for a method with no result.
    */
   private methodReturnType(method: MethodDeclaration): IECType | undefined {
-    if (!method.returnType) return undefined;
+    return method.returnType && this.resultType(method.returnType);
+  }
+
+  private resultType(type: TypeReference): IECType {
     return (
-      ELEMENTARY_TYPES[method.returnType.name.toUpperCase()] ??
+      ELEMENTARY_TYPES[type.name.toUpperCase()] ??
       // A user type (enum, struct): its real type, so the result compares
       // and assigns as that type does.
-      this.symbolTables.lookupType(method.returnType.name)?.resolvedType ??
+      this.symbolTables.lookupType(type.name)?.resolvedType ??
       ({
         typeKind: "elementary",
-        name: method.returnType.name,
+        name: type.name,
         sizeBits: 0,
       } as ElementaryType)
     );
+  }
+
+  /** `F := x` in function F, `P := x` in the GET of property P: the type of the result (a method's name is typed). */
+  private ownResultType(target: Expression, scope: Scope): IECType | undefined {
+    if (target.kind !== "VariableExpression" || this.hasMemberAccess(target))
+      return undefined;
+    const type = this.resultTypeRef(target, scope);
+    return type?.referenceKind === "none" ? this.resultType(type) : undefined;
   }
 
   // ===========================================================================
@@ -3326,7 +3338,10 @@ export class TypeChecker {
     if (element)
       return `${levels.join("")}ARRAY[*] OF ${this.typeText(element)}`;
     const length = type.maxLength === undefined ? "" : `(${type.maxLength})`;
-    const name = type.name.replace(/^__INLINE_ARRAY_/i, "ARRAY OF ");
+    const name = shownTypeName(type.name).replace(
+      /^__INLINE_ARRAY_/i,
+      "ARRAY OF ",
+    );
     return `${levels.join("")}${name}${length}`;
   }
 
@@ -3962,7 +3977,9 @@ export class TypeChecker {
   private checkStatement(stmt: Statement, scope: Scope): void {
     switch (stmt.kind) {
       case "AssignmentStatement": {
-        const targetType = this.resolveExprType(stmt.target, scope);
+        const targetType =
+          this.resolveExprType(stmt.target, scope) ??
+          this.ownResultType(stmt.target, scope);
         this.thisAsPointer(
           this.accessedTypeOf(stmt.target, scope) ??
             this.resultTypeRef(stmt.target, scope),
@@ -4332,8 +4349,8 @@ export class TypeChecker {
         const lo = this.constantInteger(def.lowerBound, undefined);
         const hi = this.constantInteger(def.upperBound, undefined);
         if (lo === undefined || hi === undefined) return undefined;
-        // an inline subrange, a : INT(0..10), shows as it is written
-        const inline = /^__INLINE_SUBRANGE_/i.test(name);
+        // one written in place, a : INT(0..10), shows as it is written
+        const inline = /^__(INLINE_)?SUBRANGE_/i.test(name);
         return {
           lo,
           hi,
@@ -4625,8 +4642,13 @@ export class TypeChecker {
     if (!_isAssignable(targetType, valueType)) {
       // Check if it's a function name assignment (return value)
       if (target.kind === "VariableExpression") {
+        // (its own result, `F := x` in F, has its declared type)
         const funcSym = this.symbolTables.lookupFunction(target.name);
-        if (funcSym) return; // Function return assignment
+        if (
+          funcSym &&
+          target.name.toUpperCase() !== this.result?.name.toUpperCase()
+        )
+          return;
       }
 
       // Allow reference/pointer assignments to non-reference types (CODESYS pattern)

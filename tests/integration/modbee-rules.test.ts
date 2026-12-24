@@ -37,8 +37,8 @@ PROGRAM Main VAR c : B; v : INT; END_VAR c(NOT Q => v); END_PROGRAM`, "NOT Q => 
 PROGRAM Main VAR P : PT; Q : PT2; G : BOOL; END_VAR P := SEL(G, P, Q); END_PROGRAM`, "SEL: a PT2 where its other inputs are PT"],
     ["a row of other bounds", `PROGRAM Main VAR A2 : ARRAY [1..20, -2..2] OF INT; row : ARRAY[0..5] OF INT; END_VAR row := A2[3]; END_PROGRAM`,
       "type mismatch: ARRAY[-2..2] OF INT to ARRAY[0..5] OF INT"],
-    ["a program's variable read from outside", `PROGRAM SubPrg VAR n : INT; END_VAR n := n + 1; END_PROGRAM
-PROGRAM Main VAR e : INT; END_VAR SubPrg(); e := SubPrg.n; END_PROGRAM`, "'SUBPRG.N' is a PROTECTED (the default) variable of 'SUBPRG' and cannot be accessed from here (IEC 61131-3 6.6.5.10)"],
+    ["a program's variable written from outside", `PROGRAM SubPrg VAR n : INT; END_VAR n := n + 1; END_PROGRAM
+PROGRAM Main VAR e : INT; END_VAR SubPrg(); SubPrg.n := e; END_PROGRAM`, "Cannot assign to 'SUBPRG.N': it is a local variable of PROGRAM 'SUBPRG', which other POUs only read (CODESYS \"Variable: VAR\"); make it a VAR_INPUT, or do it in 'SUBPRG'"],
     ["an output into a constant", `FUNCTION F : BOOL VAR_OUTPUT a : INT; END_VAR F := TRUE; END_FUNCTION
 PROGRAM Main VAR b : BOOL; END_VAR VAR CONSTANT k : INT := 1; END_VAR b := F(a => k); END_PROGRAM`, "Cannot write an output into CONSTANT variable 'K'"],
     ["an ANY member it does not have", `FUNCTION F : DINT VAR_INPUT v : ANY; END_VAR F := v.size; END_FUNCTION PROGRAM Main VAR n : DINT; END_VAR n := F(n); END_PROGRAM`,
