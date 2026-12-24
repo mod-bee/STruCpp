@@ -71,6 +71,7 @@ import {
   withoutCopies,
 } from "./frontend/lower-program-members.js";
 import { lowerProgramGlobals } from "./frontend/lower-program-globals.js";
+import { lowerGlobalLists } from "./frontend/lower-global-lists.js";
 import { lowerNamespaces } from "./frontend/lower-namespaces.js";
 import { isElementaryType } from "./semantic/type-registry.js";
 import { lowerScalarAliases } from "./frontend/lower-scalar-aliases.js";
@@ -894,22 +895,41 @@ function runPipeline(
     for (const archive of mergedOptions.libraries ?? []) {
       globalConstants = { ...archive.globalConstants, ...globalConstants };
     }
-    const constantCsts = [parseResult.cst];
-    for (const { source: text } of mergedOptions.additionalSources ?? []) {
+    const lists = mergedOptions.globalLists ?? {};
+    const constantCsts = [
+      {
+        cst: parseResult.cst,
+        list: lists[mergedOptions.fileName ?? "main.st"],
+      },
+    ];
+    for (const { source: text, fileName } of mergedOptions.additionalSources ??
+      []) {
       if (!/\b(VAR_GLOBAL|TYPE)\b/i.test(text)) continue;
       const { cst } = parseSource(text);
-      if (cst) constantCsts.push(cst);
+      if (cst) constantCsts.push({ cst, list: lists[fileName] });
     }
     const sourceConstants = collectGlobalConstants(
       constantCsts,
       globalConstants,
       mergedOptions.codesys === true,
     );
+    // in a named list its own constants need no name before them
+    const constantsIn = (fileName: string): Map<string, number> => {
+      const list = lists[fileName];
+      if (list === undefined) return sourceConstants;
+      const prefix = `${list.toUpperCase()}.`;
+      return new Map([
+        ...sourceConstants,
+        ...[...sourceConstants]
+          .filter(([name]) => name.startsWith(prefix))
+          .map(([name, v]) => [name.slice(prefix.length), v] as const),
+      ]);
+    };
     const primaryAst = buildAST(
       parseResult.cst,
       mergedOptions.fileName ?? "main.st",
       globalConstants,
-      sourceConstants,
+      constantsIn(mergedOptions.fileName ?? "main.st"),
     );
     warnUnreadablePragmas(
       attachAttributes(primaryAst, parseResult.pragmas, parseResult.tokens),
@@ -985,7 +1005,7 @@ function runPipeline(
               addlParseResult.cst,
               addlSource.fileName,
               globalConstants,
-              sourceConstants,
+              constantsIn(addlSource.fileName),
             );
             warnUnreadablePragmas(
               attachAttributes(
@@ -1036,6 +1056,9 @@ function runPipeline(
       ...lowerProgramGlobals(ast),
       ...lowerProgramMembers(ast),
       ...lowerConfigurations(ast),
+      ...(mergedOptions.globalLists
+        ? lowerGlobalLists(ast, mergedOptions.globalLists)
+        : []),
       ...lowerNamespaces(ast),
       ...lowerInlineTypes(ast),
       ...lowerStructExtends(

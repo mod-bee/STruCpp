@@ -13,7 +13,8 @@ import { CXX_STD, RUNTIME_INCLUDE_PATH, cxxEnv } from "./test-helpers.js";
 const MODBEE_RUNTIME = path.resolve(__dirname, "../../src/runtime/modbee");
 const TASK = `CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM P WITH T : Main; END_RESOURCE END_CONFIGURATION`;
 
-export type Source = string | { name: string; text: string }[];
+/** `list`: the source is the global variable list of that name (CompileOptions.globalLists). */
+export type Source = string | { name: string; text: string; list?: string }[];
 export type Writer = "modbee" | "codegen";
 export const WRITERS: Writer[] = ["modbee", "codegen"];
 
@@ -25,11 +26,15 @@ export function build(
   const files =
     typeof source === "string" ? [{ name: "main.st", text: source }] : source;
   const [first, ...rest] = [...files, { name: "task.st", text: TASK }];
+  const lists = files.flatMap((f): [string, string][] =>
+    "list" in f && f.list ? [[f.name, f.list]] : [],
+  );
   return compile(first!.text, {
     fileName: first!.name,
     additionalSources: rest.map((f) => ({ source: f.text, fileName: f.name })),
     codesys: true,
     incompleteCalls: true,
+    ...(lists.length && { globalLists: Object.fromEntries(lists) }),
     ...(writer === "modbee" ? { target: "modbee" as const } : {}),
     headerFileName: "generated.hpp",
     ...more,

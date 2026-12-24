@@ -2952,7 +2952,11 @@ class Writer {
       this.ast.globalVarBlocks.flatMap((b) =>
         b.declarations
           .filter((d) => d.ofMethod)
-          .map((d) => [d.names[0]!, d.declaredNames![0]!] as const),
+          .flatMap((d) =>
+            d.names.map(
+              (n, i) => [n, d.declaredNames![i]!.toUpperCase()] as const,
+            ),
+          ),
       ),
     );
     for (const [name, g] of this.globals)

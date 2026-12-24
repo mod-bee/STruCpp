@@ -5515,19 +5515,35 @@ export function buildAST(
  * base type too (CODESYS).
  */
 export function collectGlobalConstants(
-  csts: CstNode[],
+  sources: { cst: CstNode; list?: string | undefined }[],
   seed: Record<string, number> = {},
   enumsAreInts = false,
 ): Map<string, number> {
   const found = new Map<string, number>();
+  // a constant of a named list is `LIST.N` too, and `N` unless another list has one
+  const inList = new Map<string, Set<string>>();
   for (let before = -1; before !== found.size; ) {
     before = found.size;
-    for (const cst of csts) {
+    for (const { cst, list } of sources) {
       const builder = new ASTBuilder(enumsAreInts);
       for (const [name, value] of [...Object.entries(seed), ...found]) {
         builder.setGlobalConstant(name, value);
       }
+      const prefix = list === undefined ? "" : `${list.toUpperCase()}.`;
+      if (prefix)
+        for (const [name, value] of found)
+          if (name.startsWith(prefix))
+            builder.setGlobalConstant(name.slice(prefix.length), value);
       for (const [name, value] of builder.collectGlobalConstants(cst)) {
+        if (prefix && !name.includes(".")) {
+          found.set(prefix + name, value);
+          const having = inList.get(name) ?? new Set();
+          inList.set(name, having.add(prefix));
+          if (having.size > 1) {
+            found.delete(name);
+            continue;
+          }
+        }
         found.set(name, value);
       }
     }

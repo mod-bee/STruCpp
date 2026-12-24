@@ -434,8 +434,9 @@ export interface VarDeclaration extends ASTNode {
   declaredNames?: string[];
   /**
    * A VAR_INST of a method, made a variable of the block
-   * (semantic/method-instance-vars.ts): `declaredNames` is its path in the
-   * instance, `METHOD.NAME`.
+   * (semantic/method-instance-vars.ts), or a global of a named list
+   * (lower-global-lists.ts): `declaredNames` is its path, `METHOD.NAME` in
+   * the instance, `LIST.NAME`.
    */
   ofMethod?: true;
   type: TypeReference;

@@ -223,6 +223,12 @@ export interface CompileOptions {
   globalConstants?: Record<string, number>;
 
   /**
+   * Which sources are global variable lists, and their names: `{ "GVL.st": "GVL" }` by file name. `GVL.x` is then the
+   * variable `x` of that list, two lists may each have an `x`, and `{attribute 'qualified_only'}` on a list holds.
+   */
+  globalLists?: Record<string, string>;
+
+  /**
    * MD5 string embedded in the debug map + exposed to the target via
    * FC 0x45. Caller computes over (program.st, strucpp version, any other
    * state that should invalidate the editor's cached layout). If unset,
