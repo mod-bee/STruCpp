@@ -496,16 +496,20 @@ describe("duplicate exports", () => {
     );
 
   // A library exports one thing per name. STruC++'s own duplicate detection
-  // only fires within a single kind and a single translation unit, and native
-  // headers compile in a separate unit — so these are the collisions nothing
-  // used to catch. A published `.stlib` is immutable in the field, so emitting
+  // only fires within a single translation unit, and native headers compile in
+  // a separate unit — so these are the collisions nothing used to catch. A published `.stlib` is immutable in the field, so emitting
   // an ambiguous manifest costs more than refusing to.
   it.each([
     [
       "an ST function and an ST function block",
       [["a.st", FN("FOO") + FB("FOO")]],
+      "'FOO' is declared as a function block, but the name is already that of a function (a.st:1)",
     ],
-    ["an ST type and an ST function block", [["a.st", TY("FOO") + FB("FOO")]]],
+    [
+      "an ST type and an ST function block",
+      [["a.st", TY("FOO") + FB("FOO")]],
+      "'FOO' is declared as a function block, but the name is already that of a data type (a.st:2)",
+    ],
     [
       "a native block and an ST function",
       [
@@ -527,10 +531,12 @@ describe("duplicate exports", () => {
         ["FOO.cpp", CFB("FOO")],
       ],
     ],
-  ])("rejects a name claimed by %s", (_label, files) => {
+  ])("rejects a name claimed by %s", (_label, files, message?: string) => {
     const res = build(files as Array<[string, string]>);
     expect(res.success).toBe(false);
-    expect(res.errors[0]?.message).toContain('"FOO" is exported 2 times');
+    expect(res.errors[0]?.message).toContain(
+      message ?? '"FOO" is exported 2 times',
+    );
     expect(res.manifest.functionBlocks).toEqual([]);
   });
 

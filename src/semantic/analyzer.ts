@@ -710,6 +710,50 @@ export class SemanticAnalyzer {
   }
 
   /**
+   * Data types, functions, function blocks, programs and interfaces share one name space: "Namespaces and types that
+   * have no enclosing namespace are members of the global namespace" (IEC 61131-3 6.9.1), one name, one element of it;
+   * CODESYS looks "POU or type names" up as one step ("Shadowing Rules"). Two of one kind are reported elsewhere.
+   */
+  private checkOneNameOneElement(ast: CompilationUnit): void {
+    type Named = { name: string; sourceSpan: SourceSpan };
+    const first = new Map<string, { what: string; at: Named }>();
+    const add = (what: string, list: readonly Named[]): void => {
+      for (const at of list) {
+        const key = at.name.toUpperCase();
+        const other = first.get(key);
+        if (!other) {
+          first.set(key, { what, at });
+          continue;
+        }
+        if (other.what === what && what !== "an interface") continue;
+        const a = other.at.sourceSpan,
+          b = at.sourceSpan;
+        // the later of the two is the one in error, when one file has both
+        const [old, late] =
+          a.file === b.file && a.startLine > b.startLine
+            ? [{ what, at }, other]
+            : [other, { what, at }];
+        const o = old.at.sourceSpan;
+        this.addError(
+          `'${late.at.name}' is declared as ${late.what}, but the name is already that of ${old.what} (${o.file ? `${o.file}:${o.startLine}` : `line ${o.startLine}`}): ` +
+            `data types, functions, function blocks, programs and interfaces share one name space (IEC 61131-3 6.9.1); rename one of them`,
+          late.at.sourceSpan.startLine,
+          late.at.sourceSpan.startCol,
+          late.at.sourceSpan.file,
+        );
+      }
+    };
+    add(
+      "a data type",
+      ast.types.filter((t) => t.inline === undefined),
+    );
+    add("a function", ast.functions);
+    add("a function block", ast.functionBlocks);
+    add("an interface", ast.interfaces);
+    add("a program", ast.programs);
+  }
+
+  /**
    * Build symbol tables from the AST.
    */
   private buildSymbolTables(ast: CompilationUnit): void {
@@ -739,6 +783,7 @@ export class SemanticAnalyzer {
         typeDecl.sourceSpan.file,
       );
     }
+    this.checkOneNameOneElement(ast);
     // Register type declarations
     for (const typeDecl of ast.types) {
       try {
