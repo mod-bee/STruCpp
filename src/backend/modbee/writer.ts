@@ -2546,6 +2546,7 @@ class Writer {
     // the rules of VAR_CONFIG (IEC 61131-3 6.8.1, 6.5.5.4), as the IDE checks them
     const seen = new Set<string>();
     for (const { e, key, t, partly, shown } of resolved) {
+      this.at = e.sourceSpan;
       const d = e.declaration;
       if (seen.has(key)) throw new Refused(`VAR_CONFIG gives ${shown} twice`);
       seen.add(key);
@@ -2582,6 +2583,7 @@ class Writer {
       ...resolved.filter((r) => !r.partly),
       ...resolved.filter((r) => r.partly),
     ]) {
+      this.at = e.sourceSpan;
       const d = e.declaration;
       if (partly) {
         if (!d.address)
@@ -2645,7 +2647,10 @@ class Writer {
         this.assignInit("    ", { k: "lv", cpp, t }, d.initialValue);
     }
     // every variable AT %I*, %Q*, %M* of the instances has its address
-    const missing: string[] = [];
+    const missing = new Map<VarDeclaration, string[]>();
+    const lacks = (d: VarDeclaration, k: string): void => {
+      missing.set(d, [...(missing.get(d) ?? []), `${k} AT ${d.address}`]);
+    };
     const walk = (t: T, key: string, depth: number): void => {
       if (depth > 32) return;
       if (t.k === "array") {
@@ -2668,7 +2673,7 @@ class Writer {
           for (const n of f.names) {
             const k = `${key}.${n.toUpperCase()}`;
             if (f.addressKind === "partly") {
-              if (!configured.has(k)) missing.push(`${k} AT ${f.address}`);
+              if (!configured.has(k)) lacks(f, k);
             } else if (!f.address) walk(this.resolve(f.type), k, depth + 1);
           }
         return;
@@ -2681,17 +2686,22 @@ class Writer {
       ])) {
         if (v.d.addressKind === "partly") {
           if (!configured.has(`${key}.${v.name}`))
-            missing.push(`${key}.${v.name} AT ${v.d.address}`);
+            lacks(v.d, `${key}.${v.name}`);
           continue;
         }
         if (!v.d.address) walk(v.t, `${key}.${v.name}`, depth + 1);
       }
     };
     for (const i of this.instances) walk({ k: "fb", name: i.type }, i.inst, 0);
-    if (missing.length)
-      throw new Refused(
-        `VAR_CONFIG gives no address to ${missing.join(", ")}: every instance needs one (IEC 61131-3 6.5.5.4)`,
+    // each at the member's declaration
+    const at = this.at;
+    for (const [d, paths] of missing) {
+      this.at = d.sourceSpan;
+      this.fail(
+        `VAR_CONFIG gives no address to ${paths.join(", ")}: every instance needs one (IEC 61131-3 6.5.5.4)`,
       );
+    }
+    this.at = at;
   }
 
   /** A block's or program's VAR_IN_OUT: the address of the variable its last call gave, NULL before (a fault). */

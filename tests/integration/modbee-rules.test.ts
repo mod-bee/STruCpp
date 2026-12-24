@@ -61,6 +61,23 @@ PROGRAM Main VAR x : INT; END_VAR x := G(); END_PROGRAM`, "the initial value mus
   for (const [what, src, message] of refused)
     it(`refuses ${what}`, () => expect(errors(src)).toContain(message));
 
+  it("names each wrong entry of a VAR_CONFIG at its own line, a missing one at the declaration", () => {
+    const block = `FUNCTION_BLOCK S\nVAR\n  s AT %I* : REAL;\n  q AT %Q* : BOOL;\nEND_VAR\nEND_FUNCTION_BLOCK`;
+    const of = (config: string) =>
+      compile(`PROGRAM Main VAR a, b : S; END_VAR END_PROGRAM\n${TASK}`, {
+        ...OPTIONS,
+        fileName: "main.st",
+        additionalSources: [{ fileName: "S", source: block }, { fileName: "GVL", source: config }],
+      }).errors.map((e) => `${e.file} ${e.line}: ${e.message}`);
+    expect(of(`VAR_CONFIG\nP.a.s AT %IW4 : INT;\nP.b.s AT %ID8 : REAL;\nP.a.q AT %QX0.0 : BOOL;\nP.b.q AT %QX0.1 : BOOL;\nEND_VAR`)).toEqual([
+      "GVL 2: P.a.s is REAL, not INT",
+    ]);
+    expect(of(`VAR_CONFIG\nP.b.s AT %ID8 : REAL;\nP.a.q AT %QX0.0 : BOOL;\nEND_VAR`)).toEqual([
+      "S 3: VAR_CONFIG gives no address to P.A.S AT %I*: every instance needs one (IEC 61131-3 6.5.5.4)",
+      "S 4: VAR_CONFIG gives no address to P.B.Q AT %Q*: every instance needs one (IEC 61131-3 6.5.5.4)",
+    ]);
+  });
+
   it("names a VAR_CONFIG path that does not lead to a variable", () => {
     const src = (entry: string) => `FUNCTION_BLOCK Valve VAR_INPUT cmd : BOOL; END_VAR VAR open AT %Q* : BOOL; END_VAR END_FUNCTION_BLOCK
 PROGRAM Main VAR v : Valve; END_VAR v(); END_PROGRAM
