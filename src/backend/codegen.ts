@@ -5797,6 +5797,14 @@ export class CodeGenerator {
       .filter((b) => b.decls.length > 0);
     if (blocks.length === 0) return;
     this.emitHeader("// Global variables");
+    this.atFileScope = true;
+    const later = new Map(
+      ast.globalVarBlocks.flatMap((b) =>
+        b.declarations.flatMap((d) =>
+          d.names.map((n) => [n.toUpperCase(), { d, b, n }] as const),
+        ),
+      ),
+    );
     for (const { block, decls } of blocks) {
       const constQualifier = block.isConstant ? "const " : "";
       for (const decl of decls) {
@@ -5805,6 +5813,17 @@ export class CodeGenerator {
           // `inline`, not a static-local behind a reference: the debug table takes
           // their address into PROGMEM, which needs a constant.
           this.emitHeaderChunkMarker("begin", "inlineGlobal", name);
+          // one declared further on, whose address this one starts with
+          later.delete(name.toUpperCase());
+          for (const x of decl.initialValue
+            ? addressedNames(decl.initialValue)
+            : []) {
+            const of = later.get(x);
+            if (of)
+              this.emitHeader(
+                `extern ${of.b.isConstant ? "const " : ""}${this.mapTypeRefToCpp(of.d.type)} ${of.n};`,
+              );
+          }
           const inPlace = this.lifecycleCtorArgs(
             decl.type,
             decl.initialValue,
@@ -5828,6 +5847,7 @@ export class CodeGenerator {
         }
       }
     }
+    this.atFileScope = false;
     this.emitHeader("");
   }
 
@@ -13699,14 +13719,7 @@ export class CodeGenerator {
     if (enumerator !== undefined) return enumerator;
     // a REFERENCE TO starts at a variable (`REF= x`, `:= x`, `:= ADR(x)`) or at what a call returns
     if (cppType.startsWith("IEC_REFERENCE_TO<")) {
-      const of =
-        value.kind === "FunctionCallExpression" &&
-        value.functionName.toUpperCase() === "ADR" &&
-        value.arguments[0]
-          ? value.arguments[0].value
-          : value.kind === "RefExpression"
-            ? value.operand
-            : value;
+      const of = addressOperand(value) ?? value;
       if (of.kind === "VariableExpression")
         return `${cppType}(${this.referenceBindTarget(of)})`;
     }
@@ -13799,9 +13812,20 @@ export class CodeGenerator {
           : undefined,
       initializesInPlace: (stTypeName: string | undefined): boolean =>
         this.isLifecycleFb(stTypeName),
+      capture: (initializer): string =>
+        this.atFileScope || addressedNames(initializer).length === 0 ? "" : "&",
+      boundTo: (value, fieldName, ownerTypeName): string | undefined => {
+        const of = addressOperand(value) ?? value;
+        return of.kind === "VariableExpression" &&
+          this.isReferenceToMember(ownerTypeName, fieldName)
+          ? this.referenceBindTarget(of)
+          : undefined;
+      },
     };
     return this.structInitEmitter;
   }
+  /** Writing the initial value of a global variable: a lambda there has nothing to capture. */
+  private atFileScope = false;
 
   /**
    * Value-initialisation for a type that has no declared initialiser.
@@ -14495,6 +14519,24 @@ export function generateCode(
 ): CodeGenResult {
   const generator = new CodeGenerator(symbolTables, options);
   return generator.generate(ast);
+}
+
+/** x of ADR(x) or REF(x). */
+function addressOperand(value: Expression): Expression | undefined {
+  if (value.kind === "RefExpression") return value.operand;
+  return value.kind === "FunctionCallExpression" &&
+    value.functionName.toUpperCase() === "ADR"
+    ? value.arguments[0]?.value
+    : undefined;
+}
+/** The variables whose address an initial value takes. */
+function addressedNames(value: Expression): string[] {
+  const out: string[] = [];
+  walkAST(value, (node) => {
+    const of = addressOperand(node as Expression);
+    if (of?.kind === "VariableExpression") out.push(of.name.toUpperCase());
+  });
+  return out;
 }
 
 function isIntegerName(type: string | undefined): boolean {

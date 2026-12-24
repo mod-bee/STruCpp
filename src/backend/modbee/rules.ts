@@ -410,11 +410,11 @@ export class Rules {
 
   /**
    * An initial value is a constant expression (IEC 61131-3 6.6.1.2.4: literals, constants, enumerated values,
-   * operators; the IDE's constValue also takes SIZEOF, LOWER_BOUND and UPPER_BOUND): not a variable, not a call. A
+   * operators; also SIZEOF, LOWER_BOUND, UPPER_BOUND, and the address of a variable, ADR and REF): not a variable, not a call. A
    * reference's, pointer's or interface's initial value names a variable, and is not one of these.
    */
   private initialValues(): void {
-    const CALLS = new Set(["SIZEOF", "LOWER_BOUND", "UPPER_BOUND"]);
+    const CALLS = new Set(["SIZEOF", "LOWER_BOUND", "UPPER_BOUND", "ADR"]);
     const ifaces = new Set(
       (this.ast.interfaces ?? []).map((i) => i.name.toUpperCase()),
     );
@@ -445,6 +445,7 @@ export class Rules {
         case "StructInitializerExpression":
           return e.elements.every((x) => constant(x.value, own));
         case "FunctionCallExpression":
+          // (the type checker looks at what ADR() and REF() take)
           return CALLS.has(e.functionName.toUpperCase());
         case "MethodCallExpression":
           return false;

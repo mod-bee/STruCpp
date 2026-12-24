@@ -2598,6 +2598,27 @@ export class TypeChecker {
       return;
     }
     this.resolveExprType(init, scope);
+    // `ADR(THIS^)` in a block's own declaration
+    if (isOwnInstance(operand) && this.currentFb && outerKind === "pointer_to")
+      return;
+    const indices = [
+      ...operand.subscripts,
+      ...(operand.accessChain ?? []).flatMap((s) =>
+        s.kind === "subscript" ? s.indices : [],
+      ),
+    ];
+    const free = indices.find(
+      (i) => this.constantInteger(i, scope) === undefined,
+    );
+    if (free) {
+      this.addError(
+        `An index of ${op}() in an initial value is a constant`,
+        free.sourceSpan.startLine,
+        free.sourceSpan.startCol,
+        free.sourceSpan.file,
+      );
+      return;
+    }
     if (outerKind === "ref_to" && declType !== undefined) {
       // A REF_TO holds only a reference to its declared type (6.4.4.10.3).
       this.validateReferenceValue(
@@ -2869,7 +2890,11 @@ export class TypeChecker {
         // An elementary one is checked as an assignment (below); any other
         // element by element (checkInitializerValues).
         if (!targetType || decl.type.arrayDimensions !== undefined) {
-          this.checkInitializerValues(decl.type, decl.initialValue, scope);
+          this.checkInitializerValues(decl.type, decl.initialValue, scope, 0, {
+            block,
+            blocks,
+            transient,
+          });
           continue;
         }
         const valueType = this.resolveExprType(decl.initialValue, scope);
@@ -4127,9 +4152,31 @@ export class TypeChecker {
     init: Expression,
     scope: Scope | undefined,
     depth = 0,
+    where?: { block: VarBlock; blocks: VarBlock[]; transient: boolean },
   ): void {
     if (depth > 16) return;
-    if ((type.referenceKind ?? "none") !== "none") return;
+    const kind = type.referenceKind ?? "none";
+    if (kind !== "none") {
+      // the address of a variable, as a member's or an element's value
+      const of = scope ?? this.symbolTables.globalScope;
+      if (!where || this.thisAsPointer(type, init, of)) return;
+      if (
+        (kind === "pointer_to" || kind === "ref_to") &&
+        (init.kind === "RefExpression" ||
+          (init.kind === "FunctionCallExpression" &&
+            init.functionName.toUpperCase() === "ADR"))
+      )
+        this.checkAddressInitializer(
+          init,
+          kind,
+          where.block,
+          where.blocks,
+          of,
+          where.transient,
+          type,
+        );
+      return;
+    }
     if (type.arrayDimensions !== undefined) {
       if (init.kind !== "ArrayLiteralExpression") return;
       // an inline ARRAY[..] OF T is named __INLINE_ARRAY_T, its elements' type T
@@ -4138,8 +4185,13 @@ export class TypeChecker {
         name: type.elementTypeName ?? type.name,
       };
       delete element.arrayDimensions;
+      const levels = type.elementReferenceChain;
+      if (levels?.[0]) {
+        element.referenceKind = levels[0];
+        element.referenceChain = levels;
+      }
       for (const e of init.elements) {
-        this.checkInitializerValues(element, e, scope, depth + 1);
+        this.checkInitializerValues(element, e, scope, depth + 1, where);
       }
       return;
     }
@@ -4149,7 +4201,13 @@ export class TypeChecker {
     if (def?.kind === "ArrayDefinition") {
       if (init.kind !== "ArrayLiteralExpression") return;
       for (const e of init.elements) {
-        this.checkInitializerValues(def.elementType, e, scope, depth + 1);
+        this.checkInitializerValues(
+          def.elementType,
+          e,
+          scope,
+          depth + 1,
+          where,
+        );
       }
       return;
     }
@@ -4172,6 +4230,7 @@ export class TypeChecker {
             element.value,
             scope,
             depth + 1,
+            where,
           );
         }
       }

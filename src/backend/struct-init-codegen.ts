@@ -54,6 +54,14 @@ export interface StructInitEmitter {
    * initializer is applied to the member in place. Optional (false).
    */
   initializesInPlace?(stTypeName: string | undefined): boolean;
+  /** The capture of the setter's lambda: `&` where it takes the address of a member or a local (ADR, REF). */
+  capture?(initializer: StructInitializerExpression): string;
+  /** What a member declared REFERENCE TO is bound to; undefined for any other member. */
+  boundTo?(
+    value: Expression,
+    fieldName: string,
+    ownerTypeName: string | undefined,
+  ): string | undefined;
 }
 
 /**
@@ -184,6 +192,8 @@ export function generateStructInitializerSetter(
       );
       return `${inner}(${member});`;
     }
+    const bound = emitter.boundTo?.(element.value, element.name, stTypeName);
+    if (bound !== undefined) return `${member}.bind(${bound});`;
     const rhs = generateInitializerValue(
       element.value,
       `decltype(${member})`,
@@ -193,7 +203,7 @@ export function generateStructInitializerSetter(
     );
     return `${member} = ${rhs};`;
   });
-  return `[](auto& ${target}) { ${assignments.join(" ")} }`;
+  return `[${emitter.capture?.(expr) ?? ""}](auto& ${target}) { ${assignments.join(" ")} }`;
 }
 
 /**
