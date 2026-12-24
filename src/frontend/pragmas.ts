@@ -9,8 +9,7 @@
  * - a message pragma, {text 'x'}, {info 'x'}, {warning 'x'} or {error 'x'},
  *   is a message of that kind where it is written;
  * - a conditional pragma, {define}, {undefine}, {IF}, {ELSIF}, {ELSE} or
- *   {END_IF}, is refused, as it is not supported yet (skipping it would compile
- *   every branch);
+ *   {END_IF}, is worked out on the text before (conditional-pragmas.ts);
  * - any other is "passed over as a comment".
  */
 import type { IToken } from "chevrotain";
@@ -18,7 +17,6 @@ import type { CompileError } from "../types.js";
 
 const MESSAGE =
   /^\{\s*(text|info|warning|error)\s*'((?:[^'$]|\$[\s\S])*)'\s*\}$/i;
-const CONDITIONAL = /^\{\s*(define|undefine|IF|ELSIF|ELSE|END_IF)\b/i;
 
 /** The messages and errors of these pragma tokens, in source order. */
 export function pragmaMessages(
@@ -36,15 +34,6 @@ export function pragmaMessages(
         message: message[2]!,
         severity:
           kind === "error" ? "error" : kind === "warning" ? "warning" : "info",
-      });
-      continue;
-    }
-    const conditional = CONDITIONAL.exec(p.image);
-    if (conditional) {
-      out.push({
-        ...at,
-        message: `The conditional pragma {${conditional[1]!.toUpperCase()}} is not supported yet; remove it and the code it leaves out.`,
-        severity: "error",
       });
     }
   }

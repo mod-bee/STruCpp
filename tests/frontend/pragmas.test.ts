@@ -2,8 +2,7 @@
  * Pragmas (IEC 61131-3 6.2, Table 4): text in curly brackets whose syntax and
  * meaning are Implementer specific. As in CODESYS ("Using Pragmas", "Message
  * Pragmas", "Conditional Pragmas"): one the compiler does not know is passed
- * over as a comment, a message pragma is a message, and a conditional pragma
- * is refused until it is supported.
+ * over as a comment and a message pragma is a message; conditional pragmas: conditional-pragmas.test.ts.
  */
 import { describe, it, expect } from "vitest";
 import { compile } from "../../src/index.js";
@@ -49,17 +48,6 @@ describe("pragmas (IEC 61131-3 6.2, Table 4)", () => {
     const r = compileBody("{error 'not for this target'}\nx := 1;");
     expect(r.errors.map((e) => [e.message, e.line])).toEqual([
       ["not for this target", 2],
-    ]);
-  });
-
-  it("refuses a conditional pragma, which it does not support yet", () => {
-    const r = compileBody(
-      "{IF defined(abc)}\nx := 1;\n{ELSE}\nx := 2;\n{END_IF}",
-    );
-    expect(r.errors.map((e) => e.message)).toEqual([
-      "The conditional pragma {IF} is not supported yet; remove it and the code it leaves out.",
-      "The conditional pragma {ELSE} is not supported yet; remove it and the code it leaves out.",
-      "The conditional pragma {END_IF} is not supported yet; remove it and the code it leaves out.",
     ]);
   });
 

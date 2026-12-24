@@ -22,6 +22,10 @@ import { buildAST, collectGlobalConstants } from "./frontend/ast-builder.js";
 import type { IToken } from "chevrotain";
 import { attachAttributes } from "./frontend/attributes.js";
 import { pragmaMessages } from "./frontend/pragmas.js";
+import {
+  resolveConditionals,
+  type KnownNames,
+} from "./frontend/conditional-pragmas.js";
 import { transpileILSource } from "./il/il-transpiler.js";
 import { buildProjectModel } from "./project-model.js";
 import { lowerConfigurations } from "./frontend/lower-configurations.js";
@@ -700,6 +704,18 @@ function warnUnreadablePragmas(
   }
 }
 
+/** What the linked libraries and the standard one declare, for `{IF defined (pou: ..)}` and `(type: ..)`. */
+function libraryNames(libraries: readonly StlibArchive[]): KnownNames {
+  const pous = new Set<string>(),
+    types = new Set<string>();
+  for (const { manifest } of libraries) {
+    for (const p of [...manifest.functions, ...manifest.functionBlocks])
+      pous.add(p.name.toUpperCase());
+    for (const t of manifest.types) types.add(t.name.toUpperCase());
+  }
+  return { pous, types };
+}
+
 interface PipelineResult {
   ast: CompilationUnit | undefined;
   projectModel: import("./project-model.js").ProjectModel | undefined;
@@ -736,6 +752,33 @@ function runPipeline(
   let symbolTables: SymbolTables | undefined;
   let instancePaths: InstancePathEntry[] | undefined;
   const allArchives: StlibArchive[] = [];
+
+  // The conditional pragmas, before anything reads the text
+  const additional = mergedOptions.additionalSources ?? [];
+  const conditional = resolveConditionals(
+    [source, ...additional.map((a) => a.source)],
+    mergedOptions.defines ?? {},
+    () => libraryNames(mergedOptions.libraries ?? []),
+  );
+  source = conditional.sources[0]!;
+  mergedOptions.additionalSources = additional.map((a, i) => ({
+    ...a,
+    source: conditional.sources[i + 1]!,
+  }));
+  for (const { source: i, ...e } of conditional.errors) {
+    const file = i > 0 ? additional[i - 1]!.fileName : mergedOptions.fileName;
+    errors.push(file === undefined ? e : { ...e, file });
+  }
+  if (errors.length > 0 && !continueOnError)
+    return {
+      ast,
+      projectModel,
+      symbolTables,
+      errors,
+      warnings,
+      allArchives,
+      mergedOptions,
+    };
 
   // Phase 0: IL→ST transpilation (if source contains IL bodies)
   let effectiveSource = source;
@@ -1811,12 +1854,22 @@ export function analyze(
  */
 export function parse(
   source: string,
-  options: { recover?: boolean; iecIdentifiers?: boolean } = {},
+  options: {
+    recover?: boolean;
+    iecIdentifiers?: boolean;
+    defines?: Record<string, string>;
+  } = {},
 ): {
   ast?: CompilationUnit;
   errors: CompileError[];
 } {
   const errors: CompileError[] = [];
+
+  const conditional = resolveConditionals([source], options.defines ?? {}, () =>
+    libraryNames([]),
+  );
+  source = conditional.sources[0]!;
+  errors.push(...conditional.errors.map(({ source: _, ...e }) => e));
 
   // Parse ST source to CST
   const parseResult = parseSource(source, {

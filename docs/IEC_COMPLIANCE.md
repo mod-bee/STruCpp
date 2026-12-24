@@ -262,6 +262,7 @@ edges on `CU` and `CD` leave `CV` unchanged. CODESYS does not document that case
 |---------|--------|-------|
 | Nested comments `(* (* *) *)` | Supported | Arbitrary nesting depth |
 | Pragmas `{...}` | Supported | Including `{external}` for inline C++ |
+| Conditional pragmas (CODESYS) | Supported | `{define x}`, `{define x 'value'}`, `{undefine x}` (to the end of the POU, or of the file outside one), `{IF cond}`, `{ELSIF cond}`, `{ELSE}`, `{END_IF}`, worked out before the text is read: what is left out need not be valid ST. Conditions: `defined(x)`, `hasvalue(x, 'value')`; in the implementation part also `defined (variable: v)`, `(type: t)`, `(pou: p)`, `(pou: fb.method)`, `hasattribute (pou: p, 'a')`, `hasattribute (variable: v, 'a')`, `hastype (variable: v, INT)`, `hasconstantvalue (c, 10, >)`; `NOT`, `AND`, `OR`, parentheses. `defined(IsLittleEndian)` and `defined(IsFPUSupported)` hold; what holds in the whole project is `CompileOptions.defines`. Taken in declarations and around POUs too, as TwinCAT does, with `defined(x)` and `hasvalue()` only. Not: `defined (task: ..)`, `(resource: ..)` (CODESYS has them not either), `hasconstanttype` |
 | Attribute pragmas (CODESYS) | Supported | `{attribute 'name'}` / `{attribute 'name' := 'value'}` before a POU, method, property, TYPE, variable section or declaration. `qualified_only` on an enumeration: its values are written `E.value` only (a bare one is refused, in bodies and initial values) and are no bare names, so two such enumerations may share value names. `strict` on an enumeration: no arithmetic (no FOR counter), no constant or variable of another type assigned; for a data type with named values, whose values otherwise compute as the base type (an IEC enumeration is already strict). `hide`, `conditionalshow`: the variable (or every member of a block so decorated) is left out of the debug table and map, unless it is retained (retention wins). Every other attribute is accepted and ignored, as CODESYS does. Not yet: `qualified_only` on a VAR_GLOBAL list (a top-level list has no name to qualify with) and on a library's enumerations (the manifest does not carry attributes) |
 | Inline C++ | Supported | Via `{external ...}` pragma blocks |
 | Inline function calls | Supported | Via `{call ...}` pragma |
@@ -326,4 +327,3 @@ declared in the compilation's CONFIGURATIONs, and the globals, without VAR_ACCES
 | ACTION blocks | Named action blocks |
 | TRY/CATCH/FINALLY | Exception handling |
 | Generics | Parameterized types |
-| Conditional compilation | Preprocessor-style conditionals |

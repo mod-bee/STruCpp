@@ -53,7 +53,7 @@ function createMatchResult(
  * @param startOffset - The current position in the text
  * @returns A RegExpExecArray-compatible result or null if no match
  */
-function matchExternalPragma(
+export function matchExternalPragma(
   text: string,
   startOffset: number,
 ): RegExpExecArray | null {
@@ -207,7 +207,7 @@ export const AttributePragma = createToken({
  * span lines and hold quoted braces, not a brace of its own. What a pragma
  * means is read from the lexer result's `groups.pragmas` (see pragmas.ts).
  */
-function matchPragma(
+export function matchPragma(
   text: string,
   startOffset: number,
 ): RegExpExecArray | null {

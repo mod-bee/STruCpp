@@ -86,6 +86,12 @@ export interface CompileOptions {
   codesys?: boolean;
 
   /**
+   * Compiler defines: names, with their values or "", that hold in every source for `{IF defined(name)}` and
+   * `{IF hasvalue(name, 'value')}` (CODESYS: the application's properties, "Compiler definitions").
+   */
+  defines?: Record<string, string>;
+
+  /**
    * IEC 61131-3 6.6.1.4.2: a formal call (every argument named, or none) may leave inputs out; each gets its initial
    * value or its type's default. Without it every input without an initial value must be given (the C++ output needs
    * that).
