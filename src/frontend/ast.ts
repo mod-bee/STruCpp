@@ -418,6 +418,8 @@ export interface VarDeclaration extends ASTNode {
   declaredNames?: string[];
   type: TypeReference;
   initialValue?: Expression;
+  /** The initial value is written `REF= v` (CODESYS "Data Type: REFERENCE"): only of a REFERENCE TO. */
+  refInitialized?: true;
   /**
    * The element type's initial value of an `ARRAY [*]`, whose size is not
    * known here, so it has no initialValue of its own: a function's VAR_OUTPUT
@@ -1168,6 +1170,8 @@ export interface VariableExpression extends TypedNode {
    */
   bitMember?: true;
   isDereference: boolean;
+  /** THIS written without `^`: CODESYS's pointer to the own instance, where a POINTER TO is wanted. */
+  bareThis?: true;
   /** Ordered access chain preserving interleaving of fields, subscripts, deref */
   accessChain?: AccessStep[];
   /** Written as a typed enumeration value (`E_State#Idle`). */

@@ -55,6 +55,7 @@ import type {
 } from "./frontend/ast.js";
 import { mergeCompilationUnits } from "./merge.js";
 import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
+import { lowerReferenceAliases } from "./frontend/lower-reference-aliases.js";
 import { lowerDirectAddresses } from "./frontend/lower-direct-addresses.js";
 import { lowerProgramGlobals } from "./frontend/lower-program-globals.js";
 import { lowerNamespaces } from "./frontend/lower-namespaces.js";
@@ -990,6 +991,7 @@ function runPipeline(
       ),
       ...checkArrayBounds(ast),
     ];
+    lowerReferenceAliases(ast);
     errors.push(...loweringErrors);
     if (!continueOnError && loweringErrors.length > 0) {
       return {

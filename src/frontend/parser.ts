@@ -796,10 +796,20 @@ export class STParser extends CstParser {
       ]);
     });
     this.CONSUME(tokens.Colon);
-    // Optional POINTER TO prefix (for POINTER TO ARRAY[...] OF REAL etc.)
-    this.OPTION5(() => {
-      this.CONSUME(tokens.POINTER);
-      this.CONSUME2(tokens.TO);
+    // The prefixes of an array: `POINTER TO ARRAY[...] OF REAL`,
+    // `REFERENCE TO ARRAY[...]`; those of a name are its dataType's.
+    this.MANY({
+      GATE: () => this.isReferenceToArrayAhead(),
+      DEF: () =>
+        this.OR4([
+          {
+            ALT: () => {
+              this.CONSUME(tokens.POINTER);
+              this.CONSUME2(tokens.TO);
+            },
+          },
+          { ALT: () => this.CONSUME(tokens.REFERENCE_TO) },
+        ]),
     });
     this.OR([
       {
@@ -855,11 +865,38 @@ export class STParser extends CstParser {
       ]);
     });
     this.OPTION2(() => {
-      this.CONSUME(tokens.Assign);
-      this.SUBRULE(this.initializerExpression);
+      this.OR5([
+        {
+          ALT: () => {
+            this.CONSUME(tokens.Assign);
+            this.SUBRULE(this.initializerExpression);
+          },
+        },
+        {
+          // CODESYS "Data Type: REFERENCE": `r : REFERENCE TO INT REF= v;`
+          ALT: () => {
+            this.CONSUME(tokens.RefAssign);
+            this.SUBRULE(this.expression, { LABEL: "refSource" });
+          },
+        },
+      ]);
     });
     this.CONSUME(tokens.Semicolon);
   });
+
+  /** `POINTER TO` / `REFERENCE TO`, any number of them, then ARRAY. */
+  private isReferenceToArrayAhead(): boolean {
+    let i = 1;
+    for (;;) {
+      if (this.LA(i).tokenType === tokens.REFERENCE_TO) i++;
+      else if (
+        this.LA(i).tokenType === tokens.POINTER &&
+        this.LA(i + 1).tokenType === tokens.TO
+      )
+        i += 2;
+      else return i > 1 && this.LA(i).tokenType === tokens.ARRAY;
+    }
+  }
 
   /**
    * Initializer expression: a single value, or a comma-separated list for the
@@ -1013,16 +1050,22 @@ export class STParser extends CstParser {
         { ALT: () => this.SUBRULE(this.structType) },
         { ALT: () => this.SUBRULE(this.simpleEnumType) },
         {
-          // POINTER TO ARRAY[...] OF T (must come before bare arrayType)
+          // POINTER TO / REFERENCE TO ARRAY[...] OF T (must come before bare arrayType)
           ALT: () => {
-            this.CONSUME(tokens.POINTER);
-            this.CONSUME(tokens.TO);
+            this.AT_LEAST_ONE(() =>
+              this.OR2([
+                {
+                  ALT: () => {
+                    this.CONSUME(tokens.POINTER);
+                    this.CONSUME(tokens.TO);
+                  },
+                },
+                { ALT: () => this.CONSUME(tokens.REFERENCE_TO) },
+              ]),
+            );
             this.SUBRULE2(this.arrayType);
           },
-          GATE: () =>
-            this.LA(1).tokenType === tokens.POINTER &&
-            this.LA(2).tokenType === tokens.TO &&
-            this.LA(3).tokenType === tokens.ARRAY,
+          GATE: () => this.isReferenceToArrayAhead(),
         },
         {
           ALT: () => this.SUBRULE(this.arrayType),
@@ -2129,12 +2172,13 @@ export class STParser extends CstParser {
   });
 
   /**
-   * REF= assignment statement (bind REFERENCE_TO to a variable)
+   * REF= assignment statement (bind REFERENCE_TO to a variable, THIS^ or what a
+   * call returns a reference to; the type checker refuses any other value)
    */
   public refAssignStatement = this.RULE("refAssignStatement", () => {
     this.SUBRULE(this.variable);
     this.CONSUME(tokens.RefAssign);
-    this.SUBRULE2(this.variable);
+    this.SUBRULE(this.expression);
     this.CONSUME(tokens.Semicolon);
   });
 
@@ -2322,6 +2366,7 @@ export class STParser extends CstParser {
    */
   public functionCallStatement = this.RULE("functionCallStatement", () => {
     this.SUBRULE(this.functionCall);
+    this.MANY(() => this.SUBRULE(this.chainedMethodCall)); // F(x).M(args)
     this.CONSUME(tokens.Semicolon);
   });
 
@@ -2522,6 +2567,12 @@ export class STParser extends CstParser {
         {
           ALT: () => {
             this.SUBRULE(this.functionCall);
+            this.MANY({
+              GATE: () =>
+                this.LA(1).tokenType === tokens.Dot &&
+                this.LA(3).tokenType === tokens.LParen,
+              DEF: () => this.SUBRULE(this.chainedMethodCall),
+            });
             this.OPTION2(() => this.SUBRULE2(this.resultPath));
           },
         },

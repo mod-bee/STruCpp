@@ -176,6 +176,8 @@ export function isILBody(bodyText: string): boolean {
     const colEqIdx = line.indexOf(":=");
     const parenIdx = line.indexOf("(");
     if (colEqIdx >= 0 && (parenIdx < 0 || colEqIdx < parenIdx)) return false;
+    // `r REF= x`, though `R` is an operator too
+    if (/^[\w.[\]^]+\s+REF=/i.test(line)) return false;
 
     // ST statements end with semicolons; IL does not. Catch ST function
     // calls like `func();` or `r();` here, before the IL operator pattern

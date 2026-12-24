@@ -13670,6 +13670,19 @@ export class CodeGenerator {
   ): string {
     const enumerator = this.enumeratorOfType(value, stTypeName);
     if (enumerator !== undefined) return enumerator;
+    // a REFERENCE TO starts at a variable (`REF= x`, `:= x`, `:= ADR(x)`) or at what a call returns
+    if (cppType.startsWith("IEC_REFERENCE_TO<")) {
+      const of =
+        value.kind === "FunctionCallExpression" &&
+        value.functionName.toUpperCase() === "ADR" &&
+        value.arguments[0]
+          ? value.arguments[0].value
+          : value.kind === "RefExpression"
+            ? value.operand
+            : value;
+      if (of.kind === "VariableExpression")
+        return `${cppType}(${this.referenceBindTarget(of)})`;
+    }
     // `c : CHAR := 'A'`: the literal is the character
     const charType = stTypeName?.toUpperCase();
     if (

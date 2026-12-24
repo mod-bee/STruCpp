@@ -1430,32 +1430,22 @@ class Writer {
         dims: Number(vla[1]),
         of: this.named(vla[2]!.toUpperCase(), r.elementMaxLength),
       };
-    if (r.referenceKind === "ref_to")
+    // each reference level, the outermost first. CODESYS's POINTER TO: a native pointer, as REF_TO, that also converts to
+    // and from an address (ADR) and counts bytes in + and -
+    const [first, ...inner] =
+      r.referenceChain ??
+      (r.referenceKind && r.referenceKind !== "none" ? [r.referenceKind] : []);
+    if (first)
       return {
         k: "ref",
-        to: this.resolve({ ...r, referenceKind: "none" } as TypeReference),
+        to: this.resolve({
+          ...r,
+          referenceKind: inner[0] ?? "none",
+          referenceChain: inner.length > 1 ? inner : undefined,
+        } as TypeReference),
+        ...(first === "reference_to" ? { auto: true } : {}),
+        ...(first === "pointer_to" ? { ptr: true } : {}),
       };
-    if (r.referenceKind === "reference_to")
-      return {
-        k: "ref",
-        to: this.resolve({ ...r, referenceKind: "none" } as TypeReference),
-        auto: true,
-      };
-    // CODESYS's POINTER TO: a native pointer, as REF_TO, that also converts to and from an address (ADR) and counts bytes
-    // in + and -
-    if (
-      r.referenceKind === "pointer_to" &&
-      !(r.referenceChain && r.referenceChain.length > 1)
-    )
-      return {
-        k: "ref",
-        to: this.resolve({ ...r, referenceKind: "none" } as TypeReference),
-        ptr: true,
-      };
-    if (r.referenceKind && r.referenceKind !== "none")
-      throw new Unsupported(
-        `references (${r.referenceChain?.join(" ") ?? r.referenceKind}) are not written yet`,
-      );
     if (r.arrayDimensions?.length) {
       const of = this.resolve({
         ...r,
@@ -4911,7 +4901,26 @@ class Writer {
       this.c.push(`${ind}${this.strInto(this.strLv(p).cpp, t.n, t.wide, e)};`);
       return;
     }
+    // `r : REFERENCE TO T REF= x`, `:= x`: what it refers to, not a value
+    if (
+      t.k === "ref" &&
+      t.auto &&
+      p.k === "lv" &&
+      !this.isAddress(e) &&
+      e.kind !== "LiteralExpression"
+    ) {
+      this.c.push(`${ind}${p.cpp} = ${this.refAddr(e)};`);
+      return;
+    }
     this.c.push(`${ind}${this.store(p, this.expr(e, t))};`);
+  }
+  /** ADR(..), REF(..). */
+  private isAddress(e: Expression): boolean {
+    return (
+      e.kind === "RefExpression" ||
+      (e.kind === "FunctionCallExpression" &&
+        e.functionName.toUpperCase() === "ADR")
+    );
   }
 
   private arrayInit(ind: string, p: Place, e: ArrayLiteralExpression): void {

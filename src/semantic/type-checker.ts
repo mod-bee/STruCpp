@@ -920,7 +920,12 @@ export class TypeChecker {
     receiver?: string,
   ): void {
     if (!inputs || !this.ast) return;
-    const formals: Array<{ name: string; type: string; isArray: boolean }> = [];
+    const formals: Array<{
+      name: string;
+      type: string;
+      isArray: boolean;
+      declared: TypeReference;
+    }> = [];
     for (const block of inputs) {
       if (block.blockType !== "VAR_INPUT") continue;
       for (const decl of block.declarations) {
@@ -929,6 +934,7 @@ export class TypeChecker {
             name: name.toUpperCase(),
             type: decl.type.name,
             isArray: decl.type.arrayDimensions !== undefined,
+            declared: decl.type,
           });
         }
       }
@@ -940,7 +946,9 @@ export class TypeChecker {
         arg.name !== undefined
           ? formals.find((f) => f.name === arg.name!.toUpperCase())
           : formals[position++];
-      if (!formal || formal.isArray) continue;
+      if (!formal) continue;
+      this.thisAsPointer(formal.declared, arg.value, scope);
+      if (formal.isArray) continue;
       const iface = findInterface(this.ast, formal.type);
       if (!iface) continue;
       this.validateInterfaceAssignment(
@@ -1687,6 +1695,19 @@ export class TypeChecker {
     expr: BinaryExpression,
     scope: Scope,
   ): IECType | undefined {
+    // `p = THIS`
+    if (expr.operator === "=" || expr.operator === "<>") {
+      this.thisAsPointer(
+        this.accessedTypeOf(expr.left, scope),
+        expr.right,
+        scope,
+      );
+      this.thisAsPointer(
+        this.accessedTypeOf(expr.right, scope),
+        expr.left,
+        scope,
+      );
+    }
     const resolvedLeft = this.resolveExprType(expr.left, scope);
     const resolvedRight = this.resolveExprType(expr.right, scope);
     const enumMisuse = this.validateEnumOperands(
@@ -2480,6 +2501,15 @@ export class TypeChecker {
     }
 
     if (!objTypeName) return undefined;
+    if (ELEMENTARY_TYPES[objTypeName.toUpperCase()]) {
+      this.addError(
+        `'${expr.methodName}': ${objTypeName.toUpperCase()} is not a block or an interface, so it has no methods`,
+        expr.sourceSpan.startLine,
+        expr.sourceSpan.startCol,
+        expr.sourceSpan.file,
+      );
+      return undefined;
+    }
 
     // The method may be declared on the object's own type or inherited from
     // anything it EXTENDS, so this walks the chain rather than one level.
@@ -2782,6 +2812,16 @@ export class TypeChecker {
         if (decl.initArguments) this.checkInitArguments(decl, scope);
         if (!decl.initialValue) continue;
         const outerKind = decl.type.referenceKind;
+        if (decl.refInitialized && outerKind !== "reference_to") {
+          this.addError(
+            `REF= gives a REFERENCE TO what it refers to; '${(decl.declaredNames ?? decl.names)[0]}' is not one, so its initial value is written with :=`,
+            decl.initialValue.sourceSpan.startLine,
+            decl.initialValue.sourceSpan.startCol,
+            decl.initialValue.sourceSpan.file,
+          );
+          continue;
+        }
+        if (this.thisAsPointer(decl.type, decl.initialValue, scope)) continue;
 
         if (
           (outerKind === "ref_to" || outerKind === "pointer_to") &&
@@ -2800,7 +2840,7 @@ export class TypeChecker {
         }
         if (
           outerKind === "reference_to" &&
-          this.accessedTypeOf(decl.initialValue, scope)
+          (decl.refInitialized || this.accessedTypeOf(decl.initialValue, scope))
         ) {
           this.resolveExprType(decl.initialValue, scope);
           this.checkBinding(decl.type, decl.initialValue, scope);
@@ -3127,7 +3167,33 @@ export class TypeChecker {
     source: Expression,
     scope: Scope,
   ): void {
-    let of = this.accessedTypeOf(source, scope);
+    let of = isOwnInstance(source)
+      ? this.ownInstance()
+      : this.accessedTypeOf(source, scope);
+    const fail = (message: string): void =>
+      this.addError(
+        message,
+        source.sourceSpan.startLine,
+        source.sourceSpan.startCol,
+        source.sourceSpan.file,
+      );
+    if (
+      source.kind === "FunctionCallExpression" ||
+      source.kind === "MethodCallExpression"
+    ) {
+      const result = this.callResult(source, scope);
+      if (!result) return;
+      if (referenceLevels(result)[0] !== "reference_to") {
+        fail(
+          `A reference refers to a variable, or to what a call that returns a REFERENCE TO gives; this call returns ${this.typeText(result)}`,
+        );
+        return;
+      }
+      of = result;
+    } else if (source.kind !== "VariableExpression") {
+      fail("A reference refers to a variable; this is a value");
+      return;
+    }
     if (!of) return;
     if (referenceLevels(of)[0] === "reference_to") of = dereferenced(of);
     const to = dereferenced(target);
@@ -3138,6 +3204,122 @@ export class TypeChecker {
       source.sourceSpan.startCol,
       source.sourceSpan.file,
     );
+  }
+
+  /** The own block's type, as THIS^ has it. */
+  private ownInstance(): TypeReference | undefined {
+    const fb = this.currentFb;
+    return (
+      fb && {
+        kind: "TypeReference",
+        sourceSpan: fb.sourceSpan,
+        name: fb.name,
+        isReference: false,
+        referenceKind: "none",
+      }
+    );
+  }
+
+  /** The declared type a call returns: a function's, a method's, or a standard function's by its value. */
+  private callResult(
+    call: FunctionCallExpression | MethodCallExpression,
+    scope: Scope,
+  ): AccessType | undefined {
+    let declared: AccessType | undefined;
+    if (call.kind === "MethodCallExpression") {
+      const of = call.object.resolvedType;
+      declared =
+        of?.typeKind === "elementary"
+          ? this.findMethodInChain((of as ElementaryType).name, call.methodName)
+              ?.returnType
+          : undefined;
+    } else {
+      const name = call.functionName,
+        dot = name.lastIndexOf(".");
+      if (dot > 0) {
+        const root = name.slice(0, dot),
+          sym = scope.lookup(root);
+        const owner =
+          root.toUpperCase() === "THIS"
+            ? this.currentFb?.name
+            : root.toUpperCase() === "SUPER"
+              ? this.currentFb?.extends
+              : sym?.kind === "variable"
+                ? sym.declaration?.type?.name
+                : undefined;
+        declared = this.findMethodInChain(
+          owner,
+          name.slice(dot + 1),
+        )?.returnType;
+      } else
+        declared =
+          this.findUserFunction(name)?.returnType ??
+          this.symbolTables.lookupFunction(name)?.declaration?.returnType;
+    }
+    if (declared) return declared;
+    const value = call.resolvedType;
+    return value?.typeKind === "elementary" &&
+      ELEMENTARY_TYPES[(value as ElementaryType).name.toUpperCase()]
+      ? { name: (value as ElementaryType).name, referenceKind: "none" }
+      : undefined;
+  }
+
+  /**
+   * THIS where a POINTER TO is wanted is the address of the own instance
+   * (CODESYS "THIS": a pointer to the function block instance): `p := THIS`
+   * becomes `p := ADR(THIS^)`. Whether `value` was such a THIS.
+   */
+  private thisAsPointer(
+    target: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    if (
+      value.kind !== "VariableExpression" ||
+      !value.bareThis ||
+      !this.currentFb ||
+      !this.ast ||
+      !target ||
+      referenceLevels(target)[0] !== "pointer_to"
+    )
+      return false;
+    const to = dereferenced(target);
+    const wanted = to.name.toUpperCase();
+    const single =
+      referenceLevels(to)[0] === undefined && to.arrayDimensions === undefined;
+    let of: FunctionBlockDeclaration | undefined = this.currentFb;
+    for (let depth = 0; of && depth < 32; depth++) {
+      if (single && of.name.toUpperCase() === wanted) break;
+      of = of.extends ? findFunctionBlock(this.ast, of.extends) : undefined;
+    }
+    if (!of) {
+      this.addError(
+        `THIS is a POINTER TO ${this.currentFb.name.toUpperCase()}, not ${this.typeText(target)}`,
+        value.sourceSpan.startLine,
+        value.sourceSpan.startCol,
+        value.sourceSpan.file,
+      );
+      return true;
+    }
+    const own: VariableExpression = { ...value };
+    delete own.bareThis;
+    const call = value as unknown as Record<string, unknown>;
+    for (const key of Object.keys(call)) delete call[key];
+    Object.assign(call, {
+      kind: "FunctionCallExpression",
+      sourceSpan: own.sourceSpan,
+      functionName: "ADR",
+      arguments: [
+        {
+          kind: "Argument",
+          value: own,
+          isOutput: false,
+          sourceSpan: own.sourceSpan,
+        },
+      ],
+    });
+    this.resolveExprType(value, scope);
+    return true;
   }
 
   /** The declared type of a variable, of a function's result, or of the result being assigned; a REFERENCE TO is what it refers to. */
@@ -3552,6 +3734,12 @@ export class TypeChecker {
     switch (stmt.kind) {
       case "AssignmentStatement": {
         const targetType = this.resolveExprType(stmt.target, scope);
+        this.thisAsPointer(
+          this.accessedTypeOf(stmt.target, scope) ??
+            this.resultTypeRef(stmt.target, scope),
+          stmt.value,
+          scope,
+        );
         const valueType = this.resolveExprType(stmt.value, scope);
         // A POINTER TO variable holds an address, ADR's, whatever its target
         // type (CODESYS "Operator: ADR", "Data Type: POINTER TO"; IEC
@@ -3604,10 +3792,12 @@ export class TypeChecker {
               ? (sym.declaration as VarDeclaration | undefined)?.type
               : undefined;
           const declared =
-            base === undefined || !this.hasMemberAccess(stmt.target)
-              ? base
-              : (resolveAccessType(base, stmt.target, this.accessLookup) ??
-                base);
+            base === undefined
+              ? this.resultTypeRef(stmt.target, scope)
+              : !this.hasMemberAccess(stmt.target)
+                ? base
+                : (resolveAccessType(base, stmt.target, this.accessLookup) ??
+                  base);
           if (declared) {
             const refKind = declared.referenceKind;
             if (refKind !== "ref_to" && refKind !== "reference_to") {
@@ -5036,4 +5226,15 @@ export class TypeChecker {
       ...(file ? { file } : {}),
     });
   }
+}
+
+/** THIS or THIS^ alone. */
+function isOwnInstance(e: Expression): boolean {
+  return (
+    e.kind === "VariableExpression" &&
+    e.name.toUpperCase() === "THIS" &&
+    e.fieldAccess.length === 0 &&
+    e.subscripts.length === 0 &&
+    !e.accessChain?.length
+  );
 }

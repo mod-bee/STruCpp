@@ -1532,16 +1532,12 @@ export class ASTBuilder {
     // Check for array type (may include POINTER TO prefix from singleTypeDeclaration)
     const arrayNode = getFirstNode(children.arrayType);
     if (arrayNode) {
-      // If POINTER TO prefix present, represent as TypeReference with arrayDimensions
-      const pointerToken = getFirstToken(children.POINTER);
-      if (pointerToken) {
-        const pointerType = this.buildPointerToArrayTypeReference(arrayNode);
-        pointerType.sourceSpan = spanStartingAt(
-          pointerToken,
-          pointerType.sourceSpan,
+      // After POINTER TO / REFERENCE TO: a TypeReference with arrayDimensions
+      if (children.POINTER ?? children.REFERENCE_TO)
+        return this.withReferencePrefixes(
+          this.buildPointerToArrayTypeReference(arrayNode),
+          children,
         );
-        return pointerType;
-      }
       return this.buildArrayDefinition(arrayNode);
     }
 
@@ -1676,8 +1672,8 @@ export class ASTBuilder {
   }
 
   /**
-   * Build a TypeReference for POINTER TO ARRAY[...] OF T in TYPE declarations.
-   * Represents the pointer-to-array as a TypeReference with arrayDimensions,
+   * Build a TypeReference for the array of POINTER TO / REFERENCE TO ARRAY[...]
+   * OF T in TYPE declarations: a TypeReference with arrayDimensions,
    * matching the representation used by varDeclaration for inline array types.
    */
   buildPointerToArrayTypeReference(arrayNode: CstNode): TypeReference {
@@ -1718,8 +1714,8 @@ export class ASTBuilder {
       kind: "TypeReference",
       sourceSpan: nodeToSourceSpan(arrayNode),
       name: elementTypeName,
-      isReference: true,
-      referenceKind: "pointer_to",
+      isReference: false,
+      referenceKind: "none",
     };
     if (arrayDimensions.length < dimNodes.length) {
       // A bound without a constant value: reported by checkArrayBounds.
@@ -2255,9 +2251,6 @@ export class ASTBuilder {
       children.identifierOrKeyword,
     );
 
-    // Check for POINTER TO prefix at varDeclaration level (handles POINTER TO ARRAY[...] OF T)
-    const hasPointerTo = !!children.POINTER;
-
     // Check for inline array type first (ARRAY[...] OF type)
     const arrayTypeNode = getFirstNode(children.arrayType);
     const inlineEnumNode = getFirstNode(children.inlineEnumType);
@@ -2292,25 +2285,15 @@ export class ASTBuilder {
       }
     }
 
-    // This POINTER TO is the outermost level, wrapping any the type rule read.
-    // The span starts at POINTER so it covers the type as written.
-    const pointerToken = getFirstToken(children.POINTER);
-    if (hasPointerTo && pointerToken) {
-      if (type.referenceKind !== "none") {
-        type.referenceChain = [
-          "pointer_to",
-          ...(type.referenceChain ?? [type.referenceKind]),
-        ];
-      }
-      type.referenceKind = "pointer_to";
-      type.isReference = true;
-      type.sourceSpan = spanStartingAt(pointerToken, type.sourceSpan);
-    }
+    if (arrayTypeNode) this.withReferencePrefixes(type, children);
 
     // Get initial value if present (from initializerExpression rule)
-    const initialValue = this.buildInitializerExpression(
-      getFirstNode(children.initializerExpression),
-    );
+    const refSource = getFirstNode(children.refSource);
+    const initialValue = refSource
+      ? this.buildExpression(refSource)
+      : this.buildInitializerExpression(
+          getFirstNode(children.initializerExpression),
+        );
 
     // Get address if present (AT %IX0.0, or AT Motor_Start for an editor alias)
     let address: string | undefined;
@@ -2393,6 +2376,7 @@ export class ASTBuilder {
       declaredNames,
       type,
       ...(initialValue !== undefined ? { initialValue } : {}),
+      ...(refSource ? { refInitialized: true as const } : {}),
       ...(initArguments !== undefined ? { initArguments } : {}),
       ...(address !== undefined ? { address } : {}),
 
@@ -2404,6 +2388,28 @@ export class ASTBuilder {
         ? { edge, edgeSpan: tokenToSourceSpan(edgeToken) }
         : {}),
     };
+  }
+
+  /** An array's type after `POINTER TO` / `REFERENCE TO`, outermost first; its span starts at the first. */
+  private withReferencePrefixes(
+    type: TypeReference,
+    children: CstChildren,
+  ): TypeReference {
+    const prefixes = [
+      ...getAllTokens(children.POINTER).map(
+        (t) => [t, "pointer_to"] as [IToken, ReferenceKind],
+      ),
+      ...getAllTokens(children.REFERENCE_TO).map(
+        (t) => [t, "reference_to"] as [IToken, ReferenceKind],
+      ),
+    ].sort((a, b) => a[0].startOffset - b[0].startOffset);
+    const first = prefixes[0];
+    if (!first) return type;
+    if (prefixes.length > 1) type.referenceChain = prefixes.map((p) => p[1]);
+    type.referenceKind = first[1];
+    type.isReference = true;
+    type.sourceSpan = spanStartingAt(first[0], type.sourceSpan);
+    return type;
   }
 
   /**
@@ -2731,20 +2737,17 @@ export class ASTBuilder {
    */
   buildRefAssignStatement(node: CstNode): RefAssignStatement {
     const children = node.children as CstChildren;
-    const variableNodes = getAllNodes(children.variable);
-
-    const target = variableNodes[0]
-      ? this.buildVariableExpression(variableNodes[0])
-      : this.createDummyVariable(node);
-    const source = variableNodes[1]
-      ? this.buildVariableExpression(variableNodes[1])
-      : this.createDummyVariable(node);
-
+    const targetNode = getFirstNode(children.variable);
+    const sourceNode = getFirstNode(children.expression);
     return {
       kind: "RefAssignStatement",
       sourceSpan: nodeToSourceSpan(node),
-      target,
-      source,
+      target: targetNode
+        ? this.buildVariableExpression(targetNode)
+        : this.createDummyVariable(node),
+      source:
+        (sourceNode ? this.buildExpression(sourceNode) : undefined) ??
+        this.createDummyVariable(node),
     };
   }
 
@@ -3527,7 +3530,12 @@ export class ASTBuilder {
     // Check for function call (before variable - both start with Identifier, parser disambiguates)
     if (children.functionCall) {
       return this.withResultPath(
-        this.buildFunctionCallExpression(getFirstNode(children.functionCall)!),
+        this.withChainedCalls(
+          this.buildFunctionCallExpression(
+            getFirstNode(children.functionCall)!,
+          ),
+          node,
+        ),
         children,
       );
     }
@@ -4281,6 +4289,7 @@ export class ASTBuilder {
         subscripts: [],
         fieldAccess: [],
         isDereference: true,
+        ...(children.Caret ? {} : { bareThis: true as const }),
       };
     }
 
@@ -4397,15 +4406,19 @@ export class ASTBuilder {
   buildMethodCallExpression(
     node: CstNode,
   ): FunctionCallExpression | MethodCallExpression {
-    const children = node.children as CstChildren;
-    let result = this.buildMethodCallBase(node);
+    return this.withChainedCalls(this.buildMethodCallBase(node), node);
+  }
 
-    // Build chained method calls as nested MethodCallExpression nodes
-    const chainedCalls = getAllNodes(children.chainedMethodCall);
-    for (const chainNode of chainedCalls) {
+  /** `.M(a).N(b)` after a call: nested MethodCallExpression nodes. */
+  private withChainedCalls(
+    first: FunctionCallExpression | MethodCallExpression,
+    node: CstNode,
+  ): FunctionCallExpression | MethodCallExpression {
+    let result = first;
+    for (const chainNode of getAllNodes(
+      (node.children as CstChildren).chainedMethodCall,
+    ))
       result = this.buildChainedCall(chainNode, result, node);
-    }
-
     return result;
   }
 
@@ -4561,7 +4574,7 @@ export class ASTBuilder {
     const children = node.children as CstChildren;
     const callNode = getFirstNode(children.functionCall);
     const call = callNode
-      ? this.buildFunctionCallExpression(callNode)
+      ? this.withChainedCalls(this.buildFunctionCallExpression(callNode), node)
       : {
           kind: "FunctionCallExpression" as const,
           sourceSpan: nodeToSourceSpan(node),
@@ -4660,19 +4673,10 @@ export class ASTBuilder {
    * Maps to FunctionCallStatement with functionName = "instance.method"
    */
   buildMethodCallStatement(node: CstNode): FunctionCallStatement {
-    const children = node.children as CstChildren;
-    let callExpr = this.buildMethodCallBase(node);
-
-    // Build chained method calls as nested MethodCallExpression nodes
-    const chainedCalls = getAllNodes(children.chainedMethodCall);
-    for (const chainNode of chainedCalls) {
-      callExpr = this.buildChainedCall(chainNode, callExpr, node);
-    }
-
     return {
       kind: "FunctionCallStatement",
       sourceSpan: nodeToSourceSpan(node),
-      call: callExpr,
+      call: this.withChainedCalls(this.buildMethodCallBase(node), node),
     };
   }
 
