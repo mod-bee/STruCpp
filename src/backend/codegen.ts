@@ -7975,12 +7975,11 @@ export class CodeGenerator {
         for (let i = 0; i < expr.fieldAccess.length; i++) {
           const field = expr.fieldAccess[i]!;
           const isLast = i === expr.fieldAccess.length - 1;
-          if (isLast) {
-            const propName = this.resolvePropertyName(currentType, field);
-            if (propName) {
-              result += `get_${propName}()`;
-              return result;
-            }
+          const prop = this.propertyRead(currentType, field);
+          if (prop) {
+            result += `${i > 0 ? this.memberSeparator(currentType) : ""}${prop.code}`;
+            currentType = prop.type;
+            continue;
           }
           const fieldType = this.resolveMemberType(currentType, field);
           const fieldCppName = this.needsFieldMangling(
@@ -8009,12 +8008,11 @@ export class CodeGenerator {
         for (let i = 0; i < expr.fieldAccess.length; i++) {
           const field = expr.fieldAccess[i]!;
           const isLast = i === expr.fieldAccess.length - 1;
-          if (isLast) {
-            const propName = this.resolvePropertyName(currentType, field);
-            if (propName) {
-              result += `get_${propName}()`;
-              return result;
-            }
+          const prop = this.propertyRead(currentType, field);
+          if (prop) {
+            result += `${i > 0 ? this.memberSeparator(currentType) : ""}${prop.code}`;
+            currentType = prop.type;
+            continue;
           }
           const fieldType = this.resolveMemberType(currentType, field);
           const fieldCppName = this.needsFieldMangling(
@@ -8314,12 +8312,11 @@ export class CodeGenerator {
           result = this.partialAccessRead(result, part);
           continue;
         }
-        if (isLast) {
-          const propName = this.resolvePropertyName(currentType, field);
-          if (propName) {
-            result += `${this.memberSeparator(currentType)}get_${propName}()`;
-            continue;
-          }
+        const prop = this.propertyRead(currentType, field);
+        if (prop) {
+          result += `${this.memberSeparator(currentType)}${prop.code}`;
+          currentType = prop.type;
+          continue;
         }
         // Check if this field needs mangling (name == type or interface method in parent)
         const fieldType = this.resolveMemberType(currentType, field);
@@ -8369,7 +8366,6 @@ export class CodeGenerator {
 
     for (let i = 0; i < chain.length; i++) {
       const step = chain[i]!;
-      const isLast = i === chain.length - 1;
 
       switch (step.kind) {
         case "field": {
@@ -8379,13 +8375,12 @@ export class CodeGenerator {
             result = this.partialAccessRead(result, part);
             continue;
           }
-          // Property access on the last step
-          if (isLast) {
-            const propName = this.resolvePropertyName(currentType, step.name);
-            if (propName) {
-              result += `${this.memberSeparator(currentType)}get_${propName}()`;
-              return result;
-            }
+          // A property is read through its getter; a member or element after it is that of the value it gives
+          const prop = this.propertyRead(currentType, step.name);
+          if (prop) {
+            result += `${this.memberSeparator(currentType)}${prop.code}`;
+            currentType = prop.type;
+            break;
           }
           const fieldType = this.resolveMemberType(currentType, step.name);
           const fieldCppName = this.needsFieldMangling(
@@ -10814,6 +10809,33 @@ export class CodeGenerator {
     return undefined;
   }
 
+  /** The getter's call of a property, and the property's type. */
+  private propertyRead(
+    typeName: string | undefined,
+    fieldName: string,
+  ): { code: string; type: string | undefined } | undefined {
+    const name = this.resolvePropertyName(typeName, fieldName);
+    if (name === undefined || !this.ast) return undefined;
+    const upper = name.toUpperCase();
+    let type: string | undefined;
+    const seen = new Set<string>();
+    for (
+      let fb = findFunctionBlock(this.ast, typeName!);
+      fb && !type && !seen.has(fb.name.toUpperCase());
+      fb = fb.extends ? findFunctionBlock(this.ast, fb.extends) : undefined
+    ) {
+      seen.add(fb.name.toUpperCase());
+      type = fb.properties.find((p) => p.name.toUpperCase() === upper)?.type
+        .name;
+    }
+    if (!type)
+      for (const i of this.interfaceClosure([typeName!]))
+        type ??= findInterface(this.ast, i)?.properties?.find(
+          (p) => p.name.toUpperCase() === upper,
+        )?.type.name;
+    return { code: `get_${name}()`, type };
+  }
+
   /**
    * Resolve the type of a member field on a given FB or struct type.
    * Used for chained access like ctrl.motor.Speed where we need to know
@@ -10878,9 +10900,8 @@ export class CodeGenerator {
         currentType = this.ast
           ? resolveArrayElementTypeUtil(currentType, this.ast)
           : undefined;
-      } else {
-        currentType = undefined;
       }
+      // (p^: the declared type of a pointer is what it points to)
     }
 
     if (!currentType) return undefined;
@@ -12520,6 +12541,13 @@ export class CodeGenerator {
         this.globalRefOf(target.name)!,
         source,
         indent,
+      );
+      return;
+    }
+    const prop = this.detectPropertyWrite(target);
+    if (prop) {
+      this.emit(
+        `${indent}${prop.objectCode}set_${prop.propertyName}(${source});`,
       );
       return;
     }

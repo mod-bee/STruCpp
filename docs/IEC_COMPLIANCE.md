@@ -54,7 +54,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | PROGRAM | Supported | With CONFIGURATION/RESOURCE/TASK structure |
 | FUNCTION | Supported | With return type, all parameter modes |
 | FUNCTION_BLOCK | Supported | Instantiation, invocation, member access |
-| INTERFACE | Supported | Method prototypes, EXTENDS, interface variables, `?=` — see [Interfaces](#interfaces-666). `PROPERTY` in an INTERFACE (CODESYS) is not supported |
+| INTERFACE | Supported | Method prototypes, EXTENDS, interface variables, `?=` — see [Interfaces](#interfaces-666). `PROPERTY` in an INTERFACE (CODESYS) too |
 
 ## Variable Declarations
 
@@ -153,7 +153,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | Feature | Status | Notes |
 |---------|--------|-------|
 | Methods | Supported | On FUNCTION_BLOCK, with return types. A method without an access specifier is `PUBLIC` (CODESYS), not IEC's default `PROTECTED`. A variable may share a method's name (own, inherited or of an implemented interface); its C++ member is renamed |
-| Properties (GET/SET) | Supported | Virtual getter/setter methods in C++ (`get_NAME()` / `set_NAME(v)`). Also declared on an INTERFACE (CODESYS): `PROPERTY nCount : INT END_PROPERTY` (GET and SET) or with `GET END_GET` / `SET END_SET` naming the accessors; a block implementing it provides each, same type, PUBLIC or INTERNAL; read and written through an interface variable or array element. Written on an array element (`fa[2].p := v`) calls the setter |
+| Properties (GET/SET) | Supported | Of any type, also STRING, a structure, an array, a pointer: a member or element of one can be read (`c.P.a`), a whole value is assigned, also by a block's output (`=>`). A property has no address: writing a member of one, `ADR`, `REF`, `REF=`, an in-out and a function's output are refused, since they would act on the copy its GET gives. Virtual getter/setter methods in C++ (`get_NAME()` / `set_NAME(v)`). Also declared on an INTERFACE (CODESYS): `PROPERTY nCount : INT END_PROPERTY` (GET and SET) or with `GET END_GET` / `SET END_SET` naming the accessors; a block implementing it provides each, same type, PUBLIC or INTERNAL; read and written through an interface variable or array element. Written on an array element (`fa[2].p := v`) calls the setter |
 | Inheritance (EXTENDS) | Supported | Single inheritance — see [Function block inheritance](#function-block-inheritance-66727-11) |
 | Interfaces (IMPLEMENTS) | Supported | Multiple interfaces, generates C++ abstract classes — see [Interfaces](#interfaces-666) |
 | ABSTRACT | Supported | Abstract FB (no instantiation) and abstract methods (pure virtual). An abstract FB need not hold an abstract method (§6.6.7.5 leaves FBs to the implementer). An abstract type is accepted as an in-out (§6.6.5.8.2); as a `VAR_INPUT` it is refused (an input holds a copy) |

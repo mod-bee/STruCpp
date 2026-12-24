@@ -11,6 +11,7 @@
  */
 
 import type {
+  AccessStep,
   Expression,
   BinaryExpression,
   BinaryOperator,
@@ -434,7 +435,9 @@ export class TypeChecker {
       const scope = this.symbolTables.getFunctionScope(func.name);
       if (scope) {
         this.checkVarBlocks(func.varBlocks, scope, true);
+        this.result = { name: func.name, type: func.returnType };
         this.checkStatements(func.body, scope);
+        this.result = undefined;
         this.checkRefOfTemporaries(func.body, func.varBlocks, true, func.name);
       }
     }
@@ -456,7 +459,9 @@ export class TypeChecker {
             method.name,
           );
           this.checkVarBlocks(method.varBlocks, methodScope ?? scope, true);
+          this.result = { name: method.name, type: method.returnType };
           this.checkStatements(method.body, methodScope ?? scope);
+          this.result = undefined;
           this.checkRefOfTemporaries(
             method.body,
             method.varBlocks,
@@ -467,8 +472,10 @@ export class TypeChecker {
 
         // Property getter/setter bodies
         for (const prop of fb.properties) {
+          this.result = prop;
           if (prop.getter) this.checkStatements(prop.getter, scope);
           if (prop.setter) this.checkStatements(prop.setter, scope);
+          this.result = undefined;
         }
       }
       this.currentFb = undefined;
@@ -2711,6 +2718,12 @@ export class TypeChecker {
    * interface (own or inherited), or undefined.
    */
   private propertyType(typeName: string, name: string): string | undefined {
+    return this.propertyRef(typeName, name)?.name;
+  }
+  private propertyRef(
+    typeName: string,
+    name: string,
+  ): TypeReference | undefined {
     if (!this.ast) return undefined;
     const wanted = name.toUpperCase();
     const seen = new Set<string>();
@@ -2718,7 +2731,7 @@ export class TypeChecker {
     while (fb !== undefined && !seen.has(fb.name.toUpperCase())) {
       seen.add(fb.name.toUpperCase());
       const own = fb.properties.find((p) => p.name.toUpperCase() === wanted);
-      if (own) return own.type.name;
+      if (own) return own.type;
       fb =
         fb.extends !== undefined
           ? findFunctionBlock(this.ast, fb.extends)
@@ -2729,7 +2742,7 @@ export class TypeChecker {
       const prop = findInterface(this.ast, owner)?.properties?.find(
         (p) => p.name.toUpperCase() === wanted,
       );
-      if (prop) return prop.type.name;
+      if (prop) return prop.type;
     }
     return undefined;
   }
@@ -3009,9 +3022,54 @@ export class TypeChecker {
       return false;
     }
     return (
-      this.declaredTypeRefOf(target, scope)?.referenceKind === "pointer_to"
+      (
+        this.declaredTypeRefOf(target, scope) ??
+        this.resultTypeRef(target, scope)
+      )?.referenceKind === "pointer_to"
     );
   }
+
+  /** The declared type of the result of the POU or property being checked, or of a property of an instance. */
+  private resultTypeRef(
+    target: Expression,
+    scope: Scope,
+  ): TypeReference | undefined {
+    if (target.kind !== "VariableExpression" || target.isDereference)
+      return undefined;
+    const steps: AccessStep[] =
+      target.accessChain ??
+      target.fieldAccess.map((name) => ({ kind: "field", name }));
+    const last = steps[steps.length - 1];
+    if (!last)
+      return target.name.toUpperCase() === this.result?.name.toUpperCase()
+        ? this.result?.type
+        : undefined;
+    if (last.kind !== "field") return undefined;
+    const root = target.name.toUpperCase(),
+      before = steps.slice(0, -1);
+    if (root === "THIS" && before[0]?.kind === "dereference") before.shift();
+    const owner =
+      root === "THIS" && before.length === 0
+        ? this.currentFb?.name
+        : this.accessedTypeOf(
+            {
+              ...target,
+              accessChain: before,
+              fieldAccess: before.flatMap((x) =>
+                x.kind === "field" ? [x.name] : [],
+              ),
+              subscripts: before.flatMap((x) =>
+                x.kind === "subscript" ? x.indices : [],
+              ),
+              isDereference: before.some((x) => x.kind === "dereference"),
+            },
+            scope,
+          )?.name;
+    return owner === undefined ? undefined : this.propertyRef(owner, last.name);
+  }
+  private result:
+    | { name: string; type?: TypeReference | undefined }
+    | undefined;
 
   /**
    * CODESYS operators on references (online help "Operator: __ISVALIDREF",

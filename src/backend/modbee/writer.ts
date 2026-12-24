@@ -777,7 +777,13 @@ const SELECT_FNS = ["ABS", "NEG", "MOVE", "MIN", "MAX", "LIMIT", "SEL", "MUX"];
 
 /** A place a value is read from or written to: a C++ lvalue, a bit of the image, or bytes of the image. */
 type Place =
-  | { k: "lv"; cpp: string; t: T }
+  /** `set`: a property of a STRING, structure or array type; `cpp` is the copy its GET gives. */
+  | {
+      k: "lv";
+      cpp: string;
+      t: T;
+      set?: (v: string) => string;
+    }
   | { k: "bit"; at: string; bit: number; t: T }
   | { k: "mem"; at: string; t: T }
   /** A partial access (IEC 61131-3 Table 17): `width` bits of `of` from bit `shift`. */
@@ -1226,6 +1232,12 @@ class Writer {
     if (g) {
       const pr = this.propOf(type, g[1]!)!,
         t = this.resolve(pr.decl.type);
+      if (this.aggregate(t)) {
+        const r = `${pr.owner}__${g[1]!}__R&`;
+        return g[2] === "GET"
+          ? { list: `, ${r} result__`, names: ["result__"], ret: r }
+          : { list: `, ${r} v`, names: ["v"], ret: "void" };
+      }
       return g[2] === "GET"
         ? { list: "", names: [], ret: this.cppOf(t) }
         : { list: `, ${this.cppOf(t)} v`, names: ["v"], ret: "void" };
@@ -1526,7 +1538,13 @@ class Writer {
   private cppOf(t: T): string {
     if (t.k === "elem") return t.e.cpp;
     if (t.k === "enum") return ELEM[t.base]?.cpp ?? "int16_t";
-    if (t.k === "ref") return this.decl(t.to, "(*)");
+    if (t.k === "ref") {
+      const c = this.decl(t.to, "*");
+      // (a pointer to an array has its star inside: spelled so that it stands wherever a type can)
+      return /^[\w:]+ \*$/.test(c)
+        ? c.replace(" ", "")
+        : `decltype((${this.decl(t.to, "(*)")})0)`;
+    }
     if (t.k === "iface") return "void*";
     if (t.k === "open" || t.k === "any") return this.decl(t, "").trim();
     throw new Unsupported(`a value of ${t.k}`);
@@ -3716,6 +3734,17 @@ class Writer {
   private aggregate(t: T): boolean {
     return t.k === "string" || t.k === "struct" || t.k === "array";
   }
+  /** Whether the result of a function, method or property has a name of its own, SYM__R: one in the caller's place, and
+   *  a pointer whose type is no plain word. */
+  private namedRet(t: T | undefined): t is T {
+    return !!t && (this.aggregate(t) || this.cppOf(t).includes("("));
+  }
+  private retOf(t: T | undefined, sym: string): string {
+    return !t ? "void" : this.namedRet(t) ? `${sym}__R` : this.cppOf(t);
+  }
+  private retType(t: T | undefined, sym: string): void {
+    if (this.namedRet(t)) this.h.push(`typedef ${this.decl(t, `${sym}__R`)};`);
+  }
 
   private writePrototypes(): void {
     for (const f of this.ast.functions) {
@@ -3723,19 +3752,17 @@ class Writer {
         f.returnType && f.returnType.name.toUpperCase() !== "VOID"
           ? this.resolve(f.returnType)
           : undefined;
-      if (ret && this.aggregate(ret))
-        this.h.push(`typedef ${this.decl(ret, `${f.name.toUpperCase()}__R`)};`);
+      this.retType(ret, f.name.toUpperCase());
       this.h.push(`${this.fnSignature(f)};`);
     }
     // an interface method's STRING, structure or array result: its type, which a call through the interface names
-    for (const i of this.ifaces.values())
-      for (const m of i.methods) {
-        const mr = this.methodRet(m);
-        if (mr && this.aggregate(mr))
-          this.h.push(
-            `typedef ${this.decl(mr, `${i.name.toUpperCase()}__${m.name.toUpperCase()}__R`)};`,
-          );
-      }
+    for (const i of this.ifaces.values()) {
+      const n = i.name.toUpperCase();
+      for (const m of i.methods)
+        this.retType(this.methodRet(m), `${n}__${m.name.toUpperCase()}`);
+      for (const pr of i.properties)
+        this.retType(this.resolve(pr.type), `${n}__${pr.name.toUpperCase()}`);
+    }
     for (const f of this.ast.functionBlocks) {
       const n = f.name.toUpperCase();
       this.h.push(
@@ -3745,23 +3772,13 @@ class Writer {
       if (this.cppExternals(n).length)
         this.h.push(`void ${n}__cpp(plc::Ctx& ctx, void* self_);`);
       for (const m of f.methods) {
-        const mr = this.methodRet(m);
-        if (mr && this.aggregate(mr))
-          this.h.push(
-            `typedef ${this.decl(mr, `${n}__${m.name.toUpperCase()}__R`)};`,
-          );
+        this.retType(this.methodRet(m), `${n}__${m.name.toUpperCase()}`);
         if (!m.isAbstract) this.h.push(`${this.methodSignature(n, m)};`);
       }
       for (const pr of f.properties) {
-        const cpp = this.cppOf(this.resolve(pr.type));
-        if (pr.getter)
-          this.h.push(
-            `${cpp} ${n}__${pr.name.toUpperCase()}__GET(plc::Ctx& ctx, void* self_);`,
-          );
-        if (pr.setter)
-          this.h.push(
-            `void ${n}__${pr.name.toUpperCase()}__SET(plc::Ctx& ctx, void* self_, ${cpp} v);`,
-          );
+        this.retType(this.resolve(pr.type), `${n}__${pr.name.toUpperCase()}`);
+        if (pr.getter) this.h.push(`${this.propSignature(n, pr, "GET")};`);
+        if (pr.setter) this.h.push(`${this.propSignature(n, pr, "SET")};`);
       }
     }
     for (const p of this.ast.programs)
@@ -3866,7 +3883,7 @@ class Writer {
     // a STRING, structure or array result: in the caller's place (F__R, the type), given first
     if (ret && this.aggregate(ret))
       return `${name}__R& ${name}(plc::Ctx& ctx, ${name}__R& ${this.id(name)}__result${ps.map((p) => `, ${p}`).join("")})`;
-    return `${ret ? this.cppOf(ret) : "void"} ${name}(plc::Ctx& ctx${ps.map((p) => `, ${p}`).join("")})`;
+    return `${this.retOf(ret, name)} ${name}(plc::Ctx& ctx${ps.map((p) => `, ${p}`).join("")})`;
   }
 
   // ------------------------------------------------------------------------------------------------------ POUs
@@ -3992,28 +4009,39 @@ class Writer {
       t = this.resolve(pr.decl.type);
     // `get` is written when it is read: a scope names every property of its block, and only a read is a call (the
     // call graph of the recursion check takes each call written)
+    const agg = this.aggregate(t);
+    const into = agg ? [`plc::Tmp<${pr.owner}__${name}__R>().ref()`] : [];
+    const place = (read: () => string, set: (v: string) => string): Place =>
+      agg
+        ? {
+            k: "lv",
+            t,
+            get cpp() {
+              return read();
+            },
+            set,
+          }
+        : {
+            k: "prop",
+            t,
+            get get() {
+              return read();
+            },
+            set,
+          };
     if ((dyn && this.typeIds.has(type)) || this.ifaces.has(type)) {
       const ptr = this.ifaces.has(type) ? obj : `&(${obj})`;
-      const read = () => this.dispatchCall(type, `${name}__GET`, ptr, [], from);
-      return {
-        k: "prop",
-        t,
-        get get() {
-          return read();
-        },
-        set: (v) => this.dispatchCall(type, `${name}__SET`, ptr, [v], from),
-      };
+      return place(
+        () => this.dispatchCall(type, `${name}__GET`, ptr, into, from),
+        (v) => this.dispatchCall(type, `${name}__SET`, ptr, [v], from),
+      );
     }
     const self = `static_cast<::${pr.owner}*>(&(${obj}))`;
-    const read = () => `${this.fn(`${pr.owner}__${name}__GET`)}(ctx, ${self})`;
-    return {
-      k: "prop",
-      t,
-      get get() {
-        return read();
-      },
-      set: (v) => `${this.fn(`${pr.owner}__${name}__SET`)}(ctx, ${self}, ${v})`,
-    };
+    return place(
+      () =>
+        `${this.fn(`${pr.owner}__${name}__GET`)}(${["ctx", self, ...into].join(", ")})`,
+      (v) => `${this.fn(`${pr.owner}__${name}__SET`)}(ctx, ${self}, ${v})`,
+    );
   }
 
   /** A name with dots as the variable it names (inst.member). */
@@ -4262,7 +4290,24 @@ class Writer {
     // a STRING, structure or array result: in the caller's place, given first (as a function's)
     if (ret && this.aggregate(ret))
       return `${fb}__${name}__R& ${fb}__${name}(plc::Ctx& ctx, void* self_, ${fb}__${name}__R& ${this.id(name)}__result${ps})`;
-    return `${ret ? this.cppOf(ret) : "void"} ${fb}__${name}(plc::Ctx& ctx, void* self_${ps})`;
+    return `${this.retOf(ret, `${fb}__${name}`)} ${fb}__${name}(plc::Ctx& ctx, void* self_${ps})`;
+  }
+  /** A property's GET or SET: a STRING, structure or array goes through a place of the caller's, as a method's result. */
+  private propSignature(
+    fb: string,
+    pr: PropertyDeclaration,
+    which: "GET" | "SET",
+  ): string {
+    const name = pr.name.toUpperCase(),
+      t = this.resolve(pr.type),
+      sym = `${fb}__${name}`,
+      agg = this.aggregate(t);
+    const self = `plc::Ctx& ctx, void* self_`;
+    if (which === "GET")
+      return agg
+        ? `${sym}__R& ${sym}__GET(${self}, ${sym}__R& ${this.id(name)}__result)`
+        : `${this.retOf(t, sym)} ${sym}__GET(${self})`;
+    return `void ${sym}__SET(${self}, ${agg ? `${sym}__R&` : this.cppOf(t)} ${this.id(name)})`;
   }
 
   /** A method: a function of the instance; its own variables start again at each call (IEC 61131-3 6.6.5.4). */
@@ -4314,8 +4359,7 @@ class Writer {
   /** A property's GET (its name the result) and SET (its name the value given). */
   private writeProperty(fb: string, pr: PropertyDeclaration): void {
     const name = pr.name.toUpperCase(),
-      t = this.resolve(pr.type),
-      cpp = this.cppOf(t);
+      t = this.resolve(pr.type);
     if (pr.getter) {
       this.scope = this.fbScope(fb, name, "function");
       this.scope.vars.delete(name);
@@ -4324,11 +4368,15 @@ class Writer {
         this.frameSize(t),
       ]);
       this.c.push(
-        `${cpp} ${fb}__${name}__GET(plc::Ctx& ctx, void* self_) {`,
+        `${this.propSignature(fb, pr, "GET")} {`,
         `    ::${fb}& self = *static_cast<::${fb}*>(self_); (void)self;`,
       );
       this.level();
-      this.c.push(`    ${cpp} ${this.id(name)}__result = {};`);
+      const result = `${this.id(name)}__result`;
+      if (this.aggregate(t)) {
+        this.c.push(`    plc::zero(&${result}, sizeof ${result});`);
+        this.typeDefaults("    ", result, t);
+      } else this.c.push(`    ${this.cppOf(t)} ${result} = {};`);
       this.stmts(pr.getter, "    ");
       this.c.push("fn_end:", `    return ${this.id(name)}__result;`, "}", "");
     }
@@ -4339,7 +4387,7 @@ class Writer {
         this.frameSize(t),
       ]);
       this.c.push(
-        `void ${fb}__${name}__SET(plc::Ctx& ctx, void* self_, ${cpp} ${this.id(name)}) {`,
+        `${this.propSignature(fb, pr, "SET")} {`,
         `    ::${fb}& self = *static_cast<::${fb}*>(self_); (void)self;`,
       );
       this.level();
@@ -5064,6 +5112,15 @@ class Writer {
         "An array literal in a statement (only in an initial value) cannot be built for a ModBee controller",
       );
     const p = this.place(target);
+    if (p.k === "lv" && p.set) {
+      // a property of a STRING, structure or array type: the value made in a place of its own, then given to SET
+      const v = `prop${this.tmpNo++}`;
+      this.c.push(`${ind}{`, `${ind}    ${this.decl(p.t, v)} = {};`);
+      this.assignTo({ k: "lv", cpp: v, t: p.t }, value, `${ind}    `);
+      this.c.push(`${ind}    ${p.set(v)};`, `${ind}}`);
+    } else this.assignTo(p, value, ind);
+  }
+  private assignTo(p: Place, value: Expression, ind: string): void {
     if (p.t.k === "string") {
       this.c.push(
         `${ind}${this.strInto(this.strLv(p).cpp, p.t.n, p.t.wide, value)};`,
@@ -6868,7 +6925,9 @@ class Writer {
             t.k === "iface" ? `plc::deref(ctx, ${cpp}, ${this.site()})` : obj,
             owner,
             f,
-            t.k === "ref" || (chain.length === 1 && base.dyn === true),
+            t.k === "ref" ||
+              chain[si - 1]?.kind === "dereference" ||
+              (chain.length === 1 && base.dyn === true),
             name === "__LV__"
               ? undefined
               : {
@@ -6878,6 +6937,11 @@ class Writer {
                   fieldAccess: [],
                 },
           );
+          if (part.k === "lv") {
+            if (si === chain.length - 1) return part;
+            ({ cpp, t } = part);
+            part = undefined;
+          }
           continue;
         }
         const dm = this.directMember(t, f);
@@ -7104,6 +7168,32 @@ class Writer {
         const target = this.place(a.value);
         if (a.negated) this.negatable(a.name, ft, target.t);
         const v = `${inst.cpp}.${this.id(a.name.toUpperCase())}`;
+        if (target.k === "lv" && target.set) {
+          const n = `prop${this.tmpNo++}`;
+          const text = target.t.k === "string" ? target.t : undefined;
+          outs.push(
+            `${ind}{`,
+            `${ind}    ${this.decl(target.t, n)} = {};`,
+            text
+              ? `${ind}    plc::str::assign<${this.chT(text.wide)}>(${n}, ${text.n}, ${v});`
+              : `${ind}    plc::copy(&${n}, &${v}, sizeof ${n});`,
+            `${ind}    ${target.set(n)};`,
+            `${ind}}`,
+          );
+          continue;
+        }
+        if (target.t.k === "struct" || target.t.k === "array") {
+          if (!this.sameT(ft, target.t))
+            throw new Refused(
+              `type mismatch: ${this.typeShown(ft)} to ${this.typeShown(target.t)}`,
+            );
+          if (target.k !== "lv")
+            throw new Unsupported(`an output of ${ft.k} into a location`);
+          outs.push(
+            `${ind}plc::copy(&${target.cpp}, &${v}, sizeof ${target.cpp});`,
+          );
+          continue;
+        }
         if (target.t.k === "string") {
           outs.push(
             `${ind}plc::str::assign<${this.chT(target.t.wide)}>(${this.strLv(target).cpp}, ${target.t.n}, ${v});`,

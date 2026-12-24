@@ -2292,6 +2292,7 @@ export class SemanticAnalyzer {
         this.validateStatementsForConstantAssignment(prog.body, scope);
         this.checkOwnInputWrites(prog.body, scope);
         this.checkConstantOutputs(prog.body, scope);
+        this.checkPropertyPlaces(prog.body, scope);
       }
     }
     for (const func of ast.functions) {
@@ -2301,6 +2302,7 @@ export class SemanticAnalyzer {
         this.checkVariableLengthInputWrites(func.body, scope);
         this.checkOwnInputWrites(func.body, scope);
         this.checkConstantOutputs(func.body, scope);
+        this.checkPropertyPlaces(func.body, scope);
       }
     }
     for (const fb of ast.functionBlocks) {
@@ -2309,6 +2311,7 @@ export class SemanticAnalyzer {
         this.validateStatementsForConstantAssignment(fb.body, scope);
         this.checkOwnInputWrites(fb.body, scope);
         this.checkConstantOutputs(fb.body, scope);
+        this.checkPropertyPlaces(fb.body, scope, fb);
       }
       // A method writes its block's variables too (a CONSTANT one is refused).
       for (const method of fb.methods) {
@@ -2324,6 +2327,7 @@ export class SemanticAnalyzer {
           this.checkVariableLengthInputWrites(method.body, methodScope);
           this.checkOwnInputWrites(method.body, methodScope);
           this.checkConstantOutputs(method.body, methodScope);
+          this.checkPropertyPlaces(method.body, methodScope, fb);
         }
       }
     }
@@ -2410,6 +2414,146 @@ export class SemanticAnalyzer {
         }
       });
     }
+  }
+
+  /**
+   * A property is no variable: its GET gives a copy, its SET takes a whole value (CODESYS "Object: Property"). So a
+   * member of one is not written (CODESYS C0018 "... is no valid assignment target"), and a property or a part of it
+   * has no address for ADR, REF, REF= or an in-out: each would act on the copy, and be lost.
+   */
+  private checkPropertyPlaces(
+    body: Statement[],
+    scope: ReturnType<typeof this.symbolTables.createProgramScope>,
+    fb?: FunctionBlockDeclaration,
+  ): void {
+    const report = (e: Expression, message: string): void =>
+      this.addError(
+        message,
+        e.sourceSpan.startLine,
+        e.sourceSpan.startCol,
+        e.sourceSpan.file,
+      );
+    const written = (e: Expression): void => {
+      const p = this.propertyOnPath(e, scope, fb);
+      if (p && !p.last)
+        report(
+          e,
+          `'${p.path}' is no valid assignment target: property '${p.name}' gives a copy of its value; change the copy in a variable and assign the whole property`,
+        );
+    };
+    const addressed = (e: Expression, how: string): void => {
+      const p = this.propertyOnPath(e, scope, fb);
+      if (p)
+        report(
+          e,
+          `'${p.path}' cannot be ${how}: '${p.name}' is a property, which has no address; copy it to a variable first`,
+        );
+    };
+    for (const stmt of body)
+      walkAST(stmt, (node) => {
+        const n = node as Statement | Expression;
+        if (
+          n.kind === "AssignmentStatement" ||
+          n.kind === "AssignmentAttemptStatement"
+        )
+          written(n.target);
+        else if (n.kind === "RefAssignStatement")
+          addressed(n.source, "bound to a reference");
+        else if (n.kind === "RefExpression")
+          addressed(n.operand, "the operand of REF");
+        else if (
+          n.kind === "FunctionCallExpression" ||
+          n.kind === "MethodCallExpression"
+        ) {
+          const name =
+            n.kind === "FunctionCallExpression"
+              ? n.functionName.toUpperCase()
+              : "";
+          if ((name === "ADR" || name === "REF") && n.arguments[0])
+            addressed(n.arguments[0].value, `the operand of ${name}`);
+          const callee =
+            n.kind === "FunctionCallExpression"
+              ? this.resolveCallee(n, scope)
+              : undefined;
+          const given = callee?.slots.filter((s) => s.kind !== "output") ?? [];
+          let next = 0;
+          for (const a of stripEnEno(n.arguments)) {
+            const pin = a.name?.toUpperCase();
+            const s =
+              pin === undefined
+                ? given[next++]
+                : callee?.slots.find((x) => x.name === pin);
+            if (s?.kind === "inout")
+              addressed(a.value, `assigned to in-out '${s.name}'`);
+            if (!a.isOutput) continue;
+            written(a.value);
+            // a block's output is stored after the call; a function or method writes it itself
+            const p = this.propertyOnPath(a.value, scope, fb);
+            if (p?.last && callee?.fbType === undefined)
+              addressed(a.value, `given to output '${pin}'`);
+          }
+        }
+      });
+  }
+
+  /** The property an access path goes through, if any (`last`: it ends there); a pointer followed after one is none. */
+  private propertyOnPath(
+    e: Expression,
+    scope: Scope,
+    fb: FunctionBlockDeclaration | undefined,
+  ): { name: string; path: string; last: boolean } | undefined {
+    if (e.kind !== "VariableExpression" || !this.validatedAst) return undefined;
+    const ast = this.validatedAst;
+    const root = e.name.toUpperCase();
+    const sym = scope.lookup(e.name);
+    let type =
+      root === "THIS"
+        ? fb?.name
+        : root === "SUPER"
+          ? fb?.extends
+          : sym?.kind === "variable"
+            ? sym.declaration?.type.name
+            : fb?.extends !== undefined
+              ? this.memberTypeOf(fb.extends, e.name)
+              : undefined;
+    const steps: AccessStep[] = e.accessChain ?? [
+      ...(e.subscripts.length > 0
+        ? [{ kind: "subscript" as const, indices: e.subscripts }]
+        : []),
+      ...e.fieldAccess.map((name) => ({ kind: "field" as const, name })),
+    ];
+    let path = e.name;
+    let found: { name: string; last: boolean } | undefined;
+    for (const [i, step] of steps.entries()) {
+      if (step.kind === "dereference") {
+        path += "^";
+        found = undefined;
+      } else if (step.kind === "subscript") {
+        path += "[...]";
+        type = type === undefined ? undefined : this.elementTypeOf(type);
+        if (found) found.last = false;
+      } else {
+        path += `.${step.name}`;
+        const wanted = step.name.toUpperCase();
+        if (found) found.last = false;
+        if (type === undefined) continue;
+        const owner = type;
+        const block = this.symbolTables.lookupFunctionBlock(owner);
+        const prop = (
+          block
+            ? this.fbLineage(block).map((b) => b.declaration)
+            : interfaceClosure(ast, [owner]).map((i2) => findInterface(ast, i2))
+        )
+          .flatMap((o) => o?.properties ?? [])
+          .find((p) => p.name.toUpperCase() === wanted);
+        const own = block && this.memberTypeOf(owner, step.name);
+        if (prop && own === undefined) {
+          found = { name: prop.name, last: i === steps.length - 1 };
+          type = prop.type.name;
+        } else type = own ?? this.memberTypeOf(owner, step.name);
+      }
+    }
+    return found && { ...found, path };
   }
 
   /**
