@@ -1579,6 +1579,7 @@ export function compile(
         })),
       ],
       modbee: out,
+      ast: pipeline.ast,
     };
   }
 
