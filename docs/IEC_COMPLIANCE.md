@@ -31,7 +31,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | Data types with named values | Supported | §6.4.4.3, Table 11 feature 2: `T : USINT (A := 0, B := 1) := B`. The base is an integer or bit-string type, and stored at its width; every value must fit it. Its values are values of the base type: a constant or calculation may be assigned (`x := 27`, `x := A + 1`), they compare and compute as the base, and convert implicitly as the base does (Figure 12) in assignments and input/output parameters, not in-outs. Standard functions other than SEL, MUX, EQ and NE (`ADD`, `MAX`, `LIMIT`, …) do not take one |
 | One declaration per type name | Supported | A `TYPE` name declared twice in one compilation (one file or several) is an error at the second declaration (§6.4.4.1.1, §6.9.1: one name, one element of the global namespace). A project type of the same name as a library type replaces the library's |
 | Initialized type declarations | Supported | A type may carry its own default (`Setpoint : REAL := 25.0;`, `Origin : Point := (x := 0.0);`), inherited by every declaration of the type that has no initializer |
-| ARRAY (1D) | Supported | Arbitrary bounds: ARRAY[1..10] OF INT |
+| ARRAY (1D) | Supported | Arbitrary bounds: ARRAY[1..10] OF INT. A bound is a constant expression (6.4.4.5.1, 6.6.1.2.4): integers, integer constants (the POU's or method's own, global ones) and named values with `+ - * / MOD`, a sign and parentheses |
 | ARRAY (2D) | Supported | ARRAY[1..3, 1..4] OF REAL |
 | ARRAY (3D) | Supported | ARRAY[1..3, 1..4, 1..5] OF INT |
 | ARRAY OF function block | Supported | Declaration, member access, element invocation (`units[i](step := 1.0)`) and method calls on elements (`units[0].M()`) |

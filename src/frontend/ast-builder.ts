@@ -483,6 +483,10 @@ export class ASTBuilder {
   private scanVarBlocksForConstants(varBlockNodes: CstNode[]): void {
     this.currentConstantMap = new Map(this.globalConstantMap);
     this.localConstants = new Set();
+    this.addLocalConstants(varBlockNodes);
+  }
+
+  private addLocalConstants(varBlockNodes: CstNode[]): void {
     for (const [name, value] of this.integerConstants(varBlockNodes)) {
       this.currentConstantMap.set(name, value);
       this.localConstants.add(name);
@@ -1156,6 +1160,9 @@ export class ASTBuilder {
       ? declaredImageOf(allIdentifiers[0])
       : "";
 
+    // An interface has no constants of its own: only the global ones are visible.
+    this.scanVarBlocksForConstants([]);
+
     // Check for EXTENDS clause
     let extendsList: string[] | undefined;
     if (children.EXTENDS) {
@@ -1244,7 +1251,15 @@ export class ASTBuilder {
    * Build a MethodDeclaration from a methodDeclaration CST node.
    */
   buildMethodDeclaration(node: CstNode): MethodDeclaration {
+    // a method's own constants, over its block's
+    const saved = [this.currentConstantMap, this.localConstants] as const;
+    this.currentConstantMap = new Map(this.currentConstantMap);
+    this.localConstants = new Set(this.localConstants);
+    this.addLocalConstants(
+      getAllNodes((node.children as CstChildren).methodVarBlock),
+    );
     const method = this.buildMethodDeclarationBody(node);
+    [this.currentConstantMap, this.localConstants] = saved;
     const usings = getAllNodes(
       (node.children as CstChildren).usingDirective,
     ).flatMap(usingDirectiveNames);
@@ -4815,7 +4830,7 @@ export class ASTBuilder {
 
   /**
    * Evaluate a constant expression that may reference VAR CONSTANT values.
-   * Supports basic integer arithmetic (+, -, *).
+   * Supports integer arithmetic (+, -, *, /, MOD) and parentheses.
    */
   private evaluateConstantExpr(expr: Expression): number | undefined {
     if (expr.kind === "LiteralExpression") {
@@ -4827,9 +4842,12 @@ export class ASTBuilder {
     if (expr.kind === "VariableExpression" && expr.subscripts.length === 0) {
       return this.lookupConstant([expr.name, ...expr.fieldAccess].join("."));
     }
-    if (expr.kind === "UnaryExpression" && expr.operator === "-") {
+    if (expr.kind === "ParenthesizedExpression") {
+      return this.evaluateConstantExpr(expr.expression);
+    }
+    if (expr.kind === "UnaryExpression" && expr.operator !== "NOT") {
       const val = this.evaluateConstantExpr(expr.operand);
-      return val !== undefined ? -val : undefined;
+      return val !== undefined && expr.operator === "-" ? 0 - val : val;
     }
     if (expr.kind === "BinaryExpression") {
       const left = this.evaluateConstantExpr(expr.left);
@@ -4843,7 +4861,9 @@ export class ASTBuilder {
         case "*":
           return left * right;
         case "/":
-          return right === 0 ? undefined : Math.trunc(left / right);
+          return right === 0 ? undefined : Math.trunc(left / right) + 0;
+        case "MOD": // IN1 MOD 0 is 0 (IEC 61131-3 Table 29 e)
+          return right === 0 ? 0 : (left % right) + 0;
         default:
           return undefined;
       }

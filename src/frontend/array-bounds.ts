@@ -14,20 +14,11 @@ import type {
 } from "./ast.js";
 import type { CompileError } from "../types.js";
 
+/** Whether a bound is an integer: the AST builder made a literal of every constant expression it could work out. */
 function isConstant(bound: Expression | undefined): boolean {
-  if (bound === undefined) return false;
-  switch (bound.kind) {
-    case "LiteralExpression":
-      return true;
-    case "ParenthesizedExpression":
-      return isConstant(bound.expression);
-    case "UnaryExpression":
-      return isConstant(bound.operand);
-    case "BinaryExpression":
-      return isConstant(bound.left) && isConstant(bound.right);
-    default:
-      return false;
-  }
+  return (
+    bound?.kind === "LiteralExpression" && Number.isInteger(Number(bound.value))
+  );
 }
 
 /** Report every array whose bounds have no constant integer value. */
@@ -74,6 +65,9 @@ export function checkArrayBounds(ast: CompilationUnit): CompileError[] {
   for (const fb of ast.functionBlocks) {
     checkBlocks(fb.varBlocks);
     for (const method of fb.methods) checkBlocks(method.varBlocks);
+  }
+  for (const iface of ast.interfaces) {
+    for (const method of iface.methods) checkBlocks(method.varBlocks);
   }
   return errors;
 }
