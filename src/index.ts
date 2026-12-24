@@ -8,6 +8,7 @@
  */
 
 import { writeModbee } from "./backend/modbee/writer.js";
+import { lowerMethodInstanceVars } from "./semantic/method-instance-vars.js";
 import {
   CompileOptions,
   CompileResult,
@@ -1534,6 +1535,8 @@ export function compile(
     ),
     pipeline.projectModel,
   );
+
+  lowerMethodInstanceVars(pipeline.ast);
 
   if (pipeline.mergedOptions.target === "modbee") {
     const out = writeModbee(

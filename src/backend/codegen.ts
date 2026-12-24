@@ -890,9 +890,6 @@ export class CodeGenerator {
   /** Current FB name (set during generateFBImplementation for property resolution) */
   private currentFBName: string | undefined;
 
-  /** Mapping of VAR_INST names (upper case) to mangled class member names */
-  private varInstMangledNames: Map<string, string> = new Map();
-
   /** Mapping of member names (upper case) that collide with their type name
    *  or interface method names to mangled names (e.g., SENSOR → SENSOR_) */
   private memberMangledNames: Map<string, string> = new Map();
@@ -4092,16 +4089,6 @@ export class CodeGenerator {
       }
     }
 
-    // Generate VAR_INST mangled members from methods
-    const varInstMembers = this.collectVarInstMembers(fb);
-    if (varInstMembers.length > 0) {
-      this.emitHeader("");
-      this.emitHeader("    // Method instance variables (VAR_INST)");
-      for (const m of varInstMembers) {
-        this.emitHeader(`    ${m.cppType} ${m.mangledName};`);
-      }
-    }
-
     // IEC 61131-3 implicit ENO output. Mirrors EN at every call site, so
     // user code that does `IF inst.ENO THEN ...` after invoking the FB
     // resolves. Default is true so FBs invoked without an EN pin see ENO=1
@@ -4553,31 +4540,6 @@ export class CodeGenerator {
   }
 
   /**
-   * Collect VAR_INST members from all methods of a function block.
-   * These become name-mangled class members: __MethodName__varName
-   */
-  private collectVarInstMembers(
-    fb: CompilationUnit["functionBlocks"][0],
-  ): Array<{ mangledName: string; cppType: string }> {
-    const result: Array<{ mangledName: string; cppType: string }> = [];
-    for (const method of fb.methods) {
-      for (const block of method.varBlocks) {
-        if (block.blockType === "VAR_INST") {
-          for (const decl of block.declarations) {
-            for (const name of decl.names) {
-              result.push({
-                mangledName: `__${method.name}__${name}`,
-                cppType: this.mapTypeRefToCpp(decl.type),
-              });
-            }
-          }
-        }
-      }
-    }
-    return result;
-  }
-
-  /**
    * Whether no call of `fb`'s methods can bind to another block's: a program
    * compile (which sees every block), no base, no interface, not ABSTRACT, and
    * nothing EXTENDS it. Its methods are then ordinary member functions, which a
@@ -4844,21 +4806,6 @@ export class CodeGenerator {
       this.currentFunctionName = method.name;
     }
 
-    // Set up VAR_INST name mangling
-    this.varInstMangledNames.clear();
-    for (const block of method.varBlocks) {
-      if (block.blockType === "VAR_INST") {
-        for (const decl of block.declarations) {
-          for (const name of decl.names) {
-            this.varInstMangledNames.set(
-              name.toUpperCase(),
-              `__${method.name}__${name}`,
-            );
-          }
-        }
-      }
-    }
-
     // Merge FB scope + method scope so FB member types are visible (same pattern as properties)
     this.enterScope([...this.currentFBVarBlocks, ...method.varBlocks]);
     // Parameters and locals are declared under their own names and shadow
@@ -4906,7 +4853,6 @@ export class CodeGenerator {
 
     // Clean up
     this.exitScope();
-    this.varInstMangledNames.clear();
 
     this.emitLineDirective(method.sourceSpan.endLine);
     this.emit("}");
@@ -8247,8 +8193,6 @@ export class CodeGenerator {
     ) {
       result = `${this.currentFunctionName}_result`;
     } else {
-      // Check for VAR_INST name mangling
-      const mangledName = this.varInstMangledNames.get(nameUpper);
       if (this.currentRefInouts.has(nameUpper)) {
         // An FB-typed inout is a pointer to the caller's own instance, so a
         // read, a write or a call through it reaches the caller's block.
@@ -8256,8 +8200,6 @@ export class CodeGenerator {
       } else if (this.currentValueInouts.has(nameUpper)) {
         // A value in-out is the caller's variable (strucpp::InOut).
         result = `${this.memberMangledNames.get(nameUpper) ?? expr.name}.var()`;
-      } else if (mangledName) {
-        result = mangledName;
       } else {
         // Check for member name collision mangling (SENSOR SENSOR → SENSOR SENSOR_)
         const memberMangled = this.memberMangledNames.get(nameUpper);

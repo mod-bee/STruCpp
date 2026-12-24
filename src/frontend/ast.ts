@@ -416,6 +416,12 @@ export interface VarDeclaration extends ASTNode {
    * to `names`; absent on declarations not built from source.
    */
   declaredNames?: string[];
+  /**
+   * A VAR_INST of a method, made a variable of the block
+   * (semantic/method-instance-vars.ts): `declaredNames` is its path in the
+   * instance, `METHOD.NAME`.
+   */
+  ofMethod?: true;
   type: TypeReference;
   initialValue?: Expression;
   /** The initial value is written `REF= v` (CODESYS "Data Type: REFERENCE"): only of a REFERENCE TO. */

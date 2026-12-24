@@ -1769,7 +1769,7 @@ export function generateDebugTable(
   ): void => {
     for (const varName of decl.names) {
       visitTypeRef(
-        `${path}.${varName.toUpperCase()}`,
+        `${path}.${(decl.ofMethod ? decl.declaredNames![0]! : varName).toUpperCase()}`,
         `${cppExpr}.${memberCppName(varName, decl.type, ownerTypeName)}`,
         decl.type,
         flags,

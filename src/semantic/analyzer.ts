@@ -89,6 +89,7 @@ import {
   systemTypeClassMember,
 } from "./type-utils.js";
 import {
+  bareVariableNames,
   blockKeyword,
   isEnArgument,
   isEnEnoArgument,
@@ -108,7 +109,7 @@ import {
   type StdSignature,
 } from "./std-function-registry.js";
 import { checkFunctionBlockRules } from "./fb-rules.js";
-import { checkFbLifecycleRules } from "./fb-lifecycle.js";
+import { checkFbLifecycleRules, fbLineage } from "./fb-lifecycle.js";
 import { checkStructLayouts } from "./struct-layout.js";
 import { checkPartlyLocated } from "./partly-located.js";
 
@@ -1579,11 +1580,64 @@ export class SemanticAnalyzer {
     };
     for (const c of ast.configurations) check(c.varBlocks, false);
     check(ast.globalVarBlocks, false);
-    for (const p of ast.programs) check(p.varBlocks, true);
-    for (const f of ast.functions) check(f.varBlocks, true);
+    for (const p of ast.programs) {
+      check(p.varBlocks, true);
+      this.validateKeptInitialValues(p.varBlocks, []);
+    }
+    for (const f of ast.functions) {
+      check(f.varBlocks, true);
+      this.validateKeptInitialValues(f.varBlocks, []);
+    }
     for (const fb of ast.functionBlocks) {
+      const lineage = fbLineage(ast, fb.name).flatMap((q) => q.varBlocks);
       check(fb.varBlocks, true);
-      for (const m of fb.methods) check(m.varBlocks, true);
+      this.validateKeptInitialValues(fb.varBlocks, lineage);
+      for (const m of fb.methods) {
+        check(m.varBlocks, true);
+        this.validateKeptInitialValues(m.varBlocks, lineage);
+      }
+    }
+  }
+
+  /**
+   * A VAR_INST is set with its instance and a VAR_STAT once, when the program
+   * is loaded (CODESYS): no call has begun then, so an initial value cannot
+   * name what a call gives a value, nor a VAR_STAT's a variable of one
+   * instance. TwinCAT ("Instance Variables - VAR_INST"): "initialization with
+   * other instance variables or with input variables of the method is not
+   * possible". Constants may be named.
+   */
+  private validateKeptInitialValues(
+    blocks: readonly VarBlock[],
+    outer: readonly VarBlock[],
+  ): void {
+    const varying = (from: readonly VarBlock[]): Set<string> =>
+      new Set(
+        from
+          .filter((b) => !b.isConstant && b.blockType !== "VAR_EXTERNAL")
+          .flatMap((b) => b.declarations.flatMap((d) => d.names))
+          .map((n) => n.toUpperCase()),
+      );
+    const own = varying(blocks);
+    const all = new Set([...own, ...varying(outer)]);
+    for (const block of blocks) {
+      const kind = block.blockType;
+      if (kind !== "VAR_INST" && kind !== "VAR_STAT") continue;
+      const names = kind === "VAR_INST" ? own : all;
+      for (const decl of block.declarations) {
+        if (decl.initialValue === undefined) continue;
+        for (const name of bareVariableNames(decl.initialValue)) {
+          if (!names.has(name)) continue;
+          const at = decl.initialValue.sourceSpan;
+          this.addError(
+            `The initial value of ${kind} '${decl.declaredNames?.[0] ?? decl.names[0]}' names the variable '${name}': ` +
+              `it is set ${kind === "VAR_INST" ? "with the instance, not by a call of the method" : "once, when the program is loaded"}, so only constants can stand there`,
+            at.startLine,
+            at.startCol,
+            at.file,
+          );
+        }
+      }
     }
   }
 
@@ -4605,7 +4659,7 @@ export class SemanticAnalyzer {
       // is not a restriction we are imposing — it has nothing to describe.
       // Previously accepted in silence, which is the worst outcome: the user
       // believes a value survives a power cycle and it never did.
-      if (!hasInstanceState) {
+      if (!hasInstanceState && blockType !== "VAR_INST") {
         this.addError(
           // Deliberately unnamed: the only scope name in reach here is the
           // owning FB's, and a method-level RETAIN reported against the FB

@@ -1,5 +1,6 @@
 // The `modbee` C++ writer (README.md here; modbee-plc LEAN-RUNTIME-DESIGN.md 6.1): plain values and structs, free
 // functions taking `plc::Ctx&`, the data image in `ctx.ram`, ModBee's results where C++ leaves them undefined.
+import { withConstants } from "../../semantic/method-instance-vars.js";
 import { CONST_COPY, flatAt, splitConst } from "./const-init.js";
 import { Instances } from "./instances.js";
 import { Rules, type RuleError } from "./rules.js";
@@ -1898,6 +1899,7 @@ class Writer {
         errors: [],
         ruleErrors,
       };
+    this.hoistStatics();
     let linked: { link: string[]; vt: number[]; linkSource: string } = {
       link: [],
       vt: [],
@@ -2078,6 +2080,55 @@ class Writer {
     };
   }
 
+  /**
+   * VAR_STAT (CODESYS "Variable: VAR_STAT"): one for the POU, whatever instance is called, set once when the program is
+   * loaded. So each is a global no program can name, `POU.NAME` in the controller; the POU's own bodies find it here.
+   */
+  private statics = new Map<VarBlock, string>();
+  private hoistStatics(): void {
+    const hoist = (blocks: VarBlock[], path: string[], seen = blocks): void => {
+      for (const b of blocks) {
+        if (b.blockType !== "VAR_STAT") continue;
+        const own = `__STAT__${path.join("__")}__`.toUpperCase();
+        this.statics.set(b, own);
+        this.ast.globalVarBlocks.push({
+          ...b,
+          blockType: "VAR_GLOBAL",
+          declarations: b.declarations.flatMap((d) =>
+            d.names.map((n, i) => ({
+              ...d,
+              names: [`${own}${n.toUpperCase()}`],
+              declaredNames: [
+                [...path, d.declaredNames?.[i] ?? n].join(".").toUpperCase(),
+              ],
+              ...(d.initialValue && {
+                initialValue: withConstants(d.initialValue, seen),
+              }),
+              ofMethod: true as const,
+            })),
+          ),
+        });
+      }
+    };
+    for (const f of this.ast.functions) hoist(f.varBlocks, [f.name]);
+    for (const fb of this.ast.functionBlocks) {
+      hoist(fb.varBlocks, [fb.name], this.allBlocks(fb.name.toUpperCase()));
+      for (const m of fb.methods)
+        hoist(
+          m.varBlocks,
+          [fb.name, m.name],
+          [...m.varBlocks, ...this.allBlocks(fb.name.toUpperCase())],
+        );
+    }
+    // a program's instance is the only one, as in CODESYS: its own variables; more instances share them
+    for (const p of this.ast.programs)
+      if (
+        this.programInstances().filter((i) => i.type === p.name.toUpperCase())
+          .length > 1
+      )
+        hoist(p.varBlocks, [p.name]);
+  }
+
   private allGlobalBlocks(): VarBlock[] {
     // a configuration's or resource's globals may also be among the unit's (lowered there): each block once
     return [
@@ -2220,7 +2271,8 @@ class Writer {
     const out: { d: VarDeclaration; name: string; t: T; block: VarBlock }[] =
       [];
     for (const b of blocks) {
-      if (kinds && !kinds.includes(b.blockType)) continue;
+      if (kinds && (!kinds.includes(b.blockType) || this.statics.has(b)))
+        continue; // (a static variable is in no instance)
       for (const d of b.declarations)
         for (const n of d.names)
           out.push({
@@ -2250,7 +2302,6 @@ class Writer {
         "VAR_OUTPUT",
         "VAR",
         "VAR_STAT",
-        "VAR_INST",
       ]);
       for (const v of vars)
         for (const dep of this.depsOf(v.t)) this.writeDep(dep);
@@ -2876,9 +2927,16 @@ class Writer {
       this.h.push(`    alignas(8) uint8_t HEAP__[${this.dynamicBytes()}];`);
     this.h.push("};", "");
     // the leaves: globals, then each instance's variables
+    const staticPath = new Map(
+      this.ast.globalVarBlocks.flatMap((b) =>
+        b.declarations
+          .filter((d) => d.ofMethod)
+          .map((d) => [d.names[0]!, d.declaredNames![0]!] as const),
+      ),
+    );
     for (const [name, g] of this.globals)
       this.addLeaves(
-        name,
+        staticPath.get(name) ?? name,
         g.t,
         g.located ? null : this.id(name),
         g.located,
@@ -3059,11 +3117,10 @@ class Writer {
           "VAR_OUTPUT",
           "VAR",
           "VAR_STAT",
-          "VAR_INST",
         ]))
           if (!v.d.address)
             this.addLeaves(
-              `${path}.${v.name}`,
+              `${path}.${v.d.ofMethod ? v.d.declaredNames![0]!.toUpperCase() : v.name}`,
               v.t,
               `${access}.${this.id(v.name)}`,
               undefined,
@@ -4004,6 +4061,12 @@ class Writer {
     const vars = new Map<string, ScopeVar>();
     for (const v of this.varsOf(blocks)) {
       if (v.block.blockType === "VAR_EXTERNAL") continue; // the global of that name
+      const shared = this.statics.get(v.block);
+      if (shared !== undefined) {
+        const cpp = `IMG.${this.id(`${shared}${v.name}`)}`;
+        vars.set(v.name, { cpp, t: v.t });
+        continue;
+      }
       if (v.d.addressKind === "partly") {
         vars.set(v.name, {
           cpp: "",
@@ -4356,7 +4419,7 @@ class Writer {
     this.writeInit(
       name,
       fb.varBlocks,
-      ["VAR_INPUT", "VAR_OUTPUT", "VAR", "VAR_STAT", "VAR_INST"],
+      ["VAR_INPUT", "VAR_OUTPUT", "VAR", "VAR_STAT"],
       [
         ...(base
           ? [
@@ -4800,7 +4863,6 @@ class Writer {
       "VAR_OUTPUT",
       "VAR",
       "VAR_STAT",
-      "VAR_INST",
     ]).filter((v) => !v.d.address && this.hooked(v.t, w));
   }
   /** Whether the program has an instance with either: then it has both functions, in fixed slots. */
@@ -7672,8 +7734,15 @@ class Writer {
             `ANY has no member '${f}' (TypeClass, pValue, diSize)`,
           );
         }
+        const shared =
+          t.k === "fb" &&
+          this.varsOf(this.allBlocks(t.name)).find(
+            (v) => v.name === f && this.statics.has(v.block),
+          );
         t = this.memberT(t, f);
-        cpp = `${cpp}.${this.id(f)}`;
+        cpp = shared
+          ? `IMG.${this.id(`${this.statics.get(shared.block)}${f}`)}`
+          : `${cpp}.${this.id(f)}`;
       } else if (step.kind === "subscript") {
         if (t.k === "ref" && t.ptr) {
           // p[i]: what lies i of its type after what p names, (p + i * SIZEOF(type))^ (CODESYS "Index access to pointers")
@@ -9710,10 +9779,12 @@ class Writer {
         names: { declared: string; m: string; t: T; dir: string }[] = [];
       if (this.typeIds.has(name)) lines.push("    uint16_t TYPE__;");
       for (const b of fb.varBlocks) {
+        if (this.statics.has(b))
+          fail(
+            `${name}: VAR_STAT (a static variable of the C++ code does that)`,
+          );
         if (
-          !["VAR_INPUT", "VAR_OUTPUT", "VAR", "VAR_STAT", "VAR_INST"].includes(
-            b.blockType,
-          )
+          !["VAR_INPUT", "VAR_OUTPUT", "VAR", "VAR_STAT"].includes(b.blockType)
         )
           continue;
         for (const d of b.declarations) {
