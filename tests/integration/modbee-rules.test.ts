@@ -165,8 +165,8 @@ FUNCTION_BLOCK Chain
 VAR_INPUT v : DINT; next : REFERENCE TO Chain; END_VAR VAR_OUTPUT total : DINT; END_VAR
 IF __ISVALIDREF(next) THEN next(); total := v + 2 * next.total; ELSE total := v; END_IF;
 END_FUNCTION_BLOCK
-PROGRAM Main VAR p : Parity; e : BOOL; a : Node; sum : DINT; c1 : Chain; END_VAR
-e := p.IsEven(n := 10); sum := a.Sum(); c1();
+PROGRAM Main VAR p : Parity; e : BOOL; a, b : Node; sum : DINT; c1 : Chain; END_VAR
+e := p.IsEven(n := 10); a.next := b; sum := a.Sum(); c1();
 END_PROGRAM`);
     expect(r.errors).toEqual([]);
     expect(new Set(r.modbee!.recursion.bodies)).toEqual(new Set(["PARITY__ISEVEN", "PARITY__ISODD", "NODE__SUM", "CHAIN__body"]));

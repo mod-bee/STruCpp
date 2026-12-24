@@ -1,5 +1,6 @@
 // The `modbee` C++ writer (README.md here; modbee-plc LEAN-RUNTIME-DESIGN.md 6.1): plain values and structs, free
 // functions taking `plc::Ctx&`, the data image in `ctx.ram`, ModBee's results where C++ leaves them undefined.
+import { Instances } from "./instances.js";
 import { Rules, type RuleError } from "./rules.js";
 import type {
   AccessPathStep,
@@ -313,7 +314,7 @@ const CPP_BLOCK_MACROS = [
 ];
 
 /** What the writer knows of a type, resolved from a TypeReference. */
-type T =
+export type T =
   | { k: "elem"; name: string; e: Elem }
   | { k: "string"; n: number; wide: boolean }
   | { k: "array"; dims: { lo: number; hi: number }[]; of: T }
@@ -1118,13 +1119,14 @@ class Writer {
   /**
    * A call of the method of the instance's own type (design 4.3): `ctx.link[ctx.vt[type] + method]`, the type number
    * read from the instance. Each method name has one number in every type's row, so a call through an interface finds
-   * it as one through a reference to a base block does.
+   * it as one through a reference to a base block does. `obj` is what names the instance, for the recursion check.
    */
   private dispatchCall(
     type: string,
     method: string,
     ptr: string,
     args: string[],
+    obj?: Expression,
   ): string {
     const key = method || "BODY";
     let no = this.methodNo.get(key);
@@ -1133,9 +1135,14 @@ class Writer {
       this.methodNo.set(key, no);
     }
     this.dispatchSigs.set(`${type}__${key}`, { type, method });
-    if (this.body) this.edge(`?${type}?${key}`);
+    if (this.body)
+      this.edge(
+        `?${type}?${key}?${obj ? this.asked.push({ body: this.body, obj }) - 1 : ""}`,
+      );
     return `plc::Method<${type}__${key}__fn>::call(ctx, ${ptr}, ${no}, ${this.site()}${args.map((x) => `, ${x}`).join("")})`;
   }
+  /** The instances of calls whose method or body the instance's type chooses, for the recursion check. */
+  private asked: { body: string; obj: Expression }[] = [];
   /** The function an entry point is called through: by name in its own unit, else through its link slot. */
   private fn(sym: string): string {
     if (this.body) this.edge(sym);
@@ -3979,6 +3986,7 @@ class Writer {
     type: string,
     name: string,
     dyn: boolean,
+    from?: Expression,
   ): Place {
     const pr = this.propOf(type, name)!,
       t = this.resolve(pr.decl.type);
@@ -3986,14 +3994,14 @@ class Writer {
     // call graph of the recursion check takes each call written)
     if ((dyn && this.typeIds.has(type)) || this.ifaces.has(type)) {
       const ptr = this.ifaces.has(type) ? obj : `&(${obj})`;
-      const read = () => this.dispatchCall(type, `${name}__GET`, ptr, []);
+      const read = () => this.dispatchCall(type, `${name}__GET`, ptr, [], from);
       return {
         k: "prop",
         t,
         get get() {
           return read();
         },
-        set: (v) => this.dispatchCall(type, `${name}__SET`, ptr, [v]),
+        set: (v) => this.dispatchCall(type, `${name}__SET`, ptr, [v], from),
       };
     }
     const self = `static_cast<::${pr.owner}*>(&(${obj}))`;
@@ -4101,7 +4109,10 @@ class Writer {
         text: `${this.fn(`${found.owner}__${m}`)}(ctx, static_cast<::${found.owner}*>(&(${self}))${args.map((x) => `, ${x}`).join("")})`,
         ret,
       };
-    return { text: this.dispatchCall(type, m, ptr ?? `&(${self})`, args), ret };
+    return {
+      text: this.dispatchCall(type, m, ptr ?? `&(${self})`, args, obj),
+      ret,
+    };
   }
 
   private writeFunction(f: FunctionDeclaration): void {
@@ -4116,6 +4127,8 @@ class Writer {
       name,
       name,
       this.ownSizes(f.varBlocks, ["VAR", "VAR_TEMP"], ret),
+      f.attributes,
+      f.sourceSpan,
     );
     this.c.push(`${this.fnSignature(f)} {`);
     this.level();
@@ -5438,8 +5451,9 @@ class Writer {
   }
   /**
    * The recursions: groups of bodies that call each other in a cycle (directly, through others, or through a method
-   * or body chosen by the instance's type). As CODESYS: a function must not be recursive (C0224 "Call Recursion"); a
-   * method or block body may, and without {attribute 'estimated-stack-usage' := '<bytes>'} a warning says the stack
+   * or body chosen by the instance's type: of the blocks that ever get there, instances.ts). As CODESYS: a function
+   * must not be recursive (C0224 "Call Recursion"); a method or block body may, and so may a function that is called
+   * again only through an interface or a reference, whose instance may be another one. For these, and without {attribute 'estimated-stack-usage' := '<bytes>'} a warning says the stack
    * is not known (C0298). A group gets room for as many trips round it (each trip all its bodies' frames, at least 8
    * bytes) as the attribute's bytes hold, at least one, else RECURSION_LEVELS. A task's room is the most calls of
    * recursive bodies on any of its paths; each such body counts its calls (plc::Level) and faults CALL_DEPTH past it.
@@ -5447,19 +5461,51 @@ class Writer {
    */
   private stackUse: ModbeeOutput["stack"] = { calls: {}, groups: [] };
   private recursion(taskFns: string[]): ModbeeOutput["recursion"] {
-    const next = (n: string): string[] => {
-      const out: string[] = [];
-      for (const x of this.calls.get(n) ?? []) {
-        const d = /^\?(\w+)\?(\w+)$/.exec(x);
-        if (!d) out.push(x);
-        else
-          for (const c of this.candidates(d[1]!)) {
-            const f = this.implOf(c, d[2]!);
-            if (f) out.push(f);
-          }
+    let instances: Instances | undefined;
+    // the calls of each body, and those that are certain: of a function, or of one method whatever the instance
+    const all = new Map<string, string[]>(),
+      certain = new Map<string, string[]>();
+    for (const [n, to] of this.calls) {
+      const out = new Set<string>(),
+        sure = new Set<string>();
+      for (const x of to) {
+        const d = /^\?(\w+)\?(\w+)\?(\d*)$/.exec(x);
+        if (!d) {
+          out.add(x);
+          sure.add(x);
+          continue;
+        }
+        const from = d[3] ? this.asked[Number(d[3])] : undefined;
+        instances ??= new Instances({
+          ast: this.ast,
+          functions: this.functions,
+          fbs: this.fbs,
+          programs: this.programs,
+          ifaces: this.ifaces,
+          types: this.types,
+          globals: this.allGlobalBlocks(),
+          resolve: (r) => this.resolve(r),
+          chain: (b) => this.chain(b),
+          candidates: (t) => this.candidates(t),
+          methodOf: (t, m) => this.methodOf(t, m),
+          propOf: (t, q) => this.propOf(t, q),
+        });
+        const may = from && instances.of(from.body, from.obj);
+        const fs = new Set<string>();
+        for (const c of this.candidates(d[1]!)) {
+          const f = !may || may.has(c) ? this.implOf(c, d[2]!) : undefined;
+          if (f) fs.add(f);
+        }
+        for (const f of fs) out.add(f);
+        const own =
+          from?.obj.kind === "VariableExpression" &&
+          from.obj.name.toUpperCase() === "THIS";
+        if (own && fs.size === 1) sure.add([...fs][0]!);
       }
-      return out;
-    };
+      all.set(n, [...out]);
+      certain.set(n, [...sure]);
+    }
+    const next = (n: string): string[] => all.get(n) ?? [];
     const nodes = [...new Set([...this.frames.keys(), ...this.calls.keys()])];
     // strongly connected components (Tarjan), in the order they close: callees before callers
     const index = new Map<string, number>(),
@@ -5506,16 +5552,17 @@ class Writer {
             (a.f!.at?.startLine ?? 0) - (b.f!.at?.startLine ?? 0) ||
             (a.f!.at?.startCol ?? 0) - (b.f!.at?.startCol ?? 0),
         );
-      const fn = own.find((x) => fnNames.has(x.m));
-      if (fn) {
-        // the way round from the function back to it
-        const path = [fn.m],
+      // the way round from a function back to it
+      const round = (
+        from: string,
+        calls: Map<string, string[]>,
+      ): string | undefined => {
+        const path = [from],
           seen = new Set(path);
         const find = (l: string): boolean => {
-          for (const n of next(l)) {
-            if (groupOf.get(n) !== g) continue;
-            if (n === fn.m) return true;
-            if (seen.has(n)) continue;
+          for (const n of calls.get(l) ?? []) {
+            if (n === from) return true;
+            if (groupOf.get(n) !== g || seen.has(n)) continue;
             seen.add(n);
             path.push(n);
             if (find(n)) return true;
@@ -5523,10 +5570,17 @@ class Writer {
           }
           return false;
         };
-        find(fn.m);
-        const shown = (n: string) => this.frames.get(n)?.shown ?? n;
+        return find(from)
+          ? [...path, from]
+              .map((n) => this.frames.get(n)?.shown ?? n)
+              .join(" -> ")
+          : undefined;
+      };
+      const fns = own.filter((x) => fnNames.has(x.m));
+      const fn = fns.find((x) => round(x.m, certain));
+      if (fn) {
         this.errors.push({
-          message: `Call Recursion: ${[...path, fn.m].map(shown).join(" -> ")} (a function must not call itself, directly or through other calls)`,
+          message: `Call Recursion: ${round(fn.m, certain)} (a function must not call itself, directly or through other calls)`,
           line: fn.f!.at?.startLine ?? 0,
           ...(fn.f!.at?.file ? { file: fn.f!.at.file } : {}),
         });
@@ -5548,7 +5602,7 @@ class Writer {
       const at = own[0];
       if (!usage.length && at)
         this.warnings.push({
-          message: `Calculation of stack usage incomplete because of recursive calls, starting at '${at.f!.shown}': room is kept for ${RECURSION_LEVELS} levels; {attribute 'estimated-stack-usage' := '<bytes>'} on it gives the bytes the recursion needs`,
+          message: `Calculation of stack usage incomplete because of recursive calls, starting at '${at.f!.shown}': room is kept for ${RECURSION_LEVELS} levels; {attribute 'estimated-stack-usage' := '<bytes>'} on it gives the bytes the recursion needs${fns[0] ? ` (a function may be called again through an interface or a reference: ${round(fns[0].m, all)})` : ""}`,
           line: at.f!.at?.startLine ?? 0,
           column: at.f!.at?.startCol ?? 0,
           ...(at.f!.at?.file ? { file: at.f!.at.file } : {}),
@@ -6815,6 +6869,14 @@ class Writer {
             owner,
             f,
             t.k === "ref" || (chain.length === 1 && base.dyn === true),
+            name === "__LV__"
+              ? undefined
+              : {
+                  ...e,
+                  accessChain: chain.slice(0, si),
+                  subscripts: [],
+                  fieldAccess: [],
+                },
           );
           continue;
         }
@@ -7147,10 +7209,10 @@ class Writer {
         `${ind}${inst.cpp}.${this.id(name)} = ${this.expr(a.value, ft)};`,
       );
     }
+    const named = call.instance ?? this.nameExpr(call.functionName);
     const body =
-      this.typeIds.has(t.name) &&
-      this.dynamicObject(call.instance ?? this.nameExpr(call.functionName))
-        ? this.dispatchCall(t.name, "", `&(${inst.cpp})`, [])
+      this.typeIds.has(t.name) && this.dynamicObject(named)
+        ? this.dispatchCall(t.name, "", `&(${inst.cpp})`, [], named)
         : `${this.fn(`${t.name}__body`)}(ctx, &(${inst.cpp}))`;
     // an instance a task of its own runs: the program's call passes its inputs only (6.8.2 e)
     const tasked = this.chain(t.name).some((q) =>

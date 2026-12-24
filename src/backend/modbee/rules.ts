@@ -287,28 +287,22 @@ export class Rules {
   }
 
   /** The variable `name` of a body, and its type's name (upper case). */
+  /** The type of a variable that is no reference: an instance of a block is of that block itself. */
   private varType(blocks: VarBlock[], name: string): string | undefined {
     for (const b of blocks)
       for (const d of b.declarations)
         if (d.names.some((n) => n.toUpperCase() === name))
-          return d.type.name.toUpperCase();
+          return (d.type.referenceKind ?? "none") === "none"
+            ? d.type.name.toUpperCase()
+            : undefined;
     return undefined;
-  }
-
-  /** The block types that are `fb` or derive from it (a method call through it may run any of their methods). */
-  private derivedOf(fb: string): string[] {
-    const out = [fb];
-    for (let i = 0; i < out.length; i++)
-      for (const [n, f] of this.pous.fbs)
-        if (f.extends?.toUpperCase() === out[i] && !out.includes(n))
-          out.push(n);
-    return out;
   }
 
   /**
    * A FUNCTION must not call itself, directly or through other calls (CODESYS C0224 "Call Recursion"); methods and
-   * block bodies may (their room: the IDE's, CompileResult.recursion). The calls: of functions, of block instances
-   * (the block's body), of methods (each type's own, an instance's type or a derived one).
+   * block bodies may (their room: the IDE's, CompileResult.recursion). The calls that are certain: of functions, of
+   * block instances (the block's body), of an instance's methods. What a call through THIS, a reference or an interface
+   * runs is the writer's to say (its recursion()).
    */
   private recursion(): void {
     const edges = new Map<string, Set<string>>();
@@ -316,18 +310,16 @@ export class Rules {
     for (const b of bodies) {
       const to = new Set<string>();
       const methodsOf = (type: string, m: string) => {
-        for (const t of this.derivedOf(type)) {
-          let cur: string | undefined = t;
-          // the method the type has, its own or inherited
-          while (cur) {
-            const f = this.pous.fbs.get(cur);
-            if (!f) break;
-            if (f.methods.some((x) => x.name.toUpperCase() === m)) {
-              to.add(`${cur}.${m}`);
-              break;
-            }
-            cur = f.extends?.toUpperCase();
+        let cur: string | undefined = type;
+        // the method the type has, its own or inherited
+        while (cur) {
+          const f = this.pous.fbs.get(cur);
+          if (!f) break;
+          if (f.methods.some((x) => x.name.toUpperCase() === m)) {
+            to.add(`${cur}.${m}`);
+            break;
           }
+          cur = f.extends?.toUpperCase();
         }
       };
       for (const s of b.body)
@@ -348,11 +340,9 @@ export class Rules {
             if (o.kind === "VariableExpression" && !o.fieldAccess.length) {
               const on = o.name.toUpperCase();
               const t =
-                on === "THIS" && b.fb
-                  ? b.fb.name.toUpperCase()
-                  : on === "SUPER" && b.fb?.extends
-                    ? b.fb.extends.toUpperCase()
-                    : this.varType(b.blocks, on);
+                on === "SUPER" && b.fb?.extends
+                  ? b.fb.extends.toUpperCase()
+                  : this.varType(b.blocks, on);
               if (t && this.pous.fbs.has(t)) methodsOf(t, m);
             }
           }
