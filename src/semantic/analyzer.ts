@@ -38,6 +38,7 @@ import type {
 } from "../frontend/ast.js";
 import { hasAttribute } from "../frontend/ast.js";
 import type { CompileError, SourceSpan } from "../types.js";
+import { isCopy } from "../frontend/lower-program-members.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
 import { isQualifiedOnly } from "../frontend/attributes.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
@@ -752,7 +753,10 @@ export class SemanticAnalyzer {
       ast.types.filter((t) => t.inline === undefined),
     );
     add("a function", ast.functions);
-    add("a function block", ast.functionBlocks);
+    add(
+      "a function block",
+      ast.functionBlocks.filter((fb) => !fb.ofProgram),
+    );
     add("an interface", ast.interfaces);
     add("a program", ast.programs);
   }
@@ -984,7 +988,7 @@ export class SemanticAnalyzer {
     // Register function block declarations
     for (const fbDecl of ast.functionBlocks) {
       try {
-        this.symbolTables.globalScope.defineOrReplace({
+        const symbol: FunctionBlockSymbol = {
           name: fbDecl.name,
           kind: "functionBlock",
           declaration: fbDecl,
@@ -992,7 +996,9 @@ export class SemanticAnalyzer {
           outputs: [],
           inouts: [],
           locals: [],
-        });
+        };
+        if (fbDecl.ofProgram) this.symbolTables.defineProgramMembers(symbol);
+        else this.symbolTables.globalScope.defineOrReplace(symbol);
 
         // Create local scope for function block
         const scope = this.symbolTables.createFBScope(fbDecl.name);
@@ -1334,7 +1340,7 @@ export class SemanticAnalyzer {
                 );
               } else if (decl.address && decl.addressKind === "partly") {
                 // its place comes from VAR_CONFIG (checkPartlyLocated)
-              } else if (decl.address) {
+              } else if (decl.address && !isCopy(decl)) {
                 const parsed = parseAddress(decl.address);
                 if (parsed) {
                   this.locatedVars.push({
@@ -6411,6 +6417,13 @@ export class SemanticAnalyzer {
     const declared = this.buildVarTypeMap(program.declaration.varBlocks);
     const member = declared.get(wanted);
     if (member !== undefined) return { type: member, steps: steps.slice(1) };
+    const own = this.symbolTables.lookupFunctionBlock(name)?.declaration;
+    if (
+      [...(own?.methods ?? []), ...(own?.properties ?? [])].some(
+        (m) => m.name.toUpperCase() === wanted,
+      )
+    )
+      return { type: name.toUpperCase(), steps };
     if (declared.size > 0)
       this.addError(
         `'${first.name}' is not a variable of program '${program.name}'`,
@@ -6877,6 +6890,24 @@ export class SemanticAnalyzer {
           (nameToCheck.toUpperCase() === "BIT"
             ? ": CODESYS's BIT, one bit of a byte, is not supported; use BOOL, or the bits of a BYTE (b.0)"
             : ""),
+        typeRef.sourceSpan.startLine,
+        typeRef.sourceSpan.startCol,
+        typeRef.sourceSpan.file,
+      );
+      return;
+    }
+
+    // a program is no type (its one instance is its name): the modbee output
+    // has no other, nor has either of one with methods
+    const upper = nameToCheck.toUpperCase();
+    if (
+      !this.testTypeNames.has(upper) &&
+      this.symbolTables.globalScope.lookup(upper)?.kind === "program" &&
+      (this.rules.programsByName === true ||
+        this.symbolTables.programMembers.has(upper))
+    ) {
+      this.addError(
+        `'${nameToCheck}' is a PROGRAM, not a type: it is called and read by its name, or make it a FUNCTION_BLOCK`,
         typeRef.sourceSpan.startLine,
         typeRef.sourceSpan.startCol,
         typeRef.sourceSpan.file,

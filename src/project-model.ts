@@ -601,7 +601,7 @@ export class ProjectModelBuilder {
     }
 
     for (const fb of ast.functionBlocks) {
-      this.processFunctionBlock(fb);
+      if (!fb.ofProgram) this.processFunctionBlock(fb);
     }
 
     // Second pass: process configurations and validate references

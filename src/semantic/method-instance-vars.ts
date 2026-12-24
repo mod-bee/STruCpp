@@ -20,6 +20,10 @@ import type {
   VarBlock,
   VariableExpression,
 } from "../frontend/ast.js";
+import {
+  toProjectVarDeclaration,
+  type ProjectModel,
+} from "../project-model.js";
 import { fbLineage } from "./fb-lifecycle.js";
 
 /**
@@ -70,7 +74,10 @@ function instNames(m: MethodDeclaration): string[] {
     .flatMap((b) => b.declarations.flatMap((d) => d.names));
 }
 
-export function lowerMethodInstanceVars(ast: CompilationUnit): void {
+export function lowerMethodInstanceVars(
+  ast: CompilationUnit,
+  model?: ProjectModel,
+): void {
   // the names first: a derived block's method may have a variable the base's method of that name has too
   const named = new Map<MethodDeclaration, Map<string, string>>();
   for (const fb of ast.functionBlocks) {
@@ -100,7 +107,18 @@ export function lowerMethodInstanceVars(ast: CompilationUnit): void {
   for (const fb of ast.functionBlocks)
     for (const m of fb.methods) {
       const names = named.get(m);
-      if (names) hoist(fb, m, names);
+      if (!names) continue;
+      const moved = hoist(fb, m, names);
+      if (!fb.ofProgram) continue;
+      // a program's: its own variables, which both outputs take from it
+      const name = fb.name.toUpperCase();
+      ast.programs
+        .find((p) => p.name.toUpperCase() === name)
+        ?.varBlocks.push(...moved);
+      const vars = model?.programs.get(name)?.varDeclarations;
+      for (const b of moved)
+        for (const d of b.declarations)
+          for (const n of d.names) vars?.push(toProjectVarDeclaration(n, d, b));
     }
 }
 
@@ -108,7 +126,7 @@ function hoist(
   fb: FunctionBlockDeclaration,
   m: MethodDeclaration,
   names: Map<string, string>,
-): void {
+): VarBlock[] {
   const moved: VarBlock[] = [];
   for (const block of m.varBlocks) {
     if (block.blockType !== "VAR_INST") continue;
@@ -154,4 +172,5 @@ function hoist(
         f.controlVariable = to(f.controlVariable);
       }
     });
+  return moved;
 }

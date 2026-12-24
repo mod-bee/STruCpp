@@ -239,7 +239,12 @@ function bodies(
             ]),
             ...programInstances,
           ]
-        : [],
+        : ast.functionBlocks
+            .filter((f) => f.ofProgram)
+            .map((f): [string, string] => [
+              f.name.toUpperCase(),
+              f.name.toUpperCase(),
+            ]),
     );
   for (const prog of ast.programs) {
     const types = named();
@@ -338,7 +343,11 @@ function superBodyCalls(
 }
 
 /** Each `SUPER.member` / `SUPER.method()` use in `stmts`. */
-function superMemberUses(stmts: readonly Statement[]): SourceSpan[] {
+const superMemberUses = (stmts: readonly Statement[]): SourceSpan[] =>
+  pathsFrom("SUPER", stmts);
+
+/** The calls and variables that begin with `root`: `THIS^.a`, `SUPER^.M()`. */
+function pathsFrom(root: string, stmts: readonly Statement[]): SourceSpan[] {
   const spans: SourceSpan[] = [];
   for (const stmt of stmts) {
     walkAST(stmt, (n) => {
@@ -346,12 +355,12 @@ function superMemberUses(stmts: readonly Statement[]): SourceSpan[] {
         n.kind === "FunctionCallExpression" &&
         (n as FunctionCallExpression).functionName
           .toUpperCase()
-          .startsWith("SUPER.")
+          .startsWith(`${root}.`)
       ) {
         spans.push(n.sourceSpan);
       } else if (
         n.kind === "VariableExpression" &&
-        (n as VariableExpression).name.toUpperCase() === "SUPER"
+        (n as VariableExpression).name.toUpperCase() === root
       ) {
         spans.push(n.sourceSpan);
       }
@@ -390,6 +399,8 @@ export function checkFunctionBlockRules(
   checkInstanceInitializers(ast, family, seesInside, err);
   checkDeclarations(ast, family, isFunctionBlockType, err);
   checkSuper(contexts, err);
+  checkProperties(ast, family, err);
+  checkProgramMembers(contexts, err);
   checkMemberAccess(contexts, family, programInstances, err);
   return errors;
 }
@@ -853,6 +864,99 @@ function checkDeclarations(
   }
 }
 
+/**
+ * PROPERTY ABSTRACT and FINAL (CODESYS "Object: Property": ABSTRACT "has a
+ * missing implementation, and the implementation is provided by the derived
+ * FB"; TwinCAT: FINAL "cannot be overwritten"), as those of a method
+ * (IEC 61131-3 6.6.5.8.2, 6.6.5.5.4); and the variables a GET or SET may have
+ * ("additional local variables", but no "additional input variables" or
+ * "additional output variables").
+ */
+function checkProperties(
+  ast: CompilationUnit,
+  family: Family,
+  err: (message: string, span: SourceSpan) => void,
+): void {
+  for (const fb of ast.functionBlocks) {
+    const bases = family.lineage(fb).slice(1);
+    for (const p of fb.properties) {
+      const shown = `PROPERTY '${p.name}'`;
+      if (p.isAbstract) {
+        if (!fb.isAbstract)
+          err(
+            `${shown} is ABSTRACT but ${blockKeyword(fb)} '${fb.name}' is not: only an ABSTRACT function block has ABSTRACT properties`,
+            p.sourceSpan,
+          );
+        if (p.isFinal)
+          err(
+            `${shown} of '${fb.name}' cannot be both ABSTRACT and FINAL`,
+            p.sourceSpan,
+          );
+        const code = p.getter?.[0] ?? p.setter?.[0];
+        if (code)
+          err(
+            `${shown} of '${fb.name}' is ABSTRACT and has no code of its own: a derived function block gives it`,
+            code.sourceSpan,
+          );
+      }
+      const final = bases.find((b) =>
+        b.properties.some((q) => q.isFinal && sameName(q, p)),
+      );
+      if (final)
+        err(
+          `Cannot override FINAL property '${p.name}' of '${final.name}'`,
+          p.sourceSpan,
+        );
+    }
+    for (const m of fb.methods) {
+      if (!m.accessorOf) continue;
+      for (const b of m.varBlocks) {
+        if (b.sourceSpan === m.sourceSpan) continue; // the value SET is given
+        if (["VAR", "VAR_TEMP", "VAR_STAT"].includes(b.blockType)) continue;
+        err(
+          `The ${m.accessorOf} has no ${b.blockType}: only variables of its own, under VAR, VAR_TEMP or VAR_STAT`,
+          b.sourceSpan,
+        );
+      }
+    }
+    if (fb.isAbstract) continue;
+    const lineage = [fb, ...bases];
+    const reported = new Set<string>();
+    for (const base of bases)
+      for (const p of base.properties) {
+        const key = p.name.toUpperCase();
+        if (!p.isAbstract || reported.has(key)) continue;
+        const nearest = lineage
+          .flatMap((b) => b.properties)
+          .find((q) => sameName(q, p));
+        if (!nearest?.isAbstract) continue;
+        reported.add(key);
+        err(
+          `${blockKeyword(fb)} '${fb.name}' does not implement ABSTRACT property '${p.name}' of '${base.name}'`,
+          fb.sourceSpan,
+        );
+      }
+  }
+}
+
+const sameName = (a: { name: string }, b: { name: string }): boolean =>
+  a.name.toUpperCase() === b.name.toUpperCase();
+
+/** THIS "is available to all function blocks" (CODESYS "THIS"): a program's methods have none. */
+function checkProgramMembers(
+  contexts: readonly BodyContext[],
+  err: (message: string, span: SourceSpan) => void,
+): void {
+  for (const ctx of contexts) {
+    if (!ctx.fb?.ofProgram) continue;
+    for (const span of pathsFrom("THIS", ctx.stmts))
+      err(
+        `THIS is the instance of a FUNCTION_BLOCK; a method or property of PROGRAM '${ctx.fb.name}' names its variables and methods directly`,
+        span,
+      );
+  }
+}
+
 /** SUPER() and SUPER.member (6.6.5.7.3, 6.6.7.2.9). */
 function checkSuper(
   contexts: readonly BodyContext[],
@@ -935,7 +1039,9 @@ function checkMemberAccess(
   };
 
   for (const ctx of contexts) {
-    const caller = ctx.fb;
+    // a program's body is inside it for its own methods and properties
+    const own = ctx.program ? family.get(ctx.program) : undefined;
+    const caller = ctx.fb ?? (own?.ofProgram ? own : undefined);
     const reportVar = (
       hit: DeclaredVar,
       name: string,

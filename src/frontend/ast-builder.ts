@@ -7,6 +7,7 @@
  * the parser into the Abstract Syntax Tree (AST) defined in ast.ts.
  */
 
+import { walkAST } from "../ast-utils.js";
 import { directAddressName, normaliseDirectAddress } from "./direct-address.js";
 import type { CstNode, IToken } from "chevrotain";
 import type {
@@ -267,6 +268,22 @@ function qualifiedIdentifierNames(node: CstNode): string[] {
   return getAllTokens((node.children as CstChildren).Identifier)
     .sort((a, b) => a.startOffset - b.startOffset)
     .map((t) => t.image);
+}
+
+/** The words of `abstractOrFinal` or `methodModifier` nodes, upper-cased. */
+function modifiersOf(
+  nodes: CstChildren[string] | undefined,
+): ReadonlySet<string> {
+  return new Set(
+    getAllNodes(nodes).flatMap((n) => Object.keys(n.children as CstChildren)),
+  );
+}
+
+/** A method's or property's access specifier, PUBLIC when none is written. */
+function memberVisibility(children: CstChildren): Visibility {
+  const access = getFirstNode(children.memberAccess);
+  const word = access && Object.keys(access.children as CstChildren)[0];
+  return (word as Visibility | undefined) ?? "PUBLIC";
 }
 
 /** Whether a declaration's access specifier is INTERNAL (`FUNCTION INTERNAL f`, IEC 61131-3 6.9.2). */
@@ -990,6 +1007,7 @@ export class ASTBuilder {
     const varAccessBlocks = getAllNodes(children.varAccessBlock).map((n) =>
       this.buildVarAccessBlock(n),
     );
+    const { methods, properties } = this.buildMembers(children, name);
 
     const body: Statement[] = [];
     // Statements are wrapped in a statementList node
@@ -1009,6 +1027,9 @@ export class ASTBuilder {
       declaredName,
       varBlocks,
       ...(varAccessBlocks.length > 0 ? { varAccessBlocks } : {}),
+      ...(methods.length > 0 || properties.length > 0
+        ? { methods, properties }
+        : {}),
       body,
     };
   }
@@ -1092,8 +1113,9 @@ export class ASTBuilder {
       : "";
 
     // Check for ABSTRACT/FINAL modifiers
-    const isAbstract = !!children.ABSTRACT;
-    const isFinal = !!children.FINAL;
+    const modifiers = modifiersOf(children.abstractOrFinal);
+    const isAbstract = modifiers.has("ABSTRACT");
+    const isFinal = modifiers.has("FINAL");
 
     // EXTENDS and IMPLEMENTS name blocks and interfaces, qualified or not
     const dotted = (n: CstNode): string =>
@@ -1118,15 +1140,7 @@ export class ASTBuilder {
       varBlocks.push(this.buildVarBlock(varBlockNode));
     }
 
-    const methods: MethodDeclaration[] = [];
-    for (const methodNode of getAllNodes(children.methodDeclaration)) {
-      methods.push(this.buildMethodDeclaration(methodNode));
-    }
-
-    const properties: PropertyDeclaration[] = [];
-    for (const propNode of getAllNodes(children.propertyDeclaration)) {
-      properties.push(this.buildPropertyDeclaration(propNode));
-    }
+    const { methods, properties } = this.buildMembers(children, name);
 
     const body: Statement[] = [];
     // Statements are wrapped in a statementList node
@@ -1283,15 +1297,13 @@ export class ASTBuilder {
     // Access specifier: PUBLIC when none is written, as in CODESYS and
     // TwinCAT ("Object: Method": "PUBLIC ... corresponds to having no access
     // modifier"); IEC 61131-3 6.6.5.9 makes it PROTECTED.
-    let visibility: Visibility = "PUBLIC";
-    if (children.PROTECTED) visibility = "PROTECTED";
-    else if (children.PRIVATE) visibility = "PRIVATE";
-    else if (children.INTERNAL) visibility = "INTERNAL";
+    const visibility = memberVisibility(children);
 
     // Modifiers
-    const isAbstract = !!children.ABSTRACT;
-    const isFinal = !!children.FINAL;
-    const isOverride = !!children.OVERRIDE;
+    const modifiers = modifiersOf(children.methodModifier);
+    const isAbstract = modifiers.has("ABSTRACT");
+    const isFinal = modifiers.has("FINAL");
+    const isOverride = modifiers.has("OVERRIDE");
 
     // Optional return type
     const returnType = this.writtenType(children);
@@ -1369,6 +1381,156 @@ export class ASTBuilder {
     };
   }
 
+  /** The methods and properties of a block or program. */
+  private buildMembers(
+    children: CstChildren,
+    owner: string,
+  ): { methods: MethodDeclaration[]; properties: PropertyDeclaration[] } {
+    const methods = getAllNodes(children.methodDeclaration).map((n) =>
+      this.buildMethodDeclaration(n),
+    );
+    const properties = getAllNodes(children.propertyDeclaration).map((n) => {
+      const built = this.buildPropertyDeclaration(n);
+      const c = n.children as CstChildren;
+      // `PROPERTY ABSTRACT P : INT END_PROPERTY`: both accessors, as on an interface
+      const p =
+        built.isAbstract && !built.getter && !built.setter
+          ? { ...built, getter: [], setter: [] }
+          : built;
+      this.accessorMethod(
+        owner,
+        p,
+        "GET",
+        getFirstNode(c.propertyGetter),
+        methods,
+      );
+      this.accessorMethod(
+        owner,
+        p,
+        "SET",
+        getFirstNode(c.propertySetter),
+        methods,
+      );
+      return p;
+    });
+    return { methods, properties };
+  }
+
+  /**
+   * A GET or SET with variables of its own (CODESYS "Object: Property": "the
+   * code can contain additional local variables") becomes a private method of
+   * the block, which the accessor calls: `P := __B__P__GET__BODY();` and
+   * `__B__P__SET__BODY(P := P);`. Everything about a method's variables then holds
+   * for them. The block's name in it keeps a derived block's apart.
+   */
+  private accessorMethod(
+    owner: string,
+    p: PropertyDeclaration,
+    which: "GET" | "SET",
+    node: CstNode | undefined,
+    methods: MethodDeclaration[],
+  ): void {
+    const sections = node
+      ? getAllNodes((node.children as CstChildren).methodVarBlock)
+      : [];
+    const body = which === "GET" ? p.getter : p.setter;
+    if (!node || sections.length === 0 || !body) return;
+    const saved = [this.currentConstantMap, this.localConstants] as const;
+    this.currentConstantMap = new Map(this.currentConstantMap);
+    this.localConstants = new Set(this.localConstants);
+    this.addLocalConstants(sections);
+    const varBlocks = sections.map((v) => this.buildMethodVarBlock(v));
+    // (built again: a constant of its own may stand in them)
+    const statements = this.extractStatementsFromList(
+      getFirstNode((node.children as CstChildren).statementList),
+    );
+    [this.currentConstantMap, this.localConstants] = saved;
+
+    const name = `__${owner}__${p.name}__${which}__BODY`;
+    const sourceSpan = nodeToSourceSpan(node);
+    const variable = (): VariableExpression => ({
+      kind: "VariableExpression",
+      sourceSpan,
+      name: p.name,
+      subscripts: [],
+      fieldAccess: [],
+      isDereference: false,
+    });
+    const call: FunctionCallExpression = {
+      kind: "FunctionCallExpression",
+      sourceSpan,
+      functionName: name,
+      arguments:
+        which === "GET"
+          ? []
+          : [
+              {
+                kind: "Argument",
+                sourceSpan,
+                name: p.name,
+                value: variable(),
+                isOutput: false,
+              },
+            ],
+    };
+    if (which === "GET") {
+      // the property's name is the result: the method's here
+      for (const s of statements)
+        walkAST(s, (n) => {
+          const v = n as VariableExpression;
+          if (
+            v.kind === "VariableExpression" &&
+            v.name.toUpperCase() === p.name.toUpperCase()
+          )
+            v.name = name;
+        });
+      p.getter = [
+        {
+          kind: "AssignmentStatement",
+          sourceSpan,
+          target: variable(),
+          value: call,
+        },
+      ];
+    } else p.setter = [{ kind: "FunctionCallStatement", sourceSpan, call }];
+    methods.push({
+      kind: "MethodDeclaration",
+      sourceSpan,
+      name,
+      declaredName: name,
+      accessorOf: `${which} of PROPERTY '${p.declaredName ?? p.name}'`,
+      visibility: "PRIVATE",
+      isAbstract: false,
+      isFinal: false,
+      isOverride: false,
+      varBlocks: [
+        ...varBlocks,
+        ...(which === "SET"
+          ? [
+              {
+                kind: "VarBlock" as const,
+                sourceSpan,
+                blockType: "VAR_INPUT" as const,
+                isConstant: false,
+                isRetain: false,
+                isNonRetain: false,
+                declarations: [
+                  {
+                    kind: "VarDeclaration" as const,
+                    sourceSpan,
+                    names: [p.name],
+                    type: p.type,
+                  },
+                ],
+              },
+            ]
+          : []),
+      ],
+      body: statements,
+      ...(which === "GET" ? { returnType: p.type } : {}),
+    });
+  }
+
   /**
    * Build a PropertyDeclaration from a propertyDeclaration CST node.
    */
@@ -1381,11 +1543,8 @@ export class ASTBuilder {
     const nameToken = getAllTokens(children.Identifier)[0];
     const name = nameToken?.image ?? "";
 
-    // Visibility modifier
-    let visibility: Visibility = "PUBLIC";
-    if (children.PRIVATE) visibility = "PRIVATE";
-    else if (children.PROTECTED) visibility = "PROTECTED";
-    else if (children.INTERNAL) visibility = "INTERNAL";
+    const visibility = memberVisibility(children);
+    const modifiers = modifiersOf(children.abstractOrFinal);
 
     // Property type
     const type: TypeReference = this.writtenType(children) ?? {
@@ -1423,6 +1582,8 @@ export class ASTBuilder {
         : {}),
       type,
       visibility,
+      ...(modifiers.has("ABSTRACT") ? { isAbstract: true as const } : {}),
+      ...(modifiers.has("FINAL") ? { isFinal: true as const } : {}),
       ...(getter !== undefined ? { getter } : {}),
       ...(setter !== undefined ? { setter } : {}),
     };

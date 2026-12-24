@@ -1354,6 +1354,17 @@ export class TypeChecker {
             ? expr.fieldAccess.map((name) => ({ kind: "field" as const, name }))
             : []);
         const first = chain[0];
+        // `Prg.P`: a property of the program, as of the instance it is
+        const property =
+          first?.kind === "field"
+            ? this.symbolTables
+                .lookupFunctionBlock(expr.name)
+                ?.declaration.properties.find(
+                  (q) => q.name.toUpperCase() === first.name.toUpperCase(),
+                )
+            : undefined;
+        if (property !== undefined && chain.length === 1)
+          return this.resolveNamedType(property.type.name);
         symbol =
           first?.kind === "field"
             ? this.symbolTables

@@ -508,7 +508,15 @@ export class SymbolTables {
     if (symbol?.kind === "functionBlock") {
       return symbol;
     }
-    return undefined;
+    return symbol?.kind === "program"
+      ? this.programMembers.get(name.toUpperCase())
+      : undefined;
+  }
+
+  /** The methods and properties of a program (lower-program-members.ts), by its name. */
+  readonly programMembers = new Map<string, FunctionBlockSymbol>();
+  defineProgramMembers(symbol: FunctionBlockSymbol): void {
+    this.programMembers.set(symbol.name.toUpperCase(), symbol);
   }
 
   /**

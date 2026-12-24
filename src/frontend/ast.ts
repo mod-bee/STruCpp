@@ -213,6 +213,12 @@ export interface ProgramDeclaration extends ASTNode, NamespaceScoped {
   varBlocks: VarBlock[];
   /** Its VAR_ACCESS blocks (Prog_Access_Decls, Table 47 9): access paths, not variables of the program. */
   varAccessBlocks?: VarAccessBlock[];
+  /**
+   * As written (CODESYS "Object: Method", "Object: Property": below a program
+   * too); moved to a block of the program's name by lower-program-members.ts.
+   */
+  methods?: MethodDeclaration[];
+  properties?: PropertyDeclaration[];
   body: Statement[];
 }
 
@@ -247,6 +253,12 @@ export interface FunctionBlockDeclaration extends ASTNode, NamespaceScoped {
    * instance, never the instance itself (6.6.5.2).
    */
   isClass?: boolean;
+  /**
+   * The methods and properties of the PROGRAM of this name
+   * (lower-program-members.ts): no type of its own, the program's instance is
+   * its only one.
+   */
+  ofProgram?: true;
   isAbstract: boolean;
   isFinal: boolean;
   extends?: string;
@@ -296,6 +308,8 @@ export interface MethodDeclaration extends ASTNode, NamespaceScoped {
   returnType?: TypeReference;
   varBlocks: VarBlock[];
   body: Statement[];
+  /** The code of a property's GET or SET that has variables of its own: "GET of PROPERTY 'P'". */
+  accessorOf?: string;
 }
 
 /**
@@ -333,6 +347,8 @@ export interface PropertyDeclaration extends ASTNode {
   declaredName?: string;
   type: TypeReference;
   visibility: Visibility;
+  isAbstract?: true;
+  isFinal?: true;
   getter?: Statement[];
   setter?: Statement[];
 }

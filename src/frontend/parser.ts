@@ -206,6 +206,49 @@ export class STParser extends CstParser {
     ]);
   });
 
+  public abstractOrFinal = this.RULE("abstractOrFinal", () => {
+    this.OR([
+      { ALT: () => this.CONSUME(tokens.ABSTRACT) },
+      { ALT: () => this.CONSUME(tokens.FINAL) },
+    ]);
+  });
+
+  /** PUBLIC, PRIVATE, PROTECTED or INTERNAL (IEC 61131-3 6.6.5.9) of a method or property. */
+  public memberAccess = this.RULE("memberAccess", () => {
+    this.OR({
+      DEF: [
+        { ALT: () => this.CONSUME(tokens.PUBLIC) },
+        { ALT: () => this.CONSUME(tokens.PRIVATE) },
+        { ALT: () => this.CONSUME(tokens.PROTECTED) },
+        // read as a word so it stays usable as a name
+        {
+          ALT: () => this.CONSUME(tokens.Identifier, { LABEL: "INTERNAL" }),
+          GATE: () => this.isInternalAhead(),
+        },
+      ],
+      IGNORE_AMBIGUITIES: true,
+    });
+  });
+
+  private memberAccessAhead(): boolean {
+    const t = this.LA(1).tokenType;
+    return (
+      t === tokens.PUBLIC ||
+      t === tokens.PRIVATE ||
+      t === tokens.PROTECTED ||
+      this.isInternalAhead()
+    );
+  }
+
+  /** ABSTRACT, FINAL or OVERRIDE of a method. */
+  public methodModifier = this.RULE("methodModifier", () => {
+    this.OR([
+      { ALT: () => this.CONSUME(tokens.ABSTRACT) },
+      { ALT: () => this.CONSUME(tokens.FINAL) },
+      { ALT: () => this.CONSUME(tokens.OVERRIDE) },
+    ]);
+  });
+
   private elementAccessAhead(next: TokenType[]): boolean {
     const t = this.LA(1);
     if (t.tokenType === tokens.PUBLIC) return true;
@@ -235,6 +278,9 @@ export class STParser extends CstParser {
           GATE: () => this.LA(1).tokenType === tokens.VAR_ACCESS,
         },
         { ALT: () => this.SUBRULE(this.varBlock) },
+        // CODESYS "Object: Method", "Object: Property": below a program too
+        { ALT: () => this.SUBRULE(this.methodDeclaration) },
+        { ALT: () => this.SUBRULE(this.propertyDeclaration) },
       ]);
     });
     this.OPTION(() => {
@@ -276,6 +322,9 @@ export class STParser extends CstParser {
     "functionBlockDeclaration",
     () => {
       this.CONSUME(tokens.FUNCTION_BLOCK);
+      // ABSTRACT and FINAL (semantic analysis catches contradictions), the
+      // access specifier before, between or after them
+      this.MANY6(() => this.SUBRULE(this.abstractOrFinal));
       this.OPTION7({
         GATE: () =>
           this.elementAccessAhead([
@@ -285,13 +334,7 @@ export class STParser extends CstParser {
           ]),
         DEF: () => this.SUBRULE(this.elementAccess),
       });
-      // Optional ABSTRACT and/or FINAL modifier (semantic analysis catches contradictions)
-      this.OPTION(() => {
-        this.CONSUME(tokens.ABSTRACT);
-      });
-      this.OPTION6(() => {
-        this.CONSUME(tokens.FINAL);
-      });
+      this.MANY7(() => this.SUBRULE2(this.abstractOrFinal));
       this.SUBRULE(this.identifierOrKeyword);
       // Optional EXTENDS clause
       // (qualified names: a block or interface of a namespace, IEC 61131-3 6.9)
@@ -345,6 +388,9 @@ export class STParser extends CstParser {
     // respectively". A body and properties are parsed as in a function
     // block so that the semantic checks can say why a class has neither.
     this.CONSUME(tokens.CLASS);
+    // ABSTRACT and FINAL (semantic analysis catches contradictions), the
+    // access specifier before, between or after them
+    this.MANY6(() => this.SUBRULE(this.abstractOrFinal));
     this.OPTION7({
       GATE: () =>
         this.elementAccessAhead([
@@ -354,13 +400,7 @@ export class STParser extends CstParser {
         ]),
       DEF: () => this.SUBRULE(this.elementAccess),
     });
-    // Optional ABSTRACT and/or FINAL modifier (semantic analysis catches contradictions)
-    this.OPTION(() => {
-      this.CONSUME(tokens.ABSTRACT);
-    });
-    this.OPTION6(() => {
-      this.CONSUME(tokens.FINAL);
-    });
+    this.MANY7(() => this.SUBRULE2(this.abstractOrFinal));
     this.SUBRULE(this.identifierOrKeyword);
     // Optional EXTENDS clause
     // (qualified names: a block or interface of a namespace, IEC 61131-3 6.9)
@@ -486,51 +526,14 @@ export class STParser extends CstParser {
    */
   public methodDeclaration = this.RULE("methodDeclaration", () => {
     this.CONSUME(tokens.METHOD);
-    // Optional visibility modifier
+    // ABSTRACT, FINAL, OVERRIDE in any order, the access specifier before,
+    // between or after them
+    this.MANY2(() => this.SUBRULE(this.methodModifier));
     this.OPTION({
-      GATE: () =>
-        this.LA(1).tokenType === tokens.PUBLIC ||
-        this.LA(1).tokenType === tokens.PRIVATE ||
-        this.LA(1).tokenType === tokens.PROTECTED ||
-        this.isInternalAhead(),
-      DEF: () => {
-        this.OR({
-          DEF: [
-            { ALT: () => this.CONSUME(tokens.PUBLIC) },
-            { ALT: () => this.CONSUME(tokens.PRIVATE) },
-            { ALT: () => this.CONSUME(tokens.PROTECTED) },
-            // INTERNAL (IEC 61131-3 6.6.5.9), read as a word so it stays
-            // usable as a name.
-            {
-              ALT: () =>
-                this.CONSUME2(tokens.Identifier, { LABEL: "INTERNAL" }),
-              GATE: () => this.isInternalAhead(),
-            },
-          ],
-          IGNORE_AMBIGUITIES: true,
-        });
-      },
+      GATE: () => this.memberAccessAhead(),
+      DEF: () => this.SUBRULE(this.memberAccess),
     });
-    // Optional ABSTRACT/FINAL/OVERRIDE (can appear in any combination and order)
-    this.MANY2(() => {
-      this.OR2({
-        DEF: [
-          {
-            ALT: () => this.CONSUME(tokens.ABSTRACT),
-            GATE: () => this.LA(1).tokenType === tokens.ABSTRACT,
-          },
-          {
-            ALT: () => this.CONSUME(tokens.FINAL),
-            GATE: () => this.LA(1).tokenType === tokens.FINAL,
-          },
-          {
-            ALT: () => this.CONSUME(tokens.OVERRIDE),
-            GATE: () => this.LA(1).tokenType === tokens.OVERRIDE,
-          },
-        ],
-        IGNORE_AMBIGUITIES: true,
-      });
-    });
+    this.MANY4(() => this.SUBRULE2(this.methodModifier));
     // The name: GET and SET name a property's accessors only, so a method may
     // be called Get or Set (CODESYS reserves neither).
     this.OR3([
@@ -607,28 +610,13 @@ export class STParser extends CstParser {
    */
   public propertyDeclaration = this.RULE("propertyDeclaration", () => {
     this.CONSUME(tokens.PROPERTY);
-    // Optional visibility modifier
+    // ABSTRACT, FINAL, the access specifier before, between or after them
+    this.MANY2(() => this.SUBRULE(this.abstractOrFinal));
     this.OPTION({
-      GATE: () =>
-        this.LA(1).tokenType !== tokens.Identifier || this.isInternalAhead(),
-      DEF: () => {
-        this.OR({
-          DEF: [
-            { ALT: () => this.CONSUME(tokens.PUBLIC) },
-            { ALT: () => this.CONSUME(tokens.PRIVATE) },
-            { ALT: () => this.CONSUME(tokens.PROTECTED) },
-            // INTERNAL (IEC 61131-3 6.6.5.9), read as a word so it stays
-            // usable as a name.
-            {
-              ALT: () =>
-                this.CONSUME2(tokens.Identifier, { LABEL: "INTERNAL" }),
-              GATE: () => this.isInternalAhead(),
-            },
-          ],
-          IGNORE_AMBIGUITIES: true,
-        });
-      },
+      GATE: () => this.memberAccessAhead(),
+      DEF: () => this.SUBRULE(this.memberAccess),
     });
+    this.MANY3(() => this.SUBRULE2(this.abstractOrFinal));
     this.CONSUME(tokens.Identifier);
     this.CONSUME(tokens.Colon);
     this.SUBRULE(this.typeOrArray);
@@ -650,6 +638,8 @@ export class STParser extends CstParser {
    */
   public propertyGetter = this.RULE("propertyGetter", () => {
     this.CONSUME(tokens.GET);
+    // "The code can contain additional local variables" (CODESYS "Object: Property")
+    this.MANY(() => this.SUBRULE(this.methodVarBlock));
     this.OPTION(() => {
       this.SUBRULE(this.statementList);
     });
@@ -661,6 +651,8 @@ export class STParser extends CstParser {
    */
   public propertySetter = this.RULE("propertySetter", () => {
     this.CONSUME(tokens.SET);
+    // "The code can contain additional local variables" (CODESYS "Object: Property")
+    this.MANY(() => this.SUBRULE(this.methodVarBlock));
     this.OPTION(() => {
       this.SUBRULE(this.statementList);
     });

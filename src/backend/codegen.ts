@@ -2152,7 +2152,9 @@ export class CodeGenerator {
     this.libraryTypeBearingTypes = this.collectLibraryTypeBearingTypes(ast);
 
     // Topologically sort FBs once (used in both header and implementation)
-    this.sortedFBs = this.topologicalSortFBs(ast.functionBlocks);
+    this.sortedFBs = this.topologicalSortFBs(
+      ast.functionBlocks.filter((fb) => !fb.ofProgram),
+    );
 
     this.declaredVariableNames = new Set<string>();
     walkAST(ast, (node) => {
@@ -4267,6 +4269,7 @@ export class CodeGenerator {
     this.emitHeader("");
     this.emitHeader("    // Run program");
     this.emitHeader("    void run() override;");
+    this.programMembersHeader(prog.name);
     this.emitHeader("};");
     this.emitHeader("");
   }
@@ -4975,6 +4978,43 @@ export class CodeGenerator {
     this.emit("}");
     this.emit("");
     this.recordLineMapping(prog.sourceSpan.endLine, closingBraceLine);
+    this.programMembersImplementation(prog.name);
+  }
+
+  /** The methods and properties of a PROGRAM: members of its class. */
+  private programMembers(
+    name: string,
+  ): CompilationUnit["functionBlocks"][0] | undefined {
+    return this.ast?.functionBlocks.find(
+      (f) => f.ofProgram && f.name.toUpperCase() === name.toUpperCase(),
+    );
+  }
+
+  private programMembersHeader(name: string): void {
+    const members = this.programMembers(name);
+    if (!members) return;
+    this.emitHeader("");
+    this.generateMethodDeclarations(members.methods, true);
+    if (members.properties.length > 0) {
+      this.emitHeader("public:");
+      this.generatePropertyDeclarations(members.properties, true);
+    }
+  }
+
+  private programMembersImplementation(name: string): void {
+    const members = this.programMembers(name);
+    if (!members) return;
+    this.currentFBVarBlocks = members.varBlocks;
+    this.globalRefs = this.externalRefs(this.collectFBExternals(members));
+    for (const method of members.methods)
+      this.generateMethodImplementation(method, `Program_${name}`);
+    for (const prop of members.properties) {
+      this.enterScope(members.varBlocks);
+      this.generatePropertyImplementation(prop, `Program_${name}`);
+      this.exitScope();
+    }
+    this.currentFBVarBlocks = [];
+    this.globalRefs = new Map();
   }
 
   /**
@@ -5532,6 +5572,7 @@ export class CodeGenerator {
     // mirror pins their vtable positions, and renumbering would mis-dispatch
     // run() for any program built against a different version.
 
+    this.programMembersHeader(prog.name);
     this.emitHeader("};");
     this.emitHeader("");
   }
@@ -5678,6 +5719,7 @@ export class CodeGenerator {
     if (astProg) {
       this.recordLineMapping(astProg.sourceSpan.endLine, closingBraceLine);
     }
+    this.programMembersImplementation(prog.name);
   }
 
   /**
@@ -5709,7 +5751,7 @@ export class CodeGenerator {
       );
     }
     for (const fb of ast.functionBlocks) {
-      this.emitHeader(`class ${fb.name};`);
+      if (!fb.ofProgram) this.emitHeader(`class ${fb.name};`);
     }
     for (const prog of ast.programs) {
       this.emitHeader(`class Program_${prog.name};`);
@@ -7201,7 +7243,7 @@ export class CodeGenerator {
         ? this.currentFBName
         : prefix === "SUPER"
           ? this.currentFBExtends
-          : this.currentScopeVarTypes.get(prefix);
+          : this.rootTypeOf(prefix);
     return this.findMethodDecl(owner, upper.substring(dot + 1));
   }
 
@@ -8447,7 +8489,7 @@ export class CodeGenerator {
 
     // Field access (struct members) — detect property reads and bit access on last field
     if (expr.fieldAccess.length > 0) {
-      let currentType = this.currentScopeVarTypes.get(nameUpper);
+      let currentType = this.rootTypeOf(nameUpper);
       // Subscripted, the fields belong to the ELEMENT: an FB element's member
       // renamed for a method of its block (`ISOPEN_`) is found through it.
       if (expr.subscripts.length > 0 && currentType !== undefined) {
@@ -8527,7 +8569,7 @@ export class CodeGenerator {
     rootType?: string,
   ): string {
     let result = base;
-    let currentType = rootType ?? this.currentScopeVarTypes.get(baseNameUpper);
+    let currentType = rootType ?? this.rootTypeOf(baseNameUpper);
     let inReference = false;
 
     for (let i = 0; i < chain.length; i++) {
@@ -9476,9 +9518,7 @@ export class CodeGenerator {
       case "MethodCallExpression": {
         // Resolve object type → find FB declaration → find method → return type
         if (expr.object.kind === "VariableExpression") {
-          const objType = this.currentScopeVarTypes.get(
-            expr.object.name.toUpperCase(),
-          );
+          const objType = this.rootTypeOf(expr.object.name.toUpperCase());
           if (objType && this.ast) {
             const fb = this.ast.functionBlocks.find(
               (f) => f.name.toUpperCase() === objType.toUpperCase(),
@@ -9991,7 +10031,7 @@ export class CodeGenerator {
           ? this.currentFBName
           : prefixUpper === "SUPER"
             ? this.currentFBExtends
-            : this.currentScopeVarTypes.get(prefixUpper);
+            : this.rootTypeOf(prefixUpper);
 
       const resolvedMethod = varType
         ? this.resolveMethodName(varType, methodName)
@@ -11119,7 +11159,7 @@ export class CodeGenerator {
     let currentType: string | undefined;
     if (nameUpper === "THIS") currentType = this.currentFBName;
     else if (nameUpper === "SUPER") currentType = this.currentFBExtends;
-    else currentType = this.currentScopeVarTypes.get(nameUpper);
+    else currentType = this.rootTypeOf(nameUpper);
 
     // Every step before the last field, in order: an element of an array
     // (`fa[2].prop`) is of the element type.
@@ -12919,6 +12959,16 @@ export class CodeGenerator {
     if (prog && !this.isVariableInScope(name.toUpperCase()))
       return `(*${byNamePointer(prog.programType)})`;
     return name;
+  }
+
+  /** The type of a path's first name: a variable's, or the program it names. */
+  private rootTypeOf(nameUpper: string): string | undefined {
+    return (
+      this.currentScopeVarTypes.get(nameUpper) ??
+      (this.isVariableInScope(nameUpper)
+        ? undefined
+        : this.byNameProgram(nameUpper)?.programType)
+    );
   }
 
   /** A program another POU calls or reads by name (ConfigurationDecl.byName). */

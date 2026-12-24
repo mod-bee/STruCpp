@@ -554,8 +554,10 @@ export class Instances {
         fb: name,
         vars: this.declared(fb.varBlocks, (n) => `${name}.${n}`),
       };
-      this.body(`${name}__body`, own, fb.body, fb.attributes);
-      inits(fb.varBlocks, own);
+      if (!fb.ofProgram) {
+        this.body(`${name}__body`, own, fb.body, fb.attributes);
+        inits(fb.varBlocks, own);
+      }
       for (const m of fb.methods) {
         const mn = m.name.toUpperCase();
         const vars = this.declared(m.varBlocks, (n, b) =>

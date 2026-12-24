@@ -69,7 +69,9 @@ import type {
  */
 export function blockKeyword(fb: {
   isClass?: boolean;
-}): "CLASS" | "FUNCTION_BLOCK" {
+  ofProgram?: boolean;
+}): "CLASS" | "FUNCTION_BLOCK" | "PROGRAM" {
+  if (fb.ofProgram === true) return "PROGRAM";
   return fb.isClass === true ? "CLASS" : "FUNCTION_BLOCK";
 }
 

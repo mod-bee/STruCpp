@@ -63,6 +63,10 @@ import { lowerInlineTypes } from "./frontend/lower-inline-types.js";
 import { lowerSystemTypes } from "./frontend/lower-system-types.js";
 import { lowerReferenceAliases } from "./frontend/lower-reference-aliases.js";
 import { lowerDirectAddresses } from "./frontend/lower-direct-addresses.js";
+import {
+  lowerProgramMembers,
+  withoutCopies,
+} from "./frontend/lower-program-members.js";
 import { lowerProgramGlobals } from "./frontend/lower-program-globals.js";
 import { lowerNamespaces } from "./frontend/lower-namespaces.js";
 import { isElementaryType } from "./semantic/type-registry.js";
@@ -1027,6 +1031,7 @@ function runPipeline(
       ...lowerSystemTypes(ast),
       ...lowerDirectAddresses(ast, mergedOptions.externalCodegen === true),
       ...lowerProgramGlobals(ast),
+      ...lowerProgramMembers(ast),
       ...lowerConfigurations(ast),
       ...lowerNamespaces(ast),
       ...lowerInlineTypes(ast),
@@ -1383,7 +1388,7 @@ function runPipeline(
     });
     symbolTables = semanticResult.symbolTables;
     instancePaths = semanticResult.instancePaths;
-    for (const err of semanticResult.errors) {
+    for (const err of withoutCopies(semanticResult.errors)) {
       errors.push({
         message: err.message,
         line: err.line ?? 0,
@@ -1394,7 +1399,7 @@ function runPipeline(
         ...(err.file ? { file: err.file } : {}),
       });
     }
-    for (const warn of semanticResult.warnings) {
+    for (const warn of withoutCopies(semanticResult.warnings)) {
       warnings.push({
         message: warn.message,
         line: warn.line ?? 0,
@@ -1536,7 +1541,7 @@ export function compile(
     pipeline.projectModel,
   );
 
-  lowerMethodInstanceVars(pipeline.ast);
+  lowerMethodInstanceVars(pipeline.ast, pipeline.projectModel);
 
   if (pipeline.mergedOptions.target === "modbee") {
     const out = writeModbee(
@@ -1546,7 +1551,7 @@ export function compile(
       pipeline.mergedOptions.modbeeLimits,
       pipeline.mergedOptions.modbeeCppBlocks,
     );
-    const errors = [
+    const errors = withoutCopies([
       ...out.ruleErrors.map((e) => ({
         message: e.message,
         line: e.line,
@@ -1561,7 +1566,7 @@ export function compile(
         severity: "error" as const,
         ...(e.file ? { file: e.file } : {}),
       })),
-    ];
+    ]);
     return {
       success: errors.length === 0,
       cppFiles: errors.length
@@ -1582,7 +1587,7 @@ export function compile(
       errors,
       warnings: [
         ...pipeline.warnings,
-        ...out.warnings.map((e) => ({
+        ...withoutCopies(out.warnings).map((e) => ({
           message: e.message,
           line: e.line,
           column: e.column,

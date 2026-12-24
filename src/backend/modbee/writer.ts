@@ -1233,13 +1233,15 @@ class Writer {
     for (const fb of this.ast.functionBlocks) {
       const n = fb.name.toUpperCase(),
         cb = this.cbUnit(n) ?? n;
-      if (this.cppExternals(n).length) {
-        add(`${n}__body`, n);
-        add(`${n}__cpp`, cb);
-      } else add(`${n}__body`, cb);
-      add(`${n}__init`, n);
-      for (const w of HOOKS)
-        if (this.hooked({ k: "fb", name: n }, w)) add(`${n}__${w}`, n);
+      if (!fb.ofProgram) {
+        if (this.cppExternals(n).length) {
+          add(`${n}__body`, n);
+          add(`${n}__cpp`, cb);
+        } else add(`${n}__body`, cb);
+        add(`${n}__init`, n);
+        for (const w of HOOKS)
+          if (this.hooked({ k: "fb", name: n }, w)) add(`${n}__${w}`, n);
+      }
       for (const m of fb.methods)
         if (!m.isAbstract) add(`${n}__${m.name.toUpperCase()}`, cb);
       for (const pr of fb.properties) {
@@ -2112,7 +2114,8 @@ class Writer {
     };
     for (const f of this.ast.functions) hoist(f.varBlocks, [f.name]);
     for (const fb of this.ast.functionBlocks) {
-      hoist(fb.varBlocks, [fb.name], this.allBlocks(fb.name.toUpperCase()));
+      if (!fb.ofProgram)
+        hoist(fb.varBlocks, [fb.name], this.allBlocks(fb.name.toUpperCase()));
       for (const m of fb.methods)
         hoist(
           m.varBlocks,
@@ -2152,7 +2155,7 @@ class Writer {
           `${td.definition.union ? "union" : "struct"} ${td.name.toUpperCase()};`,
         );
     for (const f of this.ast.functionBlocks)
-      this.h.push(`struct ${f.name.toUpperCase()};`);
+      if (!f.ofProgram) this.h.push(`struct ${f.name.toUpperCase()};`);
     for (const p of this.ast.programs)
       this.h.push(`struct ${p.name.toUpperCase()};`);
     this.h.push("");
@@ -2287,7 +2290,8 @@ class Writer {
 
   private writeFbStructs(): void {
     for (const fb of this.ast.functionBlocks)
-      this.each(`block ${fb.name}`, () => this.writeFbStruct(fb));
+      if (!fb.ofProgram)
+        this.each(`block ${fb.name}`, () => this.writeFbStruct(fb));
   }
 
   private writeFbStruct(fb: FunctionBlockDeclaration): void {
@@ -3933,13 +3937,14 @@ class Writer {
     }
     for (const f of this.ast.functionBlocks) {
       const n = f.name.toUpperCase();
-      this.h.push(
-        `void ${n}__body(plc::Ctx& ctx, void* self_);`,
-        `void ${n}__init(plc::Ctx& ctx, void* self_);`,
-        ...HOOKS.filter((w) => this.hooked({ k: "fb", name: n }, w)).map((w) =>
-          this.hookProto(n, w),
-        ),
-      );
+      if (!f.ofProgram)
+        this.h.push(
+          `void ${n}__body(plc::Ctx& ctx, void* self_);`,
+          `void ${n}__init(plc::Ctx& ctx, void* self_);`,
+          ...HOOKS.filter((w) => this.hooked({ k: "fb", name: n }, w)).map(
+            (w) => this.hookProto(n, w),
+          ),
+        );
       if (this.cppExternals(n).length)
         this.h.push(`void ${n}__cpp(plc::Ctx& ctx, void* self_);`);
       for (const m of f.methods) {
@@ -4380,6 +4385,7 @@ class Writer {
   private writeFb(fb: FunctionBlockDeclaration): void {
     const name = fb.name.toUpperCase(),
       cb = this.cbUnit(name);
+    if (fb.ofProgram) return this.writeMembers(fb);
     if (cb && (fb.properties.length || this.baseOf(name)))
       throw new Unsupported(
         `C++ block ${fb.name}: a C++ block has no properties and extends no block`,
@@ -4442,6 +4448,10 @@ class Writer {
     for (const w of HOOKS)
       if (this.hooked({ k: "fb", name }, w)) this.writeHook(name, w);
     if (cb) this.enter(cb);
+    this.writeMembers(fb);
+  }
+  private writeMembers(fb: FunctionBlockDeclaration): void {
+    const name = fb.name.toUpperCase();
     for (const m of fb.methods) if (!m.isAbstract) this.writeMethod(name, m);
     for (const pr of fb.properties) this.writeProperty(name, pr);
   }
@@ -4621,7 +4631,7 @@ class Writer {
   ): void {
     this.scope = {
       // a block's: an initial value or an argument of FB_Init may name a variable of its base, or THIS
-      ...(this.fbs.has(name)
+      ...(this.fbs.has(name) && !this.programs.has(name)
         ? this.fbScope(name, name, "init")
         : this.bodyScope(name, "init", blocks, "self.")),
       kind: "init",
@@ -9618,7 +9628,7 @@ class Writer {
     for (const f of [...this.ast.functionBlocks, ...this.ast.programs]) {
       const n = f.name.toUpperCase(),
         b = this.cppBlocks.get(n);
-      if (!b) continue;
+      if (!b || ("ofProgram" in f && f.ofProgram)) continue;
       if (!libs.has(b.library)) libs.set(b.library, []);
       libs.get(b.library)!.push(n);
     }

@@ -72,7 +72,8 @@ export function runIn(
         `${r.cppCode}
 #include <cstdio>
 int main() {
-  strucpp::Program_MAIN p;
+  static strucpp::Configuration_C c;
+  auto& p = c.P;
   for (int i = 0; i < ${cycles}; i++) p.run();
   ${print((v) => `p.${v}`)}
 }
