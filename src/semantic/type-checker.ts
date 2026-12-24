@@ -70,6 +70,9 @@ import {
   isGenericGroupType,
   parsePartialAccess,
   canonicalElementaryName,
+  dereferenced,
+  elementOf,
+  referenceLevels,
   resolveAccessType,
   resolveArrayElementAccessType,
   resolveFieldDeclaration,
@@ -1366,7 +1369,7 @@ export class TypeChecker {
             this.accessLookup,
           )?.referenceKind === "pointer_to"
         ) {
-          for (const idx of step.indices) this.resolveExprType(idx, scope);
+          for (const idx of step.indices) this.checkIndex(idx, scope);
           if (step.indices.length > 1)
             this.addError(
               `A POINTER TO takes one index, p[i]; '${expr.name}' has ${step.indices.length} here`,
@@ -1377,7 +1380,7 @@ export class TypeChecker {
           continue;
         }
         if (step.kind === "subscript" && shape) {
-          for (const idx of step.indices) this.resolveExprType(idx, scope);
+          for (const idx of step.indices) this.checkIndex(idx, scope);
           if (step.indices.length < shape.dims.length) {
             shape = {
               dims: shape.dims.slice(step.indices.length),
@@ -1403,6 +1406,9 @@ export class TypeChecker {
         if (!currentTypeName) {
           // a member or dereference of a row: the analyzer says what is wrong
           if (currentType?.typeKind === "array") currentType = undefined;
+          for (const rest of steps.slice(i))
+            if (rest.kind === "subscript")
+              for (const idx of rest.indices) this.checkIndex(idx, scope);
           break;
         }
         bitMember = false;
@@ -1456,9 +1462,7 @@ export class TypeChecker {
             currentTypeName = undefined;
           }
           // Also resolve the index expressions
-          for (const idx of step.indices) {
-            this.resolveExprType(idx, scope);
-          }
+          for (const idx of step.indices) this.checkIndex(idx, scope);
         } else if (step.kind === "dereference") {
           shape = undefined;
           if (currentType?.typeKind === "reference") {
@@ -1478,9 +1482,7 @@ export class TypeChecker {
       // Fallback: use legacy fieldAccess + subscripts
       // Resolve subscripts (array indexing on the base variable)
       if (expr.subscripts.length > 0 && currentTypeName) {
-        for (const sub of expr.subscripts) {
-          this.resolveExprType(sub, scope);
-        }
+        for (const sub of expr.subscripts) this.checkIndex(sub, scope);
         const elemType = resolveArrayElementType(currentTypeName, this.ast);
         if (elemType) {
           currentTypeName = elemType;
@@ -2228,6 +2230,15 @@ export class TypeChecker {
       // Check conversion functions (e.g., INT_TO_REAL → REAL)
       const conv = this.stdRegistry.resolveConversion(nameUpper);
       if (conv) {
+        const value = expr.arguments[0]?.value;
+        if (value && !this.judged.has(value)) {
+          this.judged.add(value);
+          this.isOtherKind(
+            { name: conv.fromType, referenceKind: "none" },
+            value,
+            scope,
+          );
+        }
         const retType = ELEMENTARY_TYPES[conv.toType.toUpperCase()];
         if (retType) {
           expr.resolvedType = retType;
@@ -2787,6 +2798,14 @@ export class TypeChecker {
           );
           continue;
         }
+        if (
+          outerKind === "reference_to" &&
+          this.accessedTypeOf(decl.initialValue, scope)
+        ) {
+          this.resolveExprType(decl.initialValue, scope);
+          this.checkBinding(decl.type, decl.initialValue, scope);
+          continue;
+        }
         // An interface variable starts as NULL, an instance or another
         // interface variable (Interface_Spec_Init, 6.6.6.5.1).
         const iface =
@@ -2993,7 +3012,217 @@ export class TypeChecker {
     const sym = scope.lookup(expr.name) ?? this.inheritedVariable(expr.name);
     const base = sym?.kind === "variable" ? sym.declaration?.type : undefined;
     if (!base || expr.resolvedType?.typeKind === "array") return undefined;
+    // a row of an ARRAY[*, *]: fewer indexes than it has dimensions
+    const rank = Number(/^__VLA_(\d+)D_/.exec(base.name)?.[1] ?? 0);
+    let given = expr.accessChain ? 0 : expr.subscripts.length;
+    for (const step of expr.accessChain ?? []) {
+      if (step.kind !== "subscript") break;
+      given += step.indices.length;
+    }
+    if (given > 0 && given < rank) return undefined;
     return resolveAccessType(base, expr, this.accessLookup);
+  }
+
+  /** `type` through the names given to it: an alias or a subrange is stored as its base type (IEC 61131-3 6.4.4.9). */
+  private storedType(type: AccessType): AccessType {
+    for (let i = 0; i < MAX_TYPE_ALIAS_DEPTH; i++) {
+      if (referenceLevels(type).length > 0 || type.arrayDimensions) break;
+      const def = this.symbolTables.lookupType(type.name)?.declaration
+        ?.definition;
+      if (def?.kind === "TypeReference") type = def;
+      else if (def?.kind === "SubrangeDefinition") type = def.baseType;
+      else break;
+    }
+    return type;
+  }
+
+  /** What a stored type is, undefined for a name that is not known here. */
+  private kindOf(
+    type: AccessType,
+  ): "pointer" | "array" | "elementary" | "enum" | "struct" | "fb" | undefined {
+    if (referenceLevels(type).length > 0) return "pointer";
+    if (type.arrayDimensions || /^__(VLA|INLINE_ARRAY)_/i.test(type.name))
+      return "array";
+    if (/^ANY(_\w+)?$/i.test(type.name)) return undefined;
+    if (ELEMENTARY_TYPES[canonicalElementaryName(type.name.toUpperCase())])
+      return "elementary";
+    if (this.symbolTables.lookupFunctionBlock(type.name)) return "fb";
+    const def = this.symbolTables.lookupType(type.name)?.declaration
+      ?.definition;
+    if (def?.kind === "ArrayDefinition") return "array";
+    if (def?.kind === "StructDefinition") return "struct";
+    return def?.kind === "EnumDefinition" ? "enum" : undefined;
+  }
+
+  /** `POINTER TO INT`, `ARRAY[0..3] OF INT`, `STRING(20)`: a declared type in a message. */
+  private typeText(type: AccessType): string {
+    const levels = referenceLevels(type).map(
+      (k) => `${REFERENCE_LEVEL_TEXT[k] ?? k} `,
+    );
+    const shape = this.ast && resolveArrayShape(type, this.ast);
+    const element = elementOf(type, this.accessLookup);
+    if (shape && element) {
+      const dims = shape.dims.map((d) => (d ? `${d.start}..${d.end}` : "*"));
+      return `${levels.join("")}ARRAY[${dims.join(", ")}] OF ${this.typeText(element)}`;
+    }
+    if (element)
+      return `${levels.join("")}ARRAY[*] OF ${this.typeText(element)}`;
+    const length = type.maxLength === undefined ? "" : `(${type.maxLength})`;
+    const name = type.name.replace(/^__INLINE_ARRAY_/i, "ARRAY OF ");
+    return `${levels.join("")}${name}${length}`;
+  }
+
+  /**
+   * Whether a reference to a `to` can refer to a variable of type `of`: the same type, "a directly derived data type is
+   * treated like its base data type", or a block or structure derived from it (IEC 61131-3 6.4.4.10.3). True where a
+   * type is not known here.
+   */
+  private canReferTo(to: AccessType, of: AccessType, outer = true): boolean {
+    const a = this.storedType(to),
+      b = this.storedType(of);
+    const kinds = [this.kindOf(a), this.kindOf(b)];
+    if (kinds.includes(undefined)) return true;
+    // an enumeration without a base type is an INT (CODESYS)
+    if (kinds.includes("enum") && kinds.includes("elementary")) {
+      const [e, x] = kinds[0] === "enum" ? [a, b] : [b, a];
+      const type = this.resolveNamedType(e.name) as EnumType;
+      return (type.baseType ?? "INT") === x.name.toUpperCase();
+    }
+    if (kinds[0] !== kinds[1]) return false;
+    if (kinds[0] === "pointer")
+      return (
+        referenceLevels(a)[0] === referenceLevels(b)[0] &&
+        this.canReferTo(dereferenced(a), dereferenced(b), false)
+      );
+    if (kinds[0] === "array") {
+      const x = this.ast && resolveArrayShape(a, this.ast),
+        y = this.ast && resolveArrayShape(b, this.ast);
+      if (!x || !y) return true;
+      const of = elementOf(a, this.accessLookup),
+        is = elementOf(b, this.accessLookup);
+      return (
+        x.dims.length === y.dims.length &&
+        x.dims.every((d, i) => {
+          const o = y.dims[i];
+          return !d || !o || (d.start === o.start && d.end === o.end);
+        }) &&
+        (!of || !is || this.canReferTo(of, is, false))
+      );
+    }
+    const [x, y] = [a, b].map((t) =>
+      canonicalElementaryName(t.name.toUpperCase()),
+    ) as [string, string];
+    if (x === y) {
+      // the characters a string has room for are part of its type
+      if (kinds[0] !== "elementary" || !/^W?STRING$/.test(x)) return true;
+      const [m, n] = [a.maxLength, b.maxLength];
+      return typeof m === "string" || typeof n === "string" || m === n;
+    }
+    return outer && (this.structExtends(y, x) || this.blockExtends(y, x));
+  }
+
+  /** `r REF= v`, and `r : REFERENCE TO T := v`: r, declared `target`, refers only to a variable of its own type. */
+  private checkBinding(
+    target: AccessType,
+    source: Expression,
+    scope: Scope,
+  ): void {
+    let of = this.accessedTypeOf(source, scope);
+    if (!of) return;
+    if (referenceLevels(of)[0] === "reference_to") of = dereferenced(of);
+    const to = dereferenced(target);
+    if (this.canReferTo(to, of)) return;
+    this.addError(
+      `A ${this.typeText(target)} cannot refer to a variable of type ${this.typeText(of)} (IEC 61131-3 6.4.4.10.3)`,
+      source.sourceSpan.startLine,
+      source.sourceSpan.startCol,
+      source.sourceSpan.file,
+    );
+  }
+
+  /** The declared type of a variable, of a function's result, or of the result being assigned; a REFERENCE TO is what it refers to. */
+  private valueTypeOf(expr: Expression, scope: Scope): AccessType | undefined {
+    if (expr.kind === "ParenthesizedExpression")
+      return this.valueTypeOf(expr.expression, scope);
+    if (expr.kind === "FunctionCallExpression" && expr.resultPath)
+      return undefined; // refused as it is
+    const type =
+      expr.kind === "FunctionCallExpression"
+        ? this.findUserFunction(expr.functionName)?.returnType
+        : (this.accessedTypeOf(expr, scope) ?? this.resultTypeRef(expr, scope));
+    if (!type) return undefined;
+    return this.storedType(
+      referenceLevels(type)[0] === "reference_to" ? dereferenced(type) : type,
+    );
+  }
+
+  /** An array, structure or block assigned to a variable of another kind, or a single value to one of them: an error. */
+  private isOtherKind(
+    to: AccessType | undefined,
+    value: Expression,
+    scope: Scope,
+  ): boolean {
+    if (!to) return false;
+    let of = this.valueTypeOf(value, scope);
+    if (
+      !of &&
+      value.kind !== "VariableExpression" &&
+      value.resolvedType?.typeKind === "elementary"
+    )
+      of = this.storedType({
+        name: (value.resolvedType as ElementaryType).name,
+        referenceKind: "none",
+      });
+    if (!of) return false;
+    const kinds = [this.kindOf(to), this.kindOf(of)];
+    if (kinds.includes(undefined) || kinds.includes("pointer")) return false;
+    const [x, y] = kinds.map((k) => (k === "enum" ? "elementary" : k));
+    if (x === y) return false;
+    this.addError(
+      `Cannot assign ${this.typeText(of)} to ${this.typeText(to)}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
+  }
+
+  /** Indexes and arguments already reported: an expression may be resolved more than once. */
+  private readonly judged = new WeakSet<Expression>();
+
+  /**
+   * "a subscript shall be an expression yielding a value corresponding to one of the sub-types of generic type ANY_INT"
+   * (IEC 61131-3 6.4.4.5.1); a bit string and an enumerated value are read as an integer (CODESYS).
+   */
+  private checkIndex(index: Expression, scope: Scope): void {
+    const type = this.resolveExprType(index, scope);
+    if (this.judged.has(index)) return;
+    this.judged.add(index);
+    let of = this.valueTypeOf(index, scope);
+    if (!of && type?.typeKind === "elementary" && !isGenericGroupType(type))
+      of = this.storedType({
+        name: (type as ElementaryType).name,
+        referenceKind: "none",
+      });
+    const kind = of && this.kindOf(of);
+    if (!of || kind === undefined || kind === "enum") return;
+    const name = of.name.toUpperCase(),
+      stored = ELEMENTARY_TYPES[name];
+    if (
+      kind === "elementary" &&
+      name !== "BOOL" &&
+      (name.startsWith("__") ||
+        !stored ||
+        _isTypeInCategory(stored, "ANY_INT") ||
+        _isTypeInCategory(stored, "ANY_BIT"))
+    )
+      return;
+    this.addError(
+      `An index is an integer, not ${this.typeText(of)} (IEC 61131-3 6.4.4.5.1)`,
+      index.sourceSpan.startLine,
+      index.sourceSpan.startCol,
+      index.sourceSpan.file,
+    );
   }
 
   /**
@@ -3336,6 +3565,14 @@ export class TypeChecker {
         // variable (__XWORD, or an alias of it such as CAA.HANDLE), whatever
         // it points to; the checker typed the pointer as its target type
         if (this.isPointerIntoAddress(stmt.value, targetType, scope)) break;
+        if (
+          this.isOtherKind(
+            this.valueTypeOf(stmt.target, scope),
+            stmt.value,
+            scope,
+          )
+        )
+          break;
         const errorsBefore = this.errors.length;
         this.validateAssignment(
           targetType,
@@ -3380,7 +3617,7 @@ export class TypeChecker {
                 stmt.target.sourceSpan.startCol,
                 stmt.target.sourceSpan.file,
               );
-            }
+            } else this.checkBinding(declared, stmt.source, scope);
           }
         }
         break;
@@ -3427,6 +3664,15 @@ export class TypeChecker {
           controlSym?.kind === "constant"
         ) {
           const ctrlType = controlSym.type;
+          const control = controlSym.declaration?.type;
+          const ofValue = control && this.storedType(control);
+          const other = [stmt.start, stmt.end, stmt.step].filter(
+            (e) => e !== undefined && this.isOtherKind(ofValue, e, scope),
+          );
+          if (other.length > 0) {
+            this.checkLoopBody(stmt.body, scope);
+            break;
+          }
           if (ctrlType && !_isTypeInCategory(ctrlType, "ANY_INT")) {
             this.addError(
               `FOR control variable '${stmt.controlVariable}' must be an integer type, got ${typeNameUtil(ctrlType)}`,
@@ -4363,7 +4609,16 @@ export class TypeChecker {
           ? inputs[i]
           : inputs.find((p) => p.name.toUpperCase() === argName);
       if (!input) return;
-      const shape = referenceShapeOf(input.type);
+      const { type } = input;
+      if (
+        referenceLevels(type)[0] !== "reference_to" &&
+        !this.judged.has(arg.value) &&
+        this.isOtherKind(this.storedType(type), arg.value, scope)
+      ) {
+        this.judged.add(arg.value);
+        return;
+      }
+      const shape = referenceShapeOf(type);
       if (shape) this.validateReferenceValue(shape, arg.value, scope);
       if (shape?.chain.length === 1 && shape.chain[0] === "reference_to") {
         this.validateReferenceBinding(input.name, shape.base, arg.value, scope);

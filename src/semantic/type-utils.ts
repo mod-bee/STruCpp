@@ -938,6 +938,8 @@ export type AccessType = Pick<TypeReference, "name" | "referenceKind"> &
       | "arrayDimensions"
       | "elementTypeName"
       | "elementReferenceChain"
+      | "maxLength"
+      | "elementMaxLength"
     >
   >;
 
@@ -954,7 +956,7 @@ export interface AccessLookup {
   arrayElement(typeName: string): AccessType | undefined;
 }
 
-function referenceLevels(type: AccessType): ReferenceKind[] {
+export function referenceLevels(type: AccessType): ReferenceKind[] {
   if (type.referenceChain) return type.referenceChain;
   return type.referenceKind === undefined || type.referenceKind === "none"
     ? []
@@ -962,7 +964,7 @@ function referenceLevels(type: AccessType): ReferenceKind[] {
 }
 
 /** `type` with its outermost reference level removed. */
-function dereferenced(type: AccessType): AccessType {
+export function dereferenced(type: AccessType): AccessType {
   const rest = referenceLevels(type).slice(1);
   const next: AccessType = { ...type, referenceKind: rest[0] ?? "none" };
   if (rest.length > 1) next.referenceChain = rest;
@@ -970,7 +972,8 @@ function dereferenced(type: AccessType): AccessType {
   return next;
 }
 
-function elementOf(
+/** The declared type of an array's elements. */
+export function elementOf(
   type: AccessType,
   lookup: AccessLookup,
 ): AccessType | undefined {
@@ -983,6 +986,9 @@ function elementOf(
       name: type.elementTypeName,
       referenceKind: chain[0] ?? "none",
       ...(chain.length > 1 ? { referenceChain: chain } : {}),
+      ...(type.elementMaxLength !== undefined
+        ? { maxLength: type.elementMaxLength }
+        : {}),
     };
   }
   const element = lookup.arrayElement(type.name);

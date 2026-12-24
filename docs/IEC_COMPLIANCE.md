@@ -38,7 +38,7 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | ARRAY[*] (VLA) | Supported | Variable-length VAR_IN_OUT arrays (1D and 2D) of functions and function blocks; a function block's view is bound to the caller's array on each call |
 | Subranges | Supported | Runtime validation. A variable without an initial value starts at the lower limit |
 | REF_TO | Supported | IEC reference type (explicit dereference) |
-| REFERENCE_TO | Supported | CODESYS reference type (implicit dereference), to an elementary type, a STRING / WSTRING, a structure, an array or a block instance (`r.n`, `r()`); `REF_TO` likewise (`p^.n`). A `REFERENCE TO` input of a block or method is bound by the call (`fb(refData := d)`, CODESYS "Data Type: REFERENCE TO"): the argument is a variable of the referenced type or a REFERENCE TO one. `r REF= other` with `other` a REFERENCE TO binds to what it refers to. A reference to a block may be bound to a derived one, whose own methods, properties and body then run, also through a member (`s.r.M()`), an element (`a[i].M()`) or a method's result |
+| REFERENCE_TO | Supported | CODESYS reference type (implicit dereference), to an elementary type, a STRING / WSTRING, a structure, an array or a block instance (`r.n`, `r()`); `REF_TO` likewise (`p^.n`). A `REFERENCE TO` input of a block or method is bound by the call (`fb(refData := d)`, CODESYS "Data Type: REFERENCE TO"): the argument is a variable of the referenced type or a REFERENCE TO one. `r REF= other` with `other` a REFERENCE TO binds to what it refers to. A reference to a block may be bound to a derived one, whose own methods, properties and body then run, also through a member (`s.r.M()`), an element (`a[i].M()`) or a method's result. `r REF= v` and `r : REFERENCE TO T := v` take a variable of the type itself: under another name or a subrange of it, a structure or block derived from it, an array with the same bounds, a STRING of the same length; any other is an error (6.4.4.10.3) |
 | POINTER TO | Supported | CODESYS pointer type with dereference via ^; initialised in its declaration with `ADR(v)` of a global or a variable of the same POU (a REF_TO with `REF(v)`, 6.4.4.10.2). `p[i]` is `(p + i * SIZEOF(type))^`, a value and a target, with members (`p[i].x`) and methods; `p + n` counts bytes (CODESYS "Data Type: POINTER TO"). In the C++ backend, whose variables carry their forced value, both count in the bytes of the IEC type. `POINTER TO ARRAY[...]` takes constant bounds as an array does |
 
 ### Not Implemented
@@ -119,14 +119,14 @@ STruC++ implements the Structured Text (ST) language from IEC 61131-3. This docu
 | Bitwise | `AND`, `OR`, `XOR`, `NOT` (on bit types) | Supported; on BOOL both operands are evaluated (7.3.2 rule 4 leaves the extent to the implementer) |
 | Short-circuit | `AND_THEN`, `OR_ELSE` | Supported, as in CODESYS (not in IEC 61131-3): BOOL only, the right side is evaluated only when the left does not decide; they bind as `AND` and `OR` and are keywords. A bit of a BYTE or WORD (`w.3`) is a BOOL here too. CODESYS's data type BIT (one bit of a byte, in a STRUCT or a block) is not supported: an error where it is declared |
 | Bit shift | `SHL`, `SHR`, `ROL`, `ROR` | Supported |
-| Assignment | `:=` | Supported |
+| Assignment | `:=` | Supported. An array, structure or block where a single value is, or the other way round, is an error at its line, also through `p^`, as an argument and as a bound of FOR |
 | Reference assign | `REF=` | Supported |
 | Dereference | `^`, `DREF()` | Supported |
 | Reference | `REF()` | Supported |
 | Parentheses | `( )` | Supported |
 | Function call | `name(args)` | Supported (positional + named). A formal call maps its arguments by name in any order, and an omitted input takes its declared initial value (§6.6.1.4.2), for a library function too, as does a trailing input a positional call omits; a positional argument after a named one, or a parameter named twice, is an error; a `VAR_OUTPUT` is written back with `=>` (§6.6.2.2) |
 | Method call | `obj.method(args)` | Supported. Calls with side effects that are operands of one operator, or arguments of one call, are evaluated left to right (7.3.2) |
-| Array access | `arr[i]`, `arr[i, j]` | Supported — the index count is validated against the declared rank |
+| Array access | `arr[i]`, `arr[i, j]` | Supported — the index count is validated against the declared rank, and an index that is no integer, bit string or enumerated value (`a[TRUE]`, `a[1.5]`, also `p[r]` of a pointer) is an error (6.4.4.5.1) |
 | Field access | `struct.field` | Supported |
 | Partial access | `var.0`, `var.%X0`, `var.%B1`, `var.%W0`, `var.%D1` | Supported — read and write. Also accepted on the integer types, which warns, as CODESYS's SA0148 does |
 | Typed literals | `INT#5`, `DINT#42`, `REAL#3.14`, `INT#-5` | Supported; a negative value on an unsigned type is an error |
