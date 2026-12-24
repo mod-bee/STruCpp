@@ -64,6 +64,8 @@ interface BodyContext {
   program?: string;
   /** The namespace the body is declared in, outermost first (absent: the global namespace). */
   namespace?: string[];
+  /** Declared in a source no access specifier stops (CompileOptions.seesInside). */
+  inside: boolean;
 }
 
 const LOOPS = new Set(["ForStatement", "WhileStatement", "RepeatStatement"]);
@@ -220,13 +222,23 @@ function bodies(
   ast: CompilationUnit,
   family: Family,
   programsByName = false,
+  seesInside?: ReadonlySet<string>,
+  programInstances: ReadonlyMap<string, string> = new Map(),
 ): BodyContext[] {
   const out: BodyContext[] = [];
+  const isInside = (pou: { sourceSpan: SourceSpan }): boolean =>
+    seesInside?.has(pou.sourceSpan.file) === true;
   // the programs, each the type of its own name, unless a variable takes it
   const named = (): Map<string, string> =>
     new Map(
       programsByName
-        ? ast.programs.map((p) => [p.name.toUpperCase(), p.name.toUpperCase()])
+        ? [
+            ...ast.programs.map((p): [string, string] => [
+              p.name.toUpperCase(),
+              p.name.toUpperCase(),
+            ]),
+            ...programInstances,
+          ]
         : [],
     );
   for (const prog of ast.programs) {
@@ -238,6 +250,7 @@ function bodies(
       own: ownNames(prog.varBlocks),
       types,
       program: prog.name.toUpperCase(),
+      inside: isInside(prog),
       ...(prog.declaredIn ? { namespace: prog.declaredIn } : {}),
     });
   }
@@ -249,6 +262,7 @@ function bodies(
       stmts: func.body,
       own: ownNames(func.varBlocks),
       types,
+      inside: isInside(func),
       ...(func.declaredIn ? { namespace: func.declaredIn } : {}),
     });
   }
@@ -256,7 +270,10 @@ function bodies(
     const fbTypes = named();
     for (const owner of family.lineage(fb).reverse())
       addNames(fbTypes, owner.varBlocks);
-    const ns = fb.declaredIn ? { namespace: fb.declaredIn } : {};
+    const ns = {
+      inside: isInside(fb),
+      ...(fb.declaredIn ? { namespace: fb.declaredIn } : {}),
+    };
     out.push({
       pou: "body",
       fb,
@@ -350,21 +367,30 @@ export function checkFunctionBlockRules(
   ast: CompilationUnit,
   isFunctionBlockType: (name: string) => boolean,
   programsByName = false,
+  seesInside?: ReadonlySet<string>,
+  /** Instances of programs that the sources of `seesInside` reach by their names, with their programs' names. */
+  programInstances: ReadonlyMap<string, string> = new Map(),
 ): FbRuleError[] {
   const errors: FbRuleError[] = [];
   const err = (message: string, span: SourceSpan, warning?: true): void => {
     errors.push(warning ? { message, span, warning } : { message, span });
   };
   const family = new Family(ast, programsByName);
-  const contexts = bodies(ast, family, programsByName);
+  const contexts = bodies(
+    ast,
+    family,
+    programsByName,
+    seesInside,
+    programInstances,
+  );
 
   checkSectionQualifiers(ast, err);
   checkExtendsCycles(ast, family, err);
   checkClasses(ast, family, contexts, err);
-  checkInstanceInitializers(ast, family, err);
+  checkInstanceInitializers(ast, family, seesInside, err);
   checkDeclarations(ast, family, isFunctionBlockType, err);
   checkSuper(contexts, err);
-  checkMemberAccess(contexts, family, err);
+  checkMemberAccess(contexts, family, programInstances, err);
   return errors;
 }
 
@@ -498,18 +524,20 @@ function checkClasses(
 function checkInstanceInitializers(
   ast: CompilationUnit,
   family: Family,
+  seesInside: ReadonlySet<string> | undefined,
   err: (message: string, span: SourceSpan) => void,
 ): void {
   const reachable = (
     caller: FunctionBlockDeclaration | undefined,
     hit: DeclaredVar,
     from: readonly string[] | undefined,
+    inside: boolean,
   ): boolean => {
     const t = hit.block.blockType;
     if (t === "VAR_INPUT" || t === "VAR_OUTPUT") return true;
     if (t !== "VAR") return false;
     const access = hit.block.access ?? "PROTECTED";
-    if (access === "PUBLIC") return true;
+    if (access === "PUBLIC" || inside) return true;
     if (access === "INTERNAL") return internalReach(family, hit.owner, from);
     if (caller === undefined) return false;
     if (access === "PRIVATE") return caller === hit.owner;
@@ -534,7 +562,14 @@ function checkInstanceInitializers(
     for (const element of init.elements) {
       const hit = family.findVar(target, element.name);
       if (hit === undefined) continue; // an unknown name is reported elsewhere
-      if (reachable(caller, hit, from)) {
+      if (
+        reachable(
+          caller,
+          hit,
+          from,
+          seesInside?.has(element.sourceSpan.file) === true,
+        )
+      ) {
         visit(
           caller,
           from,
@@ -883,6 +918,7 @@ function checkSuper(
 function checkMemberAccess(
   contexts: readonly BodyContext[],
   family: Family,
+  programInstances: ReadonlyMap<string, string>,
   err: (message: string, span: SourceSpan) => void,
 ): void {
   const allowed = (
@@ -945,6 +981,7 @@ function checkMemberAccess(
       const access = hit.block.access ?? "PROTECTED";
       if (
         hit.block.blockType === "VAR" &&
+        !ctx.inside &&
         !allowed(caller, hit.owner, access, ctx.namespace) &&
         // a program's own variables by its own name, in its body
         hit.owner.name.toUpperCase() !== ctx.program
@@ -963,11 +1000,34 @@ function checkMemberAccess(
       return family.get(ctx.types.get(upper));
     };
 
+    // An instance's name is one for the sources of seesInside only.
+    const nameless = (written: string, span: SourceSpan): boolean => {
+      const upper = written.toUpperCase();
+      if (
+        ctx.inside ||
+        ctx.types.get(upper) !== programInstances.get(upper) ||
+        ctx.own.has(upper) ||
+        !programInstances.has(upper)
+      )
+        return false;
+      err(`Undeclared variable '${written}'`, span);
+      return true;
+    };
+
     for (const stmt of ctx.stmts) {
       walkAST(stmt, (n) => {
+        if (
+          n.kind === "FunctionCallExpression" &&
+          nameless(
+            (n as FunctionCallExpression).functionName.split(".")[0]!,
+            n.sourceSpan,
+          )
+        )
+          return undefined;
         if (n.kind === "VariableExpression") {
           const v = n as VariableExpression;
           const upper = v.name.toUpperCase();
+          if (nameless(v.name, v.sourceSpan)) return undefined;
           const field = v.fieldAccess[0];
           if (field !== undefined) {
             const target = memberOf(v.name);
@@ -1000,6 +1060,7 @@ function checkMemberAccess(
                 : family.findProperty(target, field);
               if (
                 found !== undefined &&
+                !ctx.inside &&
                 !allowed(
                   caller,
                   found.owner,
@@ -1079,6 +1140,14 @@ function checkMemberAccess(
             // A bare call of a method of the own block or a base.
             objName = "THIS";
             methodName = fn;
+          } else if (
+            caller !== undefined &&
+            (n as FunctionCallExpression).instance === undefined &&
+            !ctx.own.has(fn.toUpperCase())
+          ) {
+            // `t(...)`: an instance of the block or a base
+            const hit = family.findVar(caller, fn);
+            if (hit) reportVar(hit, fn, n.sourceSpan, false);
           }
         } else if (n.kind === "MethodCallExpression") {
           const mc = n as MethodCallExpression;
@@ -1089,12 +1158,33 @@ function checkMemberAccess(
           ) {
             objName = mc.object.name;
             methodName = mc.methodName;
+          } else if (
+            mc.object.kind === "VariableExpression" &&
+            !mc.object.isDereference
+          ) {
+            // `a.b[1].c(...)`: the members on the way are judged as the
+            // object, a VariableExpression of its own
+            let at = memberOf(mc.object.name);
+            for (const field of mc.object.fieldAccess) {
+              const t = at && family.findVar(at, field)?.decl.type;
+              at = family.get(
+                t?.arrayDimensions !== undefined && t.elementTypeName
+                  ? t.elementTypeName
+                  : t?.name,
+              );
+            }
+            if (at !== undefined) {
+              reached = at;
+              objName = [mc.object.name, ...mc.object.fieldAccess].join(".");
+              methodName = mc.methodName;
+            }
           }
         }
         if (objName === undefined || methodName === undefined) return undefined;
         const target = reached ?? memberOf(objName);
         if (!target) return undefined;
         const found = family.findMethod(target, methodName);
+        if (found && ctx.inside) return undefined;
         if (!found) {
           // `o.t(...)`: a member of the block that is itself a block instance,
           // called; reached from outside as a read of it would be

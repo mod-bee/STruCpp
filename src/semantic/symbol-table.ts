@@ -229,6 +229,8 @@ export class Scope {
   constructor(
     public readonly name: string,
     public readonly parent?: Scope,
+    /** What a block's scope finds in the blocks it EXTENDS: between its own names and the parent's. */
+    private readonly inherited?: (upper: string) => AnySymbol | undefined,
   ) {}
 
   /**
@@ -264,13 +266,17 @@ export class Scope {
   }
 
   /**
-   * Look up a symbol in this scope and parent scopes.
+   * Look up a symbol in this scope, the blocks it EXTENDS and parent scopes.
    */
   lookup(name: string): AnySymbol | undefined {
     const normalizedName = name.toUpperCase();
     const symbol = this.symbols.get(normalizedName);
     if (symbol !== undefined) {
       return symbol;
+    }
+    const inherited = this.inherited?.(normalizedName);
+    if (inherited !== undefined) {
+      return inherited;
     }
     if (this.parent !== undefined) {
       return this.parent.lookup(normalizedName);
@@ -393,9 +399,31 @@ export class SymbolTables {
    * Create a new scope for a function block.
    */
   createFBScope(name: string): Scope {
-    const scope = new Scope(name, this.globalScope);
+    const scope = new Scope(name, this.globalScope, (upper) =>
+      this.inheritedVariable(name, upper),
+    );
     this.fbScopes.set(name.toUpperCase(), scope);
     return scope;
+  }
+
+  /** A variable of a block that block `name` EXTENDS (IEC 61131-3 6.6.5.5.2 rule 2), nearest first. */
+  private inheritedVariable(
+    name: string,
+    upper: string,
+  ): AnySymbol | undefined {
+    const seen = new Set([name.toUpperCase()]);
+    let base = this.lookupFunctionBlock(name)?.declaration.extends;
+    while (base !== undefined && !seen.has(base.toUpperCase())) {
+      seen.add(base.toUpperCase());
+      const hit = this.getFBScope(base)?.lookupLocal(upper);
+      if (hit?.kind === "variable" || hit?.kind === "constant") return hit;
+      const block = this.lookupFunctionBlock(base);
+      // a library base carries its variables as lists, inherited ones included
+      const member = block && libraryBlockMember(block, upper);
+      if (member !== undefined) return member;
+      base = block?.declaration.extends;
+    }
+    return undefined;
   }
 
   /**

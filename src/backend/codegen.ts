@@ -408,6 +408,9 @@ export interface CodeGenOptions {
   /** See `CompileOptions.libraryCompile`: methods stay virtual. */
   libraryCompile?: boolean;
 
+  /** Sources reach the methods of every visibility (CompileOptions.seesInside). */
+  seesInside?: boolean;
+
   /** See `CompileOptions.plcDataBlock`: the configuration's globals and the
    *  configuration live in one runtime-allocated `PlcData` block. */
   plcDataBlock?: boolean;
@@ -4628,7 +4631,9 @@ export class CodeGenerator {
 
       // INTERNAL: within the namespace, which is the whole unit here.
       const cppVisibility =
-        visibility === "INTERNAL" ? "public" : visibility.toLowerCase();
+        visibility === "INTERNAL" || this.options.seesInside === true
+          ? "public"
+          : visibility.toLowerCase();
       if (cppVisibility !== currentVisibility) {
         this.emitHeader(`${cppVisibility}:`);
         currentVisibility = cppVisibility;
@@ -6693,7 +6698,7 @@ export class CodeGenerator {
         const member =
           stmt.call.kind === "MethodCallExpression"
             ? this.memberBlockCall(stmt.call)
-            : undefined;
+            : this.ownBlockCall(stmt.call);
         if (member !== undefined) {
           this.generateFBInvocation(member, indent);
         } else if (stmt.call.kind === "MethodCallExpression") {
@@ -11719,6 +11724,39 @@ export class CodeGenerator {
     };
   }
 
+  /**
+   * `THIS^.t(IN := r)`, `SUPER^.t(...)`: an instance of the own block or of a
+   * base, called; not a method. The names of both are one set (IEC 61131-3
+   * 6.6.7.2.9 rule 3), so both are reached through THIS.
+   */
+  private ownBlockCall(
+    call: FunctionCallExpression,
+  ): FunctionCallExpression | undefined {
+    const parts = call.functionName.split(".");
+    if (
+      call.instance !== undefined ||
+      this.currentFBName === undefined ||
+      parts.length < 2 ||
+      !/^(THIS|SUPER)$/i.test(parts[0]!)
+    ) {
+      return undefined;
+    }
+    const functionName = ["THIS", ...parts.slice(1)].join(".");
+    if (this.getFBInvocationType(functionName) === undefined) return undefined;
+    return {
+      ...call,
+      functionName,
+      instance: {
+        kind: "VariableExpression",
+        sourceSpan: call.sourceSpan,
+        name: "THIS",
+        subscripts: [],
+        fieldAccess: parts.slice(1),
+        isDereference: false,
+      },
+    };
+  }
+
   private getFBInvocationType(
     functionName: string,
     instance?: Expression,
@@ -11754,7 +11792,10 @@ export class CodeGenerator {
       // A method name resolves to no member, so a method call falls through.
       if (!functionName.includes(".")) return undefined;
       const parts = functionName.split(".");
-      let walked = this.currentScopeVarTypes.get(parts[0]!.toUpperCase());
+      let walked =
+        parts[0] === "THIS"
+          ? this.currentFBName
+          : this.currentScopeVarTypes.get(parts[0]!.toUpperCase());
       for (let i = 1; i < parts.length && walked; i++) {
         walked = this.resolveMemberType(walked, parts[i]!);
       }

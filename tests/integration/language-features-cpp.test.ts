@@ -648,7 +648,7 @@ PROGRAM main END_PROGRAM`);
     }
   });
 
-  it("reports a method call on a member that is not a method", () => {
+  it("reports a call of a member instance that is not to be reached", () => {
     const errs = errorsOf(`
 FUNCTION_BLOCK Inner VAR_INPUT a : INT; END_VAR END_FUNCTION_BLOCK
 FUNCTION_BLOCK Mid VAR sub : Inner; END_VAR END_FUNCTION_BLOCK
@@ -659,8 +659,8 @@ PROGRAM main
   ms[1].sub(a := 7);
 END_PROGRAM`);
     expect(errs).toEqual([
-      "'MID' has no method 'SUB'",
-      "'MID' has no method 'SUB'",
+      "'O.MM.SUB' is a PROTECTED (the default) variable of 'MID' and cannot be accessed from here (IEC 61131-3 6.6.5.10)",
+      "'MS.SUB' is a PROTECTED (the default) variable of 'MID' and cannot be accessed from here (IEC 61131-3 6.6.5.10)",
     ]);
   });
 

@@ -1369,6 +1369,9 @@ function runPipeline(
       ...(options.librarySources !== undefined
         ? { librarySources: new Set(options.librarySources) }
         : {}),
+      ...(options.seesInside !== undefined
+        ? { seesInside: new Set(options.seesInside) }
+        : {}),
     });
     const semanticResult = analyzer.analyze(ast, semanticSymbolTables, {
       externalInstancePaths: mergedOptions.externalInstancePaths === true,
@@ -1669,6 +1672,7 @@ export function compile(
       ? { emitChunkMarkers: true }
       : {}),
     ...(pipeline.mergedOptions.libraryCompile ? { libraryCompile: true } : {}),
+    ...(pipeline.mergedOptions.seesInside?.length ? { seesInside: true } : {}),
     ...(pipeline.mergedOptions.plcDataBlock ? { plcDataBlock: true } : {}),
   });
   codegen.setProjectModel(pipeline.projectModel!);

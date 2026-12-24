@@ -7,6 +7,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { compile } from "../../src/index.js";
+import type { CompileOptions } from "../../src/types.js";
 import { CXX_STD, RUNTIME_INCLUDE_PATH, cxxEnv } from "./test-helpers.js";
 
 const MODBEE_RUNTIME = path.resolve(__dirname, "../../src/runtime/modbee");
@@ -16,7 +17,11 @@ export type Source = string | { name: string; text: string }[];
 export type Writer = "modbee" | "codegen";
 export const WRITERS: Writer[] = ["modbee", "codegen"];
 
-export function build(source: Source, writer: Writer) {
+export function build(
+  source: Source,
+  writer: Writer,
+  more: Partial<CompileOptions> = {},
+) {
   const files =
     typeof source === "string" ? [{ name: "main.st", text: source }] : source;
   const [first, ...rest] = [...files, { name: "task.st", text: TASK }];
@@ -27,6 +32,7 @@ export function build(source: Source, writer: Writer) {
     incompleteCalls: true,
     ...(writer === "modbee" ? { target: "modbee" as const } : {}),
     headerFileName: "generated.hpp",
+    ...more,
   });
 }
 
@@ -44,8 +50,9 @@ export function runIn(
   vars: string[],
   cycles = 1,
   then = "",
+  more: Partial<CompileOptions> = {},
 ): number[] {
-  const r = build(source, writer);
+  const r = build(source, writer, more);
   if (r.errors.length > 0)
     throw new Error(
       r.errors.map((e) => `${e.file ?? ""}:${e.line}: ${e.message}`).join("\n"),

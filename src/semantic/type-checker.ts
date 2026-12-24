@@ -44,13 +44,11 @@ import type {
 } from "../frontend/ast.js";
 import { hasAttribute } from "../frontend/ast.js";
 import type {
-  AnySymbol,
   FunctionBlockSymbol,
   SymbolTables,
   Scope,
   VariableSymbol,
 } from "./symbol-table.js";
-import { libraryBlockMember } from "./symbol-table.js";
 import type {
   StdFunctionDescriptor,
   StdFunctionRegistry,
@@ -329,6 +327,22 @@ function referenceShapeOf(
   return { chain, base: type.name };
 }
 
+/** The elementary types with conversions among them only (IEC 61131-3 Figure 11), undefined for any other name. */
+function familyOf(name: string): string | undefined {
+  const upper = canonicalElementaryName(name.toUpperCase());
+  if (/^(STRING|CHAR)$/.test(upper)) return "STRING";
+  if (/^(WSTRING|WCHAR)$/.test(upper)) return "WSTRING";
+  if (/^L?TIME$/.test(upper)) return "time";
+  const type = ELEMENTARY_TYPES[upper];
+  if (type === undefined || isGenericGroupType(type)) return undefined;
+  return _isTypeInCategory(type, "ANY_NUM") ||
+    _isTypeInCategory(type, "ANY_BIT")
+    ? "number"
+    : /^L?(DATE|TOD|DT|TIME_OF_DAY|DATE_AND_TIME)/.test(upper)
+      ? "date"
+      : undefined;
+}
+
 /** Rules of the analysis beyond IEC 61131-3's (CompileOptions `codesys`, `externalCodegen`). */
 export interface AnalyzerRules {
   codesys?: boolean;
@@ -347,6 +361,8 @@ export interface AnalyzerRules {
   locatedAreas?: { I: number; Q: number; M: number };
   /** The sources that are libraries' (CompileOptions.librarySources). */
   librarySources?: ReadonlySet<string>;
+  /** The sources whose code no access specifier stops (CompileOptions.seesInside). */
+  seesInside?: ReadonlySet<string>;
 }
 
 /**
@@ -505,7 +521,7 @@ export class TypeChecker {
 
   /**
    * A method called on a function block that has none of the name, own or
-   * inherited, nor a property of it: refused here, at the ST line, rather
+   * inherited, nor a property or variable of it: refused here, at the ST line, rather
    * than by the C++ compiler (`'ELEM' has no method 'NOPE'`).
    */
   private reportUnknownBlockMethod(
@@ -523,6 +539,15 @@ export class TypeChecker {
       depth++
     ) {
       if (cur.properties.some((p) => p.name.toUpperCase() === upper)) return;
+      // a member that is an instance itself: called, not a method
+      if (
+        cur.varBlocks.some((b) =>
+          b.declarations.some((d) =>
+            d.names.some((n) => n.toUpperCase() === upper),
+          ),
+        )
+      )
+        return;
       cur =
         cur.extends === undefined
           ? undefined
@@ -1311,6 +1336,7 @@ export class TypeChecker {
     let currentType: IECType | undefined;
     let currentTypeName: string | undefined;
     let steps = expr.accessChain;
+    let ofProgram = false;
     const path = expr.instancePath;
     let rootDeclaration: Parameters<typeof resolveArrayShape>[0] | undefined;
     if (path !== undefined) {
@@ -1318,14 +1344,24 @@ export class TypeChecker {
       currentType = this.resolveNamedType(path.rootType.name);
       steps = (expr.accessChain ?? []).slice(path.consumed);
     } else {
-      const found = scope.lookup(expr.name);
-      // A variable the block inherits (IEC 61131-3 6.6.5.5.2 rule 2) is in
-      // scope too, and wins over an enumeration value of its name (6.4.4.2:
-      // an enumerated literal is qualified, `E#v`, to be unique).
-      const symbol =
-        found === undefined || found.kind === "enumValue"
-          ? (this.inheritedVariable(expr.name) ?? found)
-          : found;
+      let symbol = scope.lookup(expr.name);
+      if (symbol?.kind === "program") {
+        ofProgram = true;
+        // `Prg.x`: the program's variable is where the path starts
+        const chain =
+          steps ??
+          (expr.subscripts.length === 0
+            ? expr.fieldAccess.map((name) => ({ kind: "field" as const, name }))
+            : []);
+        const first = chain[0];
+        symbol =
+          first?.kind === "field"
+            ? this.symbolTables
+                .getProgramScope(symbol.declaration.name)
+                ?.lookupLocal(first.name)
+            : undefined;
+        steps = chain.slice(1);
+      }
       if (symbol === undefined) {
         // Don't report error here — Pass 3 undeclared-variable check handles this
         return undefined;
@@ -1499,7 +1535,7 @@ export class TypeChecker {
       }
       if (bitMember) expr.bitMember = true;
       else delete expr.bitMember;
-    } else if (this.ast) {
+    } else if (this.ast && !ofProgram) {
       // Fallback: use legacy fieldAccess + subscripts
       // Resolve subscripts (array indexing on the base variable)
       if (expr.subscripts.length > 0 && currentTypeName) {
@@ -2307,6 +2343,23 @@ export class TypeChecker {
     // Could be a function block invocation (treated as statement, no return)
     const fbInstance = scope.lookup(expr.functionName);
     if (fbInstance?.kind === "variable") {
+      const type = fbInstance.declaration?.type as AccessType | undefined;
+      const kind = type && this.kindOf(this.storedType(type));
+      if (
+        expr.instance === undefined &&
+        (kind === "elementary" || kind === "enum" || kind === "struct") &&
+        // a standard function or a method of the name is what is called
+        !this.stdRegistry?.lookup(nameUpper) &&
+        !this.stdRegistry?.resolveConversion(nameUpper) &&
+        !this.findMethodInChain(this.currentFb?.name, expr.functionName)
+      ) {
+        this.addError(
+          `'${expr.functionName}' is ${this.typeText(type!)}, no instance of a function block: only a function, a method or a block instance can be called`,
+          expr.sourceSpan.startLine,
+          expr.sourceSpan.startCol,
+          expr.sourceSpan.file,
+        );
+      }
       return undefined;
     }
 
@@ -2354,6 +2407,7 @@ export class TypeChecker {
       if (dotted) {
         this.checkMethodInExpression(dotted, expr);
         this.checkOmittedArguments(dotted, expr.arguments, expr);
+        this.checkMethodArguments(dotted, expr.arguments);
         const retType = this.methodReturnType(dotted);
         if (retType) expr.resolvedType = retType;
         return retType;
@@ -2389,6 +2443,7 @@ export class TypeChecker {
     if (ownMethod) {
       this.checkMethodInExpression(ownMethod, expr);
       this.checkOmittedArguments(ownMethod, expr.arguments, expr);
+      this.checkMethodArguments(ownMethod, expr.arguments);
       const retType = this.methodReturnType(ownMethod);
       if (retType) expr.resolvedType = retType;
       return retType;
@@ -2543,6 +2598,7 @@ export class TypeChecker {
     if (method) {
       this.checkMethodInExpression(method, expr);
       this.checkOmittedArguments(method, expr.arguments, expr);
+      this.checkMethodArguments(method, expr.arguments);
       this.validateInterfaceArguments(
         expr.arguments,
         method.varBlocks,
@@ -3040,25 +3096,6 @@ export class TypeChecker {
     return undefined;
   }
 
-  /** A variable of a block the current block EXTENDS, nearest first. */
-  private inheritedVariable(name: string): AnySymbol | undefined {
-    const seen = new Set<string>();
-    let base = this.currentFb?.extends;
-    while (base !== undefined && !seen.has(base.toUpperCase())) {
-      seen.add(base.toUpperCase());
-      const hit = this.symbolTables.getFBScope(base)?.lookupLocal(name);
-      if (hit?.kind === "variable" || hit?.kind === "constant") return hit;
-      const baseSym = this.symbolTables.lookupFunctionBlock(base);
-      const member =
-        baseSym !== undefined
-          ? libraryBlockMember(baseSym, name.toUpperCase())
-          : undefined;
-      if (member !== undefined) return member;
-      base = baseSym?.declaration.extends;
-    }
-    return undefined;
-  }
-
   /**
    * The declared type of a variable named directly or through structure /
    * block members (`r`, `fb.r`), or undefined for anything else.
@@ -3072,8 +3109,7 @@ export class TypeChecker {
     const steps =
       expr.accessChain ??
       expr.fieldAccess.map((name) => ({ kind: "field" as const, name }));
-    // A member inherited from the block's base (EXTENDS) is found there.
-    const sym = scope.lookup(expr.name) ?? this.inheritedVariable(expr.name);
+    const sym = scope.lookup(expr.name);
     let type = sym?.kind === "variable" ? sym.declaration?.type : undefined;
     for (const step of steps) {
       if (type === undefined || step.kind !== "field") return undefined;
@@ -3090,7 +3126,7 @@ export class TypeChecker {
     if (expr.kind !== "VariableExpression") return undefined;
     const plain = this.declaredTypeRefOf(expr, scope);
     if (plain) return plain;
-    const sym = scope.lookup(expr.name) ?? this.inheritedVariable(expr.name);
+    const sym = scope.lookup(expr.name);
     const base = sym?.kind === "variable" ? sym.declaration?.type : undefined;
     if (!base || expr.resolvedType?.typeKind === "array") return undefined;
     // a row of an ARRAY[*, *]: fewer indexes than it has dimensions
@@ -4781,21 +4817,32 @@ export class TypeChecker {
 
   /**
    * The inputs of a user function or FB instance call, in declaration order,
-   * with an FB's inherited inputs first. Undefined when the callee is unknown.
+   * with an FB's inherited inputs first, or its outputs. Undefined when the
+   * callee is unknown.
    */
   private callInputs(
     expr: FunctionCallExpression,
     scope: Scope,
-  ): Array<{ name: string; type: AccessType }> | undefined {
+    outputs = false,
+  ): Array<{ name: string; type: AccessType; inout: boolean }> | undefined {
     const fromBlocks = (
       blocks: readonly VarBlock[],
-    ): Array<{ name: string; type: AccessType }> =>
+    ): Array<{ name: string; type: AccessType; inout: boolean }> =>
       blocks
-        .filter(
-          (b) => b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
+        .filter((b) =>
+          outputs
+            ? b.blockType === "VAR_OUTPUT"
+            : b.blockType === "VAR_INPUT" || b.blockType === "VAR_IN_OUT",
         )
-        .flatMap((b) => b.declarations)
-        .flatMap((d) => d.names.map((name) => ({ name, type: d.type })));
+        .flatMap((b) =>
+          b.declarations.flatMap((d) =>
+            d.names.map((name) => ({
+              name,
+              type: d.type,
+              inout: b.blockType === "VAR_IN_OUT",
+            })),
+          ),
+        );
     const fn = this.findUserFunction(expr.functionName);
     if (fn) return fromBlocks(fn.varBlocks);
     const sym = scope.lookup(expr.functionName);
@@ -4818,9 +4865,12 @@ export class TypeChecker {
       return chain.flatMap((fb) => fromBlocks(fb.varBlocks));
     const libraryFb = this.symbolTables.lookupFunctionBlock(typeName);
     if (!libraryFb) return undefined;
-    return [...libraryFb.inputs, ...libraryFb.inouts].map((m) => ({
+    return (
+      outputs ? libraryFb.outputs : [...libraryFb.inputs, ...libraryFb.inouts]
+    ).map((m) => ({
       name: m.name,
       type: m.declaration.type,
+      inout: libraryFb.inouts.includes(m),
     }));
   }
 
@@ -5028,9 +5078,15 @@ export class TypeChecker {
   ): void {
     const inputs = this.callInputs(expr, scope);
     if (!inputs) return;
+    const outputs = this.callInputs(expr, scope, true) ?? [];
     stripEnEno(expr.arguments).forEach((arg, i) => {
-      if (arg.isOutput) return;
       const argName = arg.name?.toUpperCase();
+      if (arg.isOutput) {
+        const output = outputs.find((p) => p.name.toUpperCase() === argName);
+        if (output)
+          this.checkArgumentFamily(expr.functionName, output, arg.value, true);
+        return;
+      }
       const input =
         argName === undefined
           ? inputs[i]
@@ -5045,12 +5101,81 @@ export class TypeChecker {
         this.judged.add(arg.value);
         return;
       }
+      if (
+        !input.inout &&
+        this.checkArgumentFamily(expr.functionName, input, arg.value, false)
+      )
+        return;
       const shape = referenceShapeOf(type);
       if (shape) this.validateReferenceValue(shape, arg.value, scope);
       if (shape?.chain.length === 1 && shape.chain[0] === "reference_to") {
         this.validateReferenceBinding(input.name, shape.base, arg.value, scope);
       }
     });
+  }
+
+  /** {@link checkArgumentFamily} for each argument of a method call. */
+  private checkMethodArguments(
+    method: MethodDeclaration,
+    args: FunctionCallExpression["arguments"],
+  ): void {
+    const params = method.varBlocks.flatMap((b) =>
+      /^VAR_(INPUT|IN_OUT|OUTPUT)$/.test(b.blockType)
+        ? b.declarations.flatMap((d) =>
+            d.names.map((name) => ({ name, type: d.type, of: b.blockType })),
+          )
+        : [],
+    );
+    const inputs = params.filter((p) => p.of !== "VAR_OUTPUT");
+    stripEnEno(args).forEach((arg, i) => {
+      const upper = arg.name?.toUpperCase();
+      const param =
+        upper === undefined
+          ? inputs[i]
+          : params.find((p) => p.name.toUpperCase() === upper);
+      if (param && param.of !== "VAR_IN_OUT")
+        this.checkArgumentFamily(
+          method.name,
+          param,
+          arg.value,
+          param.of === "VAR_OUTPUT",
+        );
+    });
+  }
+
+  /**
+   * An elementary value of another family than its parameter (a STRING for an
+   * INT, a TIME for a STRING): the conversions of IEC 61131-3 Figure 11, which
+   * hold for inputs and outputs (6.6.1.6 rules 4, 5), have none from the one
+   * to the other. An in-out is the analyzer's to judge.
+   */
+  private checkArgumentFamily(
+    callee: string,
+    param: { name: string; type: AccessType },
+    value: Expression,
+    isOutput: boolean,
+  ): boolean {
+    const type = value.resolvedType;
+    if (type?.typeKind !== "elementary") return false;
+    const to = this.storedType(param.type);
+    if (referenceLevels(to).length > 0 || to.arrayDimensions) return false;
+    const given = (type as ElementaryType).name;
+    const [a, b] = [familyOf(to.name), familyOf(given)];
+    if (a === undefined || b === undefined || a === b) return false;
+    // 0 for a TIME: a literal without a type (6.6.1.6 rule 8)
+    if (this.isUntypedNumericLiteral(value) && a === "time") return false;
+    if (this.judged.has(value)) return true;
+    this.judged.add(value);
+    const shown = param.type.name.toUpperCase();
+    this.addError(
+      isOutput
+        ? `Output '${param.name}' of '${callee}' is ${shown} and cannot be given to a variable of ${given}`
+        : `Input '${param.name}' of '${callee}' is ${shown} and cannot take ${given}`,
+      value.sourceSpan.startLine,
+      value.sourceSpan.startCol,
+      value.sourceSpan.file,
+    );
+    return true;
   }
 
   /**

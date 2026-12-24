@@ -175,6 +175,13 @@ export interface CompileOptions {
    */
   librarySources?: string[];
 
+  /**
+   * The source files (`fileName` / `additionalSources[].fileName`) of tests: what is declared in them reaches the
+   * PROTECTED, PRIVATE and INTERNAL variables, methods and properties of every block and program (`Main.Pump.On.ET`),
+   * as if they were PUBLIC. Every other rule applies to them.
+   */
+  seesInside?: string[];
+
   /** Primary source file name for error reporting (default: "main.st") */
   fileName?: string;
 

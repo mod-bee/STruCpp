@@ -41,7 +41,7 @@ import type { CompileError, SourceSpan } from "../types.js";
 import { describeInlineType } from "../frontend/lower-inline-types.js";
 import { isQualifiedOnly } from "../frontend/attributes.js";
 import { StdFunctionRegistry } from "./std-function-registry.js";
-import { Scope, SymbolTables, libraryBlockMember } from "./symbol-table.js";
+import { Scope, SymbolTables } from "./symbol-table.js";
 import type {
   AnySymbol,
   FunctionBlockSymbol,
@@ -603,6 +603,7 @@ export class SemanticAnalyzer {
 
     // Pass 1: Build symbol tables
     this.buildSymbolTables(ast);
+    this.programInstances = this.nameProgramInstances(ast);
 
     // Standard calls are read by position from here on.
     this.bindStdFunctionArguments([ast]);
@@ -758,6 +759,39 @@ export class SemanticAnalyzer {
   /**
    * Build symbol tables from the AST.
    */
+  /** See {@link nameProgramInstances}. */
+  private programInstances: ReadonlyMap<string, string> = new Map();
+
+  /**
+   * With `seesInside`: the instances of the CONFIGURATION by their names (`PROGRAM P1 WITH T : Pump`, `P1.n`), unless
+   * something else has the name. Each name upper case, with its program's.
+   */
+  private nameProgramInstances(ast: CompilationUnit): Map<string, string> {
+    const names = new Map<string, string>();
+    if (this.rules.seesInside === undefined) return names;
+    const scope = this.symbolTables.globalScope;
+    for (const c of ast.configurations) {
+      const globals = new Set(
+        [...c.varBlocks, ...c.resources.flatMap((r) => r.varBlocks)]
+          .flatMap((b) => b.declarations.flatMap((d) => d.names))
+          .map((n) => n.toUpperCase()),
+      );
+      for (const pi of c.resources.flatMap((r) => r.programInstances)) {
+        const name = pi.instanceName.toUpperCase();
+        const program = scope.lookup(pi.programType);
+        if (
+          program?.kind !== "program" ||
+          scope.lookup(name) !== undefined ||
+          globals.has(name)
+        )
+          continue;
+        scope.define({ ...program, name: pi.instanceName });
+        names.set(name, program.name.toUpperCase());
+      }
+    }
+    return names;
+  }
+
   private buildSymbolTables(ast: CompilationUnit): void {
     // One name, one data type: a second TYPE of a name already declared in
     // this compilation (another file included) is an error, never a silent
@@ -1390,6 +1424,8 @@ export class SemanticAnalyzer {
       ast,
       isFbType,
       this.rules.programsByName === true,
+      this.rules.seesInside,
+      this.programInstances,
     )) {
       const { startLine, startCol, file } = e.span;
       if (e.warning) this.addWarning(e.message, startLine, startCol, file);
@@ -5356,7 +5392,7 @@ export class SemanticAnalyzer {
 
     // Check function blocks (body and method bodies)
     for (const fb of ast.functionBlocks) {
-      const varTypeMap = this.buildVarTypeMap(fb.varBlocks);
+      const varTypeMap = this.blockVarTypeMap(fb, ast);
       checkStatementsInScope(fb.body, varTypeMap);
       for (const method of fb.methods) {
         const methodVarMap = new Map(varTypeMap);
@@ -5386,6 +5422,33 @@ export class SemanticAnalyzer {
           map.set(name.toUpperCase(), decl.type.name.toUpperCase());
         }
       }
+    }
+    return map;
+  }
+
+  /** The same of a block, with the variables it inherits (IEC 61131-3 6.6.5.5.2 rule 2). */
+  private blockVarTypeMap(
+    fb: FunctionBlockDeclaration,
+    ast: CompilationUnit,
+  ): Map<string, string> {
+    const map = this.buildVarTypeMap(fb.varBlocks);
+    const sym = this.symbolTables.lookupFunctionBlock(fb.name);
+    for (const block of sym ? this.fbLineage(sym).slice(1) : []) {
+      const own = ast.functionBlocks.includes(block.declaration)
+        ? this.buildVarTypeMap(block.declaration.varBlocks)
+        : // a library block has its variables in lists, inherited ones included
+          [
+            block.inputs,
+            block.outputs,
+            block.inouts,
+            block.locals ?? [],
+          ].flatMap((list) =>
+            list.map((v): [string, string] => [
+              v.name.toUpperCase(),
+              v.declaration.type.name.toUpperCase(),
+            ]),
+          );
+      for (const [name, type] of own) if (!map.has(name)) map.set(name, type);
     }
     return map;
   }
@@ -5510,7 +5573,7 @@ export class SemanticAnalyzer {
       this.walkStatementsForExpressionValidation(func.body, varTypeMap, ast);
     }
     for (const fb of ast.functionBlocks) {
-      const varTypeMap = this.buildVarTypeMap(fb.varBlocks);
+      const varTypeMap = this.blockVarTypeMap(fb, ast);
       // Inside a block, a bare call of one of its methods (own or inherited)
       // is that method, before a standard function of the name (CODESYS:
       // `Len()` in a block with a method Len).
@@ -5544,6 +5607,12 @@ export class SemanticAnalyzer {
           ast,
         );
       }
+      for (const p of fb.properties)
+        this.walkStatementsForExpressionValidation(
+          [...(p.getter ?? []), ...(p.setter ?? [])],
+          varTypeMap,
+          ast,
+        );
       this.ownMethodNames = undefined;
     }
   }
@@ -5671,7 +5740,11 @@ export class SemanticAnalyzer {
     if (
       expr.kind === "FunctionCallExpression" &&
       !expr.functionName.includes(".") &&
-      this.ownMethodNames?.has(expr.functionName.toUpperCase()) !== true
+      this.ownMethodNames?.has(expr.functionName.toUpperCase()) !== true &&
+      // an instance named like a standard function is the block
+      this.symbolTables.lookupFunctionBlock(
+        varTypeMap.get(expr.functionName.toUpperCase()) ?? "",
+      ) === undefined
     ) {
       this.checkStdFunctionArgs(expr);
       this.checkVarInfoArg(expr, varTypeMap);
@@ -6205,9 +6278,9 @@ export class SemanticAnalyzer {
       return; // legacy shape: field / subscript interleaving unknown
     }
     if (!steps.some((step) => step.kind === "field")) return;
-    const base = this.declaredTypeOfName(expr.name, varTypeMap);
-    if (base === undefined) return;
-    this.checkMemberPath(base, steps, expr.sourceSpan);
+    const root = this.pathRoot(expr.name, steps, varTypeMap, expr.sourceSpan);
+    if (root === undefined) return;
+    this.checkMemberPath(root.type, root.steps, expr.sourceSpan);
   }
 
   /**
@@ -6240,10 +6313,12 @@ export class SemanticAnalyzer {
       baseName = head!;
       steps = fields.map((name) => ({ kind: "field", name }));
     }
+    const root = this.pathRoot(baseName, steps, varTypeMap, expr.sourceSpan);
+    if (root === undefined) return;
+    const base = root.type;
+    steps = [...root.steps];
     const last = steps[steps.length - 1];
     if (last?.kind === "field") {
-      const base = this.declaredTypeOfName(baseName, varTypeMap);
-      if (base === undefined) return;
       const owner = this.checkMemberPath(
         base,
         steps.slice(0, -1),
@@ -6263,9 +6338,33 @@ export class SemanticAnalyzer {
       return;
     }
     if (!steps.some((step) => step.kind === "field")) return;
-    const base = this.declaredTypeOfName(baseName, varTypeMap);
-    if (base === undefined) return;
     this.checkMemberPath(base, steps, expr.sourceSpan);
+  }
+
+  /** Where a path starts: the type of its first name, a program's (`Prg.fb.x`) that of the variable after it. */
+  private pathRoot(
+    name: string,
+    steps: readonly AccessStep[],
+    varTypeMap: Map<string, string>,
+    span: { startLine: number; startCol: number; file?: string },
+  ): { type: string; steps: readonly AccessStep[] } | undefined {
+    const type = this.declaredTypeOfName(name, varTypeMap);
+    if (type !== undefined) return { type, steps };
+    const program = this.symbolTables.globalScope.lookup(name);
+    const first = steps[0];
+    if (program?.kind !== "program" || first?.kind !== "field") return;
+    const wanted = first.name.toUpperCase();
+    const declared = this.buildVarTypeMap(program.declaration.varBlocks);
+    const member = declared.get(wanted);
+    if (member !== undefined) return { type: member, steps: steps.slice(1) };
+    if (declared.size > 0)
+      this.addError(
+        `'${first.name}' is not a variable of program '${program.name}'`,
+        span.startLine,
+        span.startCol,
+        span.file,
+      );
+    return;
   }
 
   /** A name's declared type: the POU's own declaration, else a global's. */
@@ -7577,28 +7676,6 @@ export class SemanticAnalyzer {
     // A function read as a value is checked after its own return variable.
     const isFunction = asValue && scopeHit?.kind === "function";
     if (scopeHit && scopeHit.kind !== "enumValue" && !isFunction) return;
-
-    // 1b. Inherited FB member variables (walk EXTENDS chain)
-    if (ctx.fbName) {
-      const fbSym = this.symbolTables.globalScope.lookup(ctx.fbName);
-      if (fbSym?.kind === "functionBlock") {
-        let parentName = fbSym.declaration.extends;
-        const visited = new Set<string>();
-        while (parentName) {
-          const parentUpper = parentName.toUpperCase();
-          if (visited.has(parentUpper)) break;
-          visited.add(parentUpper);
-          const parentScope = this.symbolTables.getFBScope(parentName);
-          if (parentScope?.lookupLocal(upper)) return;
-          const parentSym = this.symbolTables.globalScope.lookup(parentUpper);
-          if (parentSym?.kind !== "functionBlock") break;
-          // A library base carries its variables as lists, inherited ones
-          // included (IEC 61131-3 6.6.5.5.2 rule 2).
-          if (libraryBlockMember(parentSym, upper) !== undefined) return;
-          parentName = parentSym.declaration.extends;
-        }
-      }
-    }
 
     // 2. Function return variable (FuncName := value)
     if (ctx.functionName && upper === ctx.functionName.toUpperCase()) return;
