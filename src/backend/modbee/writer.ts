@@ -22,6 +22,7 @@ import type {
   LiteralExpression,
   ProgramDeclaration,
   Statement,
+  StructDefinition,
   StructInitializerExpression,
   TypeDeclaration,
   TypeReference,
@@ -42,8 +43,14 @@ import {
   FB_EXIT,
   FB_INIT,
   FB_INIT_SYSTEM_INPUTS,
+  FB_REINIT,
   ownMethod,
 } from "../../semantic/fb-lifecycle.js";
+
+/** What the runtime calls for the instances as a program goes and as an online change is made (writeHook). */
+type Hook = "exit" | "reinit";
+const HOOKS: Hook[] = ["exit", "reinit"];
+const HOOK_METHOD: Record<Hook, string> = { exit: FB_EXIT, reinit: FB_REINIT };
 
 // ---------------------------------------------------------------------------------------------------------- types
 
@@ -1196,6 +1203,8 @@ class Writer {
         add(`${n}__cpp`, cb);
       } else add(`${n}__body`, cb);
       add(`${n}__init`, n);
+      for (const w of HOOKS)
+        if (this.hooked({ k: "fb", name: n }, w)) add(`${n}__${w}`, n);
       for (const m of fb.methods)
         if (!m.isAbstract) add(`${n}__${m.name.toUpperCase()}`, cb);
       for (const pr of fb.properties) {
@@ -1209,8 +1218,11 @@ class Writer {
       const cb = this.cbUnit(n);
       if (cb) add(`${n}__cpp`, cb);
       add(`${n}__init`, n);
+      for (const w of HOOKS)
+        if (this.hookedParts(n, w).length) add(`${n}__${w}`, n);
     }
     add("image_init", "CONFIG");
+    for (const w of HOOKS) if (this.hookedImage()) add(`image_${w}`, "CONFIG");
     for (const t of tasks) {
       add(t.fn, "CONFIG");
       if (t.kind === "event") add(`${t.fn}__event`, "CONFIG");
@@ -1905,6 +1917,9 @@ class Writer {
         "",
         "void plc_no_method(plc::Ctx& ctx);",
         "void image_init(plc::Ctx& ctx);",
+        ...HOOKS.filter(() => this.hookedImage()).map(
+          (w) => `void image_${w}(plc::Ctx& ctx);`,
+        ),
         ...taskList.flatMap((t) => [
           `void ${t.fn}(plc::Ctx& ctx);`,
           ...(t.kind === "event"
@@ -1942,6 +1957,8 @@ class Writer {
       );
       this.body = undefined;
       this.writeImageInit(instances);
+      for (const w of HOOKS)
+        if (this.hookedImage()) this.writeImageHook(instances, w);
       for (const t of taskList) {
         const task: ModbeeTask = {
           name: t.name,
@@ -3784,6 +3801,9 @@ class Writer {
       this.h.push(
         `void ${n}__body(plc::Ctx& ctx, void* self_);`,
         `void ${n}__init(plc::Ctx& ctx, void* self_);`,
+        ...HOOKS.filter((w) => this.hooked({ k: "fb", name: n }, w)).map((w) =>
+          this.hookProto(n, w),
+        ),
       );
       if (this.cppExternals(n).length)
         this.h.push(`void ${n}__cpp(plc::Ctx& ctx, void* self_);`);
@@ -3804,6 +3824,9 @@ class Writer {
           : []),
         `void ${p.name.toUpperCase()}__body(plc::Ctx& ctx, void* self_);`,
         `void ${p.name.toUpperCase()}__init(plc::Ctx& ctx, void* self_);`,
+        ...HOOKS.filter(
+          (w) => this.hookedParts(p.name.toUpperCase(), w).length,
+        ).map((w) => this.hookProto(p.name.toUpperCase(), w)),
       );
     this.h.push("");
   }
@@ -4186,6 +4209,7 @@ class Writer {
     this.stmts(f.body, "    ");
     this.c.push(
       `fn_end:`,
+      ...this.localExits(f.varBlocks, ["VAR", "VAR_TEMP"]),
       ret ? `    return ${this.id(name)}__result;` : "    return;",
       "}",
       "",
@@ -4252,7 +4276,12 @@ class Writer {
     }
     if (externals) this.cppCall(name);
     this.stmts(fb.body, "    ");
-    this.c.push("fn_end:;", "}", "");
+    this.c.push(
+      "fn_end:;",
+      ...this.localExits(fb.varBlocks, ["VAR_TEMP"]),
+      "}",
+      "",
+    );
     if (cb) this.enter(name);
     const base = this.baseOf(name),
       id = this.typeIds.get(name);
@@ -4269,15 +4298,9 @@ class Writer {
         ...(id !== undefined ? [`    self.TYPE__ = ${id};`] : []),
       ],
     );
+    for (const w of HOOKS)
+      if (this.hooked({ k: "fb", name }, w)) this.writeHook(name, w);
     if (cb) this.enter(cb);
-    const exit = ownMethod(fb, FB_EXIT);
-    if (exit)
-      this.warnings.push({
-        message: `FB_Exit of '${fb.name}' is not called: an instance stays until its program is replaced`,
-        line: exit.sourceSpan.startLine,
-        column: exit.sourceSpan.startCol,
-        ...(exit.sourceSpan.file ? { file: exit.sourceSpan.file } : {}),
-      });
     for (const m of fb.methods) if (!m.isAbstract) this.writeMethod(name, m);
     for (const pr of fb.properties) this.writeProperty(name, pr);
   }
@@ -4365,6 +4388,7 @@ class Writer {
     this.stmts(m.body, "    ");
     this.c.push(
       `fn_end:`,
+      ...this.localExits(m.varBlocks, ["VAR", "VAR_TEMP"]),
       ret ? `    return ${this.id(name)}__result;` : "    return;",
       "}",
       "",
@@ -4430,7 +4454,12 @@ class Writer {
       );
     if (cpp) this.cppCall(name);
     this.stmts(p.body, "    ");
-    this.c.push("fn_end:;", "}", "");
+    this.c.push(
+      "fn_end:;",
+      ...this.localExits(p.varBlocks, ["VAR_TEMP"], "self."),
+      "}",
+      "",
+    );
     this.writeInit(name, p.varBlocks, [
       "VAR_INPUT",
       "VAR_OUTPUT",
@@ -4438,6 +4467,8 @@ class Writer {
       "VAR_STAT",
       "VAR_TEMP",
     ]);
+    for (const w of HOOKS)
+      if (this.hookedParts(name, w).length) this.writeHook(name, w);
   }
 
   /** `NAME__init`: every variable at its initial value (the image starts zeroed). */
@@ -4562,7 +4593,8 @@ class Writer {
   /**
    * A block's instance as it starts: its variables at their initial values, then each FB_Init of the block and of those
    * it extends, the base's first, with the declaration's arguments (CODESYS "Method: FB_Init, FB_Reinit"); bInitRetains
-   * TRUE, bInCopyCode FALSE, as the C++ backend.
+   * TRUE and bInCopyCode FALSE, but for the new data of an online change, FALSE and TRUE (ctx.starting). A run that only
+   * asks for the outputs' initial values makes no instance and calls none.
    */
   private newInstance(
     ind: string,
@@ -4582,13 +4614,188 @@ class Writer {
       args,
       `${type}.FB_Init`,
     );
-    values.splice(0, FB_INIT_SYSTEM_INPUTS, "1", "0");
+    const image = this.scope.kind === "init"; // else a function's own instance, new at each call
+    values.splice(
+      0,
+      FB_INIT_SYSTEM_INPUTS,
+      ...(image ? ["!ctx.starting", "ctx.starting"] : ["1", "0"]),
+    );
     for (const { owner, m } of own.reverse()) {
       const given = values.slice(0, this.paramsOf(m.varBlocks).length);
       this.c.push(
-        `${ind}${this.fn(`${owner}__${FB_INIT}`)}(ctx, static_cast<::${owner}*>(&(${cpp})), ${given.join(", ")});`,
+        `${ind}${image ? "if (ctx.starting < 2) " : ""}${this.fn(`${owner}__${FB_INIT}`)}(ctx, static_cast<::${owner}*>(&(${cpp})), ${given.join(", ")});`,
       );
     }
+  }
+
+  /** Whether a value of the type holds a block that has the method, itself, by its base or in a part. */
+  private hooked(t: T, w: Hook): boolean {
+    if (t.k === "array") return this.hooked(t.of, w);
+    if (t.k === "struct") {
+      const td = this.types.get(t.name);
+      return (
+        td?.definition.kind === "StructDefinition" &&
+        !td.definition.union &&
+        td.definition.fields.some((f) => this.hooked(this.resolve(f.type), w))
+      );
+    }
+    if (t.k !== "fb") return false;
+    const key = `${t.name} ${w}`;
+    let v = this.hookedTypes.get(key);
+    if (v === undefined) {
+      this.hookedTypes.set(key, false); // a block does not hold itself; one that does is an error elsewhere
+      v =
+        this.chain(t.name).some((q) => ownMethod(q, HOOK_METHOD[w])) ||
+        this.hookedParts(t.name, w).length > 0;
+      this.hookedTypes.set(key, v);
+    }
+    return v;
+  }
+  private hookedTypes = new Map<string, boolean>();
+  /** The variables of a block (its bases' first) or program that `hooked` says yes to. */
+  private hookedParts(n: string, w: Hook): { name: string; t: T }[] {
+    const blocks = this.programs.has(n)
+      ? this.programs.get(n)!.varBlocks
+      : this.chain(n)
+          .reverse()
+          .flatMap((q) => q.varBlocks);
+    return this.varsOf(blocks, [
+      "VAR_INPUT",
+      "VAR_OUTPUT",
+      "VAR",
+      "VAR_STAT",
+      "VAR_INST",
+    ]).filter((v) => !v.d.address && this.hooked(v.t, w));
+  }
+  /** Whether the program has an instance with either: then it has both functions, in fixed slots. */
+  private hookedImage(): boolean {
+    return HOOKS.some(
+      (w) =>
+        this.instances.some((i) => this.hookedParts(i.type, w).length > 0) ||
+        [...this.globals.values()].some(
+          (g) => !g.located && this.hooked(g.t, w),
+        ),
+    );
+  }
+  private hookProto(n: string, w: Hook): string {
+    return `void ${n}__${w}(plc::Ctx& ctx, void* self_, plc::Steps& s, uint8_t copy);`;
+  }
+
+  /** The `T__exit` (the last element first) or `T__reinit` of each instance in a variable. */
+  private hookCalls(ind: string, cpp: string, t: T, w: Hook): string[] {
+    if (!this.hooked(t, w)) return [];
+    if (t.k === "fb")
+      return [`${ind}${this.fn(`${t.name}__${w}`)}(ctx, &(${cpp}), s, copy);`];
+    if (t.k === "array") {
+      const i = `i${this.tmpNo++}`,
+        n = t.dims.reduce((a, d) => a * (d.hi - d.lo + 1), 1);
+      return [
+        `${ind}for (int ${i} = ${w === "exit" ? `${n}; ${i}-- > 0;` : `0; ${i} < ${n}; ${i}++`}) {`,
+        ...this.hookCalls(
+          ind + "    ",
+          `(&${cpp}${"[0]".repeat(t.dims.length)})[${i}]`,
+          t.of,
+          w,
+        ),
+        `${ind}}`,
+      ];
+    }
+    if (t.k !== "struct") return [];
+    const rel = this.relLayout(t.name);
+    const members = rel
+      ? [...rel.members].flatMap(([n]) => {
+          const pl = this.rawMember(`(${cpp}).raw`, t, n);
+          return pl?.k === "lv" ? [pl] : [];
+        })
+      : (this.types.get(t.name)!.definition as StructDefinition).fields.flatMap(
+          (f) =>
+            f.names.map((n) => ({
+              cpp: `${cpp}.${this.id(n.toUpperCase())}`,
+              t: this.resolve(f.type),
+            })),
+        );
+    if (w === "exit") members.reverse();
+    return members.flatMap((m) => this.hookCalls(ind, m.cpp, m.t, w));
+  }
+
+  /**
+   * `NAME__exit`: FB_Exit of the block, then of those it extends, then of its parts, the reverse of FB_Init's order.
+   * `NAME__reinit`: its parts', then the block's own FB_Reinit, or its nearest base's (one FB_Reinit calls another
+   * itself: CODESYS "Method: FB_Init, FB_Reinit"). After a fault the runtime calls again: a step done is not repeated.
+   */
+  private writeHook(name: string, w: Hook): void {
+    this.scope = { pou: name, kind: "init", vars: new Map() };
+    this.beginBody(`${name}__${w}`, name, []);
+    this.c.push(
+      `${this.hookProto(name, w).slice(0, -1)} {`,
+      `    ::${name}& self = *static_cast<::${name}*>(self_); (void)copy;`,
+    );
+    const parts = this.hookedParts(name, w),
+      all = this.chain(name).filter((q) => ownMethod(q, HOOK_METHOD[w]));
+    if (w === "exit") parts.reverse();
+    const own = (w === "exit" ? all : all.slice(0, 1)).map((q) => {
+      const o = q.name.toUpperCase();
+      return `    if (plc::step(s)) ${this.fn(`${o}__${HOOK_METHOD[w]}`)}(ctx, static_cast<::${o}*>(&self)${w === "exit" ? ", copy" : ""});`;
+    });
+    const inner = parts.flatMap((v) =>
+      this.hookCalls("    ", `self.${this.id(v.name)}`, v.t, w),
+    );
+    this.c.push(
+      ...(w === "exit" ? [...own, ...inner] : [...inner, ...own]),
+      "}",
+      "",
+    );
+  }
+
+  /** `image_exit`, `image_reinit`: every instance of the program, for the runtime (slots after image_init's). */
+  private writeImageHook(instances: Inst[], w: Hook): void {
+    this.scope = { pou: "", kind: "init", vars: new Map() };
+    this.beginBody(`image_${w}`, `image_${w}`, []);
+    // an instance a task of its own runs: its copy there is the latest, and takes what the call changed
+    const tasked = this.tasked.filter((b) =>
+      this.hooked({ k: "fb", name: b.fb }, w),
+    );
+    const lines = [
+      ...[...this.globals.values()]
+        .filter((g) => !g.located)
+        .map((g) => this.hookCalls("    ", g.cpp, g.t, w)),
+      ...instances
+        .filter((i) => this.hookedParts(i.type, w).length)
+        .map((i) => [
+          `    ${this.fn(`${i.type}__${w}`)}(ctx, &IMG.${i.cpp}, s, copy);`,
+        ]),
+    ];
+    if (w === "exit") lines.reverse();
+    this.c.push(
+      `void image_${w}(plc::Ctx& ctx) {`,
+      "    plc::Steps s{0, ctx.done}; const uint8_t copy = ctx.starting; (void)s; (void)copy;",
+      ...tasked.map(
+        (b) =>
+          `    if (!ctx.done) { ${b.at} = ${b.run}; ${b.at}.TASKED__ = 1; }`,
+      ),
+      ...lines.flat(),
+      ...tasked.map((b) => `    ${b.run} = ${b.at}; ${b.outbox} = ${b.at};`),
+      "}",
+      "",
+    );
+  }
+
+  /** FB_Exit of a function's, a method's or a body's own instances, as a call ends (as the C++ backend's destructor). */
+  private localExits(blocks: VarBlock[], kinds: string[], at = ""): string[] {
+    const calls = this.varsOf(blocks, kinds)
+      .filter((v) => !v.d.address)
+      .reverse()
+      .flatMap((v) =>
+        this.hookCalls("        ", `${at}${this.id(v.name)}`, v.t, "exit"),
+      );
+    return calls.length
+      ? [
+          "    {",
+          "        uint32_t done = 0; plc::Steps s{0, done}; const uint8_t copy = 0;",
+          ...calls,
+          "    }",
+        ]
+      : [];
   }
 
   private typeDefaults(ind: string, cpp: string, t: T): void {

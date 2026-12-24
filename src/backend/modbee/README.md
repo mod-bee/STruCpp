@@ -16,6 +16,9 @@ working name only). The row tests in modbee-plc's `ide/tests/cxx` (backend `modb
 - `program.cpp`: `void NAME__body(plc::Ctx&, NAME&)` per program and block, `R NAME(plc::Ctx&, args...)` per
   function, `NAME__init(...)` for initial values, `task_N(plc::Ctx&)` per task, and the leaf table (path, offset,
   size, type) the IDE and the row harness read.
+- Only when a block has FB_Exit or FB_Reinit: `image_exit` and `image_reinit`, in the link slots after `image_init`,
+  with a `NAME__exit`/`NAME__reinit` per block and program that holds one. `ctx.starting` gives FB_Init its first two
+  inputs.
 
 ## Data formats (the VM's image, so watch and force work unchanged)
 

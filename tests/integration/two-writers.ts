@@ -36,12 +36,14 @@ export const errorsOf = (source: Source, writer: Writer): string[] =>
 export const warningsOf = (source: Source, writer: Writer): string[] =>
   build(source, writer).warnings.map((e) => e.message);
 
-/** The variables of Main after `cycles` runs, as numbers. */
+/** The variables of Main after `cycles` runs, as numbers; in the modbee output after the statements `then` too, which
+ *  may catch a fault (`setjmp(caught)` with `catching` set). */
 export function runIn(
   writer: Writer,
   source: Source,
   vars: string[],
   cycles = 1,
+  then = "",
 ): number[] {
   const r = build(source, writer);
   if (r.errors.length > 0)
@@ -93,7 +95,10 @@ int main() {
           `#include "program.h"
 #include <stdio.h>
 #include <stdlib.h>
-[[noreturn]] static void svc_fault(plc::Ctx&, uint32_t site) { printf("fault %u\\n", site >> 24); exit(1); }
+#include <setjmp.h>
+static jmp_buf caught;
+static bool catching = false;
+[[noreturn]] static void svc_fault(plc::Ctx&, uint32_t site) { if (catching) longjmp(caught, 1); printf("fault %u\\n", site >> 24); exit(1); }
 static void svc_loop_point(plc::Ctx& c) { c.budget = 1000000; }
 static int64_t svc_mono_ns() { return 0; }
 static const plc::Services svc = { 1, 0, sizeof(plc::Services), svc_fault, svc_loop_point, svc_mono_ns };
@@ -103,6 +108,7 @@ int main() {
   plc::Ctx ctx{ &svc, plc_link, plc_vt, ram, &waiting, 0, 1000000, 1 };
   image_init(ctx);
   for (int i = 0; i < ${cycles}; i++) task_T(ctx);
+  ${then}
   ${print((v) => `IMG.P.${v}`)}
 }
 `,

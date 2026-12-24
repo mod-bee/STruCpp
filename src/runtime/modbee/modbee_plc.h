@@ -36,11 +36,24 @@ struct Ctx {
     uint32_t concerns;
     uint32_t budget;
     uint8_t task;
+    uint8_t starting;         // image_init: 0 a start (FB_Init TRUE, FALSE), 1 the new data of an online change (FALSE,
+                              // TRUE), 2 only the outputs' initial values are asked for (FB_Init is not called);
+                              // image_exit: FB_Exit's input
     uint32_t calls_left;      // calls of the recursive bodies the task's room still allows (its task function sets it)
     uintptr_t stack_low;      // the lowest stack address a call may start below; 0: not checked (the runtime sets it)
     uint32_t version;         // another for each version of the program: what is kept by an address of the program's
                               // constants holds only for the same one (modbee_blocks.h)
+    uint32_t done;            // image_exit, image_reinit: the calls made (Steps)
 };
+
+// image_exit and image_reinit: one step for each FB_Exit or FB_Reinit. After a fault in one the runtime calls again, and
+// what was done, the faulted one too, is passed over.
+struct Steps { uint32_t at; uint32_t& done; };
+inline bool step(Steps& s) {
+    if (++s.at <= s.done) return false;
+    s.done = s.at;
+    return true;
+}
 
 // A fault's site: the kind in the top byte (ModBee's FAULT codes), the place in the rest (the IDE maps it to POU
 // and line).

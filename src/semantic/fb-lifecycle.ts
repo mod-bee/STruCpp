@@ -13,8 +13,10 @@
  *   `SUPER^.FB_Init`.
  * - `FB_Exit` (one input, `bInCopyCode`) runs before an instance is removed,
  *   the derived block first.
- * - `FB_Reinit` takes no input and is only called by the application here:
- *   it is the online-change hook, and this runtime has no online change.
+ * - `FB_Reinit` takes no input and is called on an instance an online change
+ *   has copied, one a block: its own, else its nearest base's. The modbee
+ *   output writes the calls for its runtime; the C++ output has no online
+ *   change, and there only the application calls it.
  *
  * IEC 61131-3 has none of the three; a method named so is an ordinary method
  * there, which is why these rules apply only to these three names.

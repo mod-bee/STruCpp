@@ -734,10 +734,11 @@ function checkDeclarations(
         );
       }
       if (!inherited) continue;
-      // Every block's FB_Init and FB_Exit runs; neither replaces the base's
+      // Every block's FB_Init and FB_Exit runs, and FB_Reinit is the system's
+      // to call: none is an override to be marked
       // (CODESYS "Method: FB_Init, FB_Reinit, FB_Exit"), see fb-lifecycle.ts.
       const upperName = method.name.toUpperCase();
-      if (upperName === "FB_INIT" || upperName === "FB_EXIT") continue;
+      if (["FB_INIT", "FB_EXIT", "FB_REINIT"].includes(upperName)) continue;
       const base = inherited.method;
       if (base.visibility === "PRIVATE") {
         // 6.6.5.5.2 rule 1: a PRIVATE method is not inherited. A method of the

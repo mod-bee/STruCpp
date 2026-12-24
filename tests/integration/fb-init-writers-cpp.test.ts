@@ -3,7 +3,7 @@
  * values of the variables, before the declaration's own, the base's first (fb-init-exit-cpp.test.ts has the rules).
  */
 import { describe, expect, it } from "vitest";
-import { WRITERS, runIn, warningsOf } from "./two-writers.js";
+import { WRITERS, build, runIn, warningsOf } from "./two-writers.js";
 
 const SRC = `
 FUNCTION_BLOCK FB_Base
@@ -71,12 +71,69 @@ describe("FB_Init", () => {
     const src = `${SRC}\nPROGRAM Main VAR a : INT; ${vars} END_VAR a := ${value}; END_PROGRAM`;
     for (const w of WRITERS) expect(runIn(w, src, ["a"]), w).toEqual([wanted]);
   });
+});
 
-  it("FB_Exit is not called by the modbee output, which says so", () => {
-    const src = `FUNCTION_BLOCK B METHOD FB_Exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR END_METHOD END_FUNCTION_BLOCK
-PROGRAM Main VAR b1 : B; END_VAR END_PROGRAM`;
-    expect(warningsOf(src, "modbee")).toEqual([
-      "FB_Exit of 'B' is not called: an instance stays until its program is replaced",
-    ]);
+const EXIT = `
+VAR_GLOBAL trace : LINT; copies : INT; inits : INT; g : FB_P(k := 8); END_VAR
+FUNCTION_BLOCK FB_P
+  VAR PUBLIC id : INT; END_VAR
+  METHOD FB_Init : BOOL VAR_INPUT bInitRetains : BOOL; bInCopyCode : BOOL; k : INT := 7; END_VAR
+    id := k; inits := inits + SEL(bInitRetains, 0, 10) + SEL(bInCopyCode, 0, 100) + 1;
+  END_METHOD
+  METHOD FB_Exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR
+    trace := trace * 10 + id; IF bInCopyCode THEN copies := copies + 1; END_IF
+    IF id = 6 THEN id := id / (id - 6); END_IF
+  END_METHOD
+  METHOD FB_Reinit : BOOL trace := trace * 10 + id; END_METHOD
+END_FUNCTION_BLOCK
+FUNCTION_BLOCK FB_D EXTENDS FB_P
+  VAR pt : FB_P(k := 3); END_VAR
+  METHOD FB_Exit : BOOL VAR_INPUT bInCopyCode : BOOL; END_VAR trace := trace * 10 + id + 1; END_METHOD
+  METHOD FB_Reinit : BOOL trace := trace * 10 + 9; END_METHOD
+END_FUNCTION_BLOCK
+TYPE S : STRUCT n : INT; q : FB_P; END_STRUCT END_TYPE
+FUNCTION F : INT VAR one : FB_P(k := 4); two : FB_D(k := 1); END_VAR IF copies = 0 THEN RETURN; END_IF F := 1; END_FUNCTION
+PROGRAM Main
+  VAR a : FB_D(k := 1); arr : ARRAY[0..1] OF FB_P; s1 : S; p : POINTER TO FB_P; r : REFERENCE TO FB_P; t : LINT; c : INT; n : INT; END_VAR
+  arr[0].id := 5; p := ADR(a); r REF= a; t := trace; n := inits;
+END_PROGRAM`;
+const DONE = "IMG.P.T = IMG.TRACE; IMG.P.C = IMG.COPIES; IMG.P.N = IMG.INITS;";
+
+describe("FB_Exit and FB_Reinit", () => {
+  const run = (then: string) =>
+    runIn("modbee", EXIT, ["t", "c", "n"], 1, `${then} ${DONE}`);
+  it("FB_Exit: the last instance first; the block's own, its base's, then its parts'", () => {
+    expect(run("image_exit(ctx);")).toEqual([7752138, 0, 66]);
+    expect(run("ctx.starting = 1; image_exit(ctx);")).toEqual([7752138, 6, 66]);
+  });
+  it("FB_Reinit: the first instance first, a block's parts before it, the most derived one alone", () => {
+    expect(run("image_reinit(ctx);")).toEqual([839577, 0, 66]);
+  });
+  it("a fault in one: called again, the runtime goes on with the next", () => {
+    expect(
+      run(`IMG.P.ARR[1].ID = 6; catching = true; volatile int n = 0;
+        do { n = n + 1; if (!setjmp(caught)) { image_exit(ctx); break; } } while (n < 20); IMG.COPIES = n;`),
+    ).toEqual([7652138, 2, 66]);
+  });
+  it("FB_Init is told an online change from a start, and is not called where only the outputs are asked for", () => {
+    expect(run("ctx.starting = 1; image_init(ctx);")[2]).toBe(606);
+    expect(run("ctx.starting = 2; image_init(ctx);")[2]).toBe(0);
+  });
+  it.each(WRITERS)(
+    "a function's own instances at the end of its call (%s)",
+    (w) => {
+      const src = `${EXIT.slice(0, EXIT.indexOf("PROGRAM Main"))}
+PROGRAM Main VAR t : LINT; c : INT; END_VAR c := F(); t := trace; END_PROGRAM`;
+      expect(runIn(w, src, ["t", "c"])).toEqual([2134, 0]);
+    },
+  );
+  it("a program without either has no such function, and nothing is warned of", () => {
+    const src = `FUNCTION_BLOCK B VAR n : INT; END_VAR END_FUNCTION_BLOCK PROGRAM Main VAR b1 : B; END_VAR END_PROGRAM`;
+    const r = build(src, "modbee");
+    expect(r.modbee!.link.filter((l) => /exit|reinit/.test(l))).toEqual([]);
+    expect(warningsOf(EXIT, "modbee")).toEqual([]);
+    const link = build(EXIT, "modbee").modbee!.link;
+    const at = link.indexOf("image_init");
+    expect(link.slice(at + 1, at + 3)).toEqual(["image_exit", "image_reinit"]);
   });
 });
