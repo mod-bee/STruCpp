@@ -3022,7 +3022,7 @@ class Writer {
     located?: Place,
     retain = false,
   ): void {
-    // a RETAIN leaf (not a single bit: the bytecode's retainEntries keeps whole bytes)
+    // a RETAIN leaf, a single bit (AT %MX0.3 : BOOL) as well
     const r = retain ? { retain: true as const } : {};
     if (located?.k === "mem" && this.holdsRel(t)) {
       this.rawLeaves(
@@ -3041,6 +3041,7 @@ class Writer {
           path,
           type: "BOOL",
           access: `bit:${located.at}:${located.bit}`,
+          ...r,
         });
       else if (t.k === "elem" && located.k === "mem")
         this.leaves.push({
@@ -3283,6 +3284,7 @@ class Writer {
             path: `${path}.${n}`,
             type: "BOOL",
             access: bitAt(base + m.off, m.bit),
+            ...(retain ? { retain: true as const } : {}),
           });
         else
           this.rawLeaves(
@@ -3319,7 +3321,7 @@ class Writer {
     }
     const [kind, at, bit] = l.access.split(":");
     if (kind === "bit")
-      return `    {"${path}", "${l.type}", ${at}, 1, ${bit}, 0},`;
+      return `    {"${path}", "${l.type}", ${at}, 1, ${bit}, ${l.retain ? 1 : 0}},`;
     if (kind === "mem")
       return `    {"${path}", "${l.type}", ${at}, ${ELEM[l.type]?.size ?? 1}, -1, ${l.retain ? 1 : 0}},`;
     return `    {"${path}", "${l.type}", (uint32_t)__builtin_offsetof(Image, ${l.access}), (uint32_t)sizeof(((Image*)0)->${l.access}), -1, ${l.retain ? 1 : 0}},`;

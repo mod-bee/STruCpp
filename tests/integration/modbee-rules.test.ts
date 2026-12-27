@@ -284,6 +284,13 @@ PROGRAM Main VAR c : Counter; x : INT; END_VAR VAR NON_RETAIN y : INT; END_VAR c
 CONFIGURATION C RESOURCE R ON PLC TASK T(INTERVAL := T#10ms, PRIORITY := 1); PROGRAM RETAIN P WITH T : Main; END_RESOURCE END_CONFIGURATION`))
       .toEqual(["P.C.N", "P.X"]);
   });
+
+  it("marks a single bit at an address, alone and as a structure's member", () => {
+    expect(retained(`TYPE Fl : STRUCT a AT %B0 : BYTE; b AT %X1.2 : BOOL; END_STRUCT; END_TYPE
+VAR_GLOBAL RETAIN g AT %MX0.3 : BOOL; q AT %QX1.0 : BOOL; f AT %MB8 : Fl; s : Fl; END_VAR VAR_GLOBAL h AT %MX0.4 : BOOL; END_VAR
+PROGRAM Main VAR RETAIN m AT %MX2.1 : BOOL; END_VAR VAR n AT %MX2.2 : BOOL; END_VAR n := m; END_PROGRAM`))
+      .toEqual(["G", "Q", "F.A", "F.B", "S.A", "S.B", "P.M"]);
+  });
 });
 
 describe("modbee target: addresses and the ANY descriptors", () => {
