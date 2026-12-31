@@ -2255,6 +2255,17 @@ export class TypeChecker {
 
     if (this.checkCallHasValue(expr, scope)) return undefined;
     const nameUpper = expr.functionName.toUpperCase();
+    // An instance named like a function is the block: a variable is nearer
+    // than the functions (IEC 61131-3 6.9.1). Its call has no value.
+    const near = scope.lookup(expr.functionName);
+    if (
+      near?.kind === "variable" &&
+      this.symbolTables.lookupFunctionBlock(
+        near.declaration?.type?.name ?? "",
+      ) !== undefined
+    ) {
+      return undefined;
+    }
     this.checkStandardCallRules(expr, nameUpper, scope);
 
     if (

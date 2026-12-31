@@ -154,6 +154,74 @@ int main() {
   });
 });
 
+const INSTANCES = `
+FUNCTION_BLOCK Twice
+  VAR_INPUT G : REAL; END_VAR
+  VAR_OUTPUT Q : REAL; END_VAR
+  Q := Q + 2.0 * G;
+END_FUNCTION_BLOCK
+FUNCTION Own : INT
+  VAR_INPUT G : INT; END_VAR
+  Own := G;
+END_FUNCTION
+PROGRAM Main
+VAR
+  SEL, MAX, SHL, INT_TO_REAL, Own : Twice;
+  a, b, c, d, e : REAL;
+END_VAR
+  SEL(G := 1.5); SEL(G := 1.5); a := SEL.Q;
+  MAX(G := 2.0, Q => b);
+  SHL(1.0); c := SHL.Q;
+  INT_TO_REAL(G := 0.5); d := INT_TO_REAL.Q;
+  Own(G := 3.5); e := Own.Q;
+END_PROGRAM
+CONFIGURATION Config0
+  RESOURCE Res0 ON PLC
+    TASK task0(INTERVAL := T#20ms, PRIORITY := 0);
+    PROGRAM instance0 WITH task0 : Main;
+  END_RESOURCE
+END_CONFIGURATION`;
+
+describe("an instance of a block named like a function", () => {
+  // A variable is nearer than a function (IEC 61131-3 6.9.1).
+  it("is the block that a call runs, checked against the block's inputs", () => {
+    for (const options of [{}, { target: "modbee" as const }]) {
+      const result = compile(INSTANCES, options);
+      expect(result.errors.map((e) => e.message)).toEqual([]);
+    }
+  });
+
+  it("runs in C++", () => {
+    if (!hasGpp) return;
+    const result = compile(INSTANCES, { headerFileName: "generated.hpp" });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "strucpp-std-inst-"));
+    try {
+      fs.writeFileSync(path.join(dir, "generated.hpp"), result.headerCode);
+      fs.writeFileSync(path.join(dir, "generated.cpp"), result.cppCode);
+      fs.writeFileSync(
+        path.join(dir, "main.cpp"),
+        `#include "generated.hpp"
+#include <cstdio>
+strucpp::Configuration_CONFIG0 g_config;
+int main() {
+  auto& p = g_config.INSTANCE0;
+  p.run();
+  printf("%g %g %g %g %g", (double)p.A, (double)p.B, (double)p.C, (double)p.D, (double)p.E);
+}
+`,
+      );
+      const bin = path.join(dir, "inst");
+      execSync(
+        `g++ -std=${CXX_STD} -I"${RUNTIME_INCLUDE_PATH}" -I"${dir}" -o "${bin}" "${path.join(dir, "main.cpp")}" "${path.join(dir, "generated.cpp")}"`,
+        { encoding: "utf-8", env: cxxEnv },
+      );
+      expect(execSync(`"${bin}"`, { encoding: "utf-8" })).toBe("6 4 2 1 7");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 const GLOBALS = `
 VAR_GLOBAL to_real : INT := 4; END_VAR
 PROGRAM Main
