@@ -6871,7 +6871,13 @@ class Writer {
     const rt = e.resolvedType;
     const name = e.name.toUpperCase();
     const member = name.includes("#") ? name.split("#")[1]! : name;
-    if (this.scope.vars.has(name) || this.globals.has(name)) return undefined;
+    // (its own name in a function, a method or a property is the result or the value given)
+    if (
+      (this.scope.result && name === this.scope.pou) ||
+      this.scope.vars.has(name) ||
+      this.globals.has(name)
+    )
+      return undefined;
     // a bare value: the one enumeration without {attribute 'qualified_only'} that has it
     const bare = [...this.types.values()].filter(
       (td) =>

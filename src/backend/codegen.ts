@@ -4897,7 +4897,12 @@ export class CodeGenerator {
       const setterLine = this.currentLine;
       this.emit(`void ${className}::set_${prop.name}(${type} ${prop.name}) {`);
       // In setter, prop.name refers to the input parameter (no redirection)
+      const upper = prop.name.toUpperCase();
+      const global = this.currentScopeVarTypes.get(upper);
+      this.currentScopeVarTypes.set(upper, prop.type.name);
       this.generateStatements(prop.setter);
+      if (global === undefined) this.currentScopeVarTypes.delete(upper);
+      else this.currentScopeVarTypes.set(upper, global);
       this.emit("}");
       this.emit("");
       this.recordLineMapping(prop.sourceSpan.startLine, setterLine);
@@ -8352,10 +8357,12 @@ export class CodeGenerator {
 
     // Bare enum member: Stopped → Irrigation_State::Stopped
     // Only qualify if the name is NOT a declared variable in the current scope
-    // (a local variable named RED should not be rewritten as Color::RED).
+    // (a local variable named RED should not be rewritten as Color::RED), nor
+    // the result variable of a function, method or property of that name.
     const enumEntry = this.enumMemberToType.get(nameUpper);
     if (
       enumEntry?.typeName &&
+      nameUpper !== this.currentFunctionName?.toUpperCase() &&
       !this.isVariableInScope(nameUpper) &&
       expr.fieldAccess.length === 0 &&
       (!expr.accessChain || expr.accessChain.length === 0)

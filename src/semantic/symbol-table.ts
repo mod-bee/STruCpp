@@ -335,6 +335,7 @@ export class SymbolTables {
 
   /** Map of "FBNAME.METHODNAME" to their local scopes (parent = FB scope) */
   private methodScopes: Map<string, Scope> = new Map();
+  private propertyScopes: Map<string, Scope> = new Map();
 
   constructor() {
     this.globalScope = new Scope("global");
@@ -476,6 +477,27 @@ export class SymbolTables {
   getMethodScope(fbName: string, methodName: string): Scope | undefined {
     const key = `${fbName.toUpperCase()}.${methodName.toUpperCase()}`;
     return this.methodScopes.get(key);
+  }
+
+  /**
+   * Create the scope of a property's accessors: the property's own name is its
+   * value there, nearer than the block's members and the global names.
+   */
+  createPropertyScope(fbName: string, result: VariableSymbol): Scope {
+    const scope = new Scope(
+      `${fbName}.${result.name}`,
+      this.getFBScope(fbName) ?? this.globalScope,
+    );
+    scope.define(result);
+    this.propertyScopes.set(scope.name.toUpperCase(), scope);
+    return scope;
+  }
+
+  /**
+   * Get the scope of a property's accessors.
+   */
+  getPropertyScope(fbName: string, propertyName: string): Scope | undefined {
+    return this.propertyScopes.get(`${fbName}.${propertyName}`.toUpperCase());
   }
 
   /**

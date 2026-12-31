@@ -363,7 +363,8 @@ class InstancePathResolver {
           if (statements)
             units.push({
               statements,
-              scope,
+              scope:
+                this.symbolTables.getPropertyScope(fb.name, prop.name) ?? scope,
               marked: propMarked,
               hostProgram: false,
               fb,

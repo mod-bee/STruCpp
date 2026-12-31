@@ -19,7 +19,7 @@ import type {
 import { walkAST } from "../ast-utils.js";
 import { findFunctionBlock } from "./interface-utils.js";
 
-function varNames(blocks: VarBlock[], into: Set<string>): void {
+export function varNames(blocks: VarBlock[], into: Set<string>): void {
   for (const block of blocks) {
     for (const decl of block.declarations) {
       for (const name of decl.names) into.add(name.toUpperCase());
@@ -28,7 +28,7 @@ function varNames(blocks: VarBlock[], into: Set<string>): void {
 }
 
 /** The block and its EXTENDS chain, the block first. */
-function chainOf(
+export function chainOf(
   ast: CompilationUnit,
   fb: FunctionBlockDeclaration,
 ): FunctionBlockDeclaration[] {

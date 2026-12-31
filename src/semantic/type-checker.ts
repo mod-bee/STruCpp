@@ -506,9 +506,11 @@ export class TypeChecker {
 
         // Property getter/setter bodies
         for (const prop of fb.properties) {
+          const own =
+            this.symbolTables.getPropertyScope(fb.name, prop.name) ?? scope;
           this.result = prop;
-          if (prop.getter) this.checkStatements(prop.getter, scope);
-          if (prop.setter) this.checkStatements(prop.setter, scope);
+          if (prop.getter) this.checkStatements(prop.getter, own);
+          if (prop.setter) this.checkStatements(prop.setter, own);
           this.result = undefined;
         }
       }

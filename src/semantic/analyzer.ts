@@ -116,6 +116,7 @@ import { checkStructLayouts } from "./struct-layout.js";
 import { checkPartlyLocated } from "./partly-located.js";
 
 import { checkDeclarationNames, isIecKeyword } from "./declaration-names.js";
+import { bindOwnMethodCalls } from "./own-method-calls.js";
 import { bindOwnPropertyAccess } from "./own-property-access.js";
 
 // =============================================================================
@@ -608,6 +609,15 @@ export class SemanticAnalyzer {
     this.buildSymbolTables(ast);
     this.programInstances = this.nameProgramInstances(ast);
 
+    // A block's own method called bare is THIS^.<method>(...).
+    bindOwnMethodCalls(
+      ast,
+      (name) =>
+        this.symbolTables.lookupFunction(name) !== undefined ||
+        this.stdRegistry.lookup(name) !== undefined ||
+        this.stdRegistry.resolveConversion(name) !== undefined,
+    );
+
     // Standard calls are read by position from here on.
     this.bindStdFunctionArguments([ast]);
 
@@ -1027,24 +1037,13 @@ export class SemanticAnalyzer {
             );
             // Register method return variable (MethodName := value)
             if (method.returnType) {
-              const retType = this.resolveVarType(method.returnType.name);
-              methodScope.define({
-                name: method.name,
-                kind: "variable",
-                type: retType,
-                declaration: {
-                  kind: "VarDeclaration",
-                  sourceSpan: method.sourceSpan,
-                  names: [method.name],
-                  type: method.returnType,
-                },
-                isInput: false,
-                isOutput: false,
-                isInOut: false,
-                isExternal: false,
-                isGlobal: false,
-                isRetain: false,
-              });
+              methodScope.define(
+                this.resultVariable(
+                  method.name,
+                  method.returnType,
+                  method.sourceSpan,
+                ),
+              );
             }
           } catch (methodErr) {
             if (methodErr instanceof Error) {
@@ -1057,6 +1056,11 @@ export class SemanticAnalyzer {
             }
           }
         }
+        for (const prop of fbDecl.properties)
+          this.symbolTables.createPropertyScope(
+            fbDecl.name,
+            this.resultVariable(prop.name, prop.type, prop.sourceSpan),
+          );
       } catch (err) {
         if (err instanceof Error) {
           this.addError(
@@ -3632,7 +3636,8 @@ export class SemanticAnalyzer {
       path = fields.map((name) => ({ kind: "field", name }));
     }
 
-    const sym = scope.lookup(base);
+    const own = this.ownBlock(base, scope);
+    const sym = own === undefined ? scope.lookup(base) : undefined;
     if (sym?.kind === "function" && path.length === 0) {
       const name = expr.functionName.toUpperCase();
       if (
@@ -3655,17 +3660,15 @@ export class SemanticAnalyzer {
       return { what: `function '${sym.name}'`, slots };
     }
     // A method's or function's own name is its result variable (no declaration).
-    if (sym?.kind !== "variable" || sym.declaration === undefined) {
-      return undefined;
-    }
+    const from =
+      own ??
+      (sym?.kind === "variable" ? sym.declaration?.type.name : undefined);
+    if (from === undefined) return undefined;
 
     // A trailing field may name a method of the instance before it.
     const last = path[path.length - 1];
     if (last?.kind === "field") {
-      const owner = this.typeAlongPath(
-        sym.declaration.type.name,
-        path.slice(0, -1),
-      );
+      const owner = this.typeAlongPath(from, path.slice(0, -1));
       const fb =
         owner === undefined
           ? undefined
@@ -3684,7 +3687,9 @@ export class SemanticAnalyzer {
       }
     }
 
-    const typeName = this.typeAlongPath(sym.declaration.type.name, path);
+    // THIS^() and SUPER^() are the body calls fb-rules.ts judges.
+    if (own !== undefined && path.length === 0) return undefined;
+    const typeName = this.typeAlongPath(from, path);
     const fb =
       typeName === undefined
         ? undefined
@@ -3695,6 +3700,37 @@ export class SemanticAnalyzer {
       slots: this.fbSlots(fb),
       fbType: fb.name,
     };
+  }
+
+  /** The variable a method's or a property's own name is in its code: its result. */
+  private resultVariable(
+    name: string,
+    type: TypeReference,
+    sourceSpan: SourceSpan,
+  ): VariableSymbol {
+    return {
+      name,
+      kind: "variable",
+      type: this.resolveVarType(type.name),
+      declaration: { kind: "VarDeclaration", sourceSpan, names: [name], type },
+      isInput: false,
+      isOutput: false,
+      isInOut: false,
+      isExternal: false,
+      isGlobal: false,
+      isRetain: false,
+    };
+  }
+
+  /** The block THIS or SUPER is in this scope: the enclosing one, or the one it extends. */
+  private ownBlock(name: string, scope: Scope): string | undefined {
+    const upper = name.toUpperCase();
+    if (upper !== "THIS" && upper !== "SUPER") return undefined;
+    for (let s: Scope | undefined = scope; s?.parent; s = s.parent) {
+      const fb = this.symbolTables.lookupFunctionBlock(s.name.split(".")[0]!);
+      if (fb) return upper === "THIS" ? fb.name : fb.declaration.extends;
+    }
+    return undefined;
   }
 
   /** The parameters of whatever a call names, or undefined if it names none. */
@@ -7446,14 +7482,16 @@ export class SemanticAnalyzer {
           );
         }
         for (const prop of fb.properties) {
+          const own =
+            this.symbolTables.getPropertyScope(fb.name, prop.name) ?? scope;
           if (prop.getter) {
-            this.walkStatementsForUndeclaredVars(prop.getter, scope, {
+            this.walkStatementsForUndeclaredVars(prop.getter, own, {
               fbName: fb.name,
               propertyName: prop.name,
             });
           }
           if (prop.setter) {
-            this.walkStatementsForUndeclaredVars(prop.setter, scope, {
+            this.walkStatementsForUndeclaredVars(prop.setter, own, {
               fbName: fb.name,
               propertyName: prop.name,
             });
