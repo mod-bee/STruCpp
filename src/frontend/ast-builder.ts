@@ -3149,8 +3149,8 @@ export class ASTBuilder {
    */
   buildForStatement(node: CstNode): ForStatement {
     const children = node.children as CstChildren;
-    const identifiers = getAllTokens(children.Identifier);
-    const controlVariable = identifiers[0]?.image ?? "i";
+    const name = getFirstNode(children.identifierOrKeyword);
+    const controlVariable = (name && getIdentifierOrKeywordImage(name)) || "i";
 
     const expressions = getAllNodes(children.expression);
     const startExpr = expressions[0]

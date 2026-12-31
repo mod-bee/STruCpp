@@ -67,4 +67,11 @@ describe("identifiers (IEC 61131-3 6.1.2, Table 2)", () => {
       ),
     ).toEqual([]);
   });
+
+  it("takes a word that is one only beside a POU or a method as a variable, also of a FOR loop", () => {
+    for (const w of ["Override", "Get", "Set", "On", "Final", "Abstract"]) {
+      const body = `FOR ${w} := 0 TO 9 BY 2 DO n := n + ${w}; END_FOR; ${w} := 1;`;
+      expect([w, errorsOf(`${w} : INT; n : INT;`, body)]).toEqual([w, []]);
+    }
+  });
 });

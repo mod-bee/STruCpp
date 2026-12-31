@@ -2519,7 +2519,7 @@ export class STParser extends CstParser {
    */
   public forStatement = this.RULE("forStatement", () => {
     this.CONSUME(tokens.FOR);
-    this.CONSUME(tokens.Identifier);
+    this.SUBRULE(this.identifierOrKeyword);
     this.CONSUME(tokens.Assign);
     this.SUBRULE(this.expression);
     this.CONSUME(tokens.TO);
